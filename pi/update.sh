@@ -97,7 +97,7 @@ bash "$SRC/ki-ytm-setup.sh"   # YouTube Music innebygd (ytmusicapi + yt-dlp + de
 sudo mkdir -p /usr/local/share/skjold-matter && sudo cp -r "$SRC/matter/package.json" "$SRC/matter/package-lock.json" "$SRC/matter/index.js" "$SRC/matter/mapping.js" "$SRC/matter/skjold-matter.service" "$SRC/matter/install.sh" "$SRC/matter/uninstall.sh" /usr/local/share/skjold-matter/   # Matter-pluginen (installeres når den slås på)
 [ -f /var/lib/ki-amp/matter.on ] && { sudo bash /usr/local/share/skjold-matter/install.sh || echo "ADVARSEL: Skjold Matter ble ikke oppdatert" >&2; }
 command -v squeezelite >/dev/null || sudo apt-get -y install --no-install-recommends squeezelite >/dev/null
-sudo systemctl disable --now squeezelite 2>/dev/null || true
+sudo systemctl disable --now squeezelite 2>/dev/null || true; sudo systemctl mask squeezelite 2>/dev/null || true   # Debians egen tjeneste – se install.sh
 sudo systemctl daemon-reload
 sudo systemctl enable --now ki-squeezelite
 # Kjernetjenestene skal starte ved oppstart. Hver for seg: én manglende enhet skal ikke stoppe de andre

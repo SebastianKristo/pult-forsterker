@@ -169,7 +169,10 @@ KI_AMP_NAME="$NAME_SEL" bash "$SRC/ki-bluetooth-setup.sh"
 
 echo "== 6b    Lyrion-radio (Squeezelite)"
 sudo apt-get -y install --no-install-recommends squeezelite >/dev/null
-sudo systemctl disable --now squeezelite 2>/dev/null || true      # Debians egen tjeneste – vi bruker ki-squeezelite
+# Debians egen squeezelite-tjeneste (spiller «<vertsnavn>» på standardutgangen) må aldri kjøre ved siden av ki-squeezelite:
+# den holder lydkanalen opptatt og dukker opp som en ekstra spiller i Lyrion. disable alene stopper ikke SysV-skriptet ved
+# oppstart, så den maskeres også.
+sudo systemctl disable --now squeezelite 2>/dev/null || true; sudo systemctl mask squeezelite 2>/dev/null || true
 sudo install -m 755 "$SRC/ki-squeezelite-start" /usr/local/bin/ki-squeezelite-start
 sudo install -m 644 "$SRC/ki-squeezelite.service" /etc/systemd/system/ki-squeezelite.service
 sudo systemctl daemon-reload && sudo systemctl enable --now ki-squeezelite
