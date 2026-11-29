@@ -155,8 +155,11 @@ bildet byttes.
 
 ### Automatisk fjerntilgang (bare administratorer)
 
-Er eieren av kontoen tjenesteeier eller Valhalla-administrator, viser `/koble` for Skjold Media valget **Slå på
-fjerntilgang** (på som standard) med navnet `media-<navn>.<sone>` (forslag fra servernavnet, 3–30 tegn a–z, 0–9 og
+Er eieren av kontoen tjenesteeier eller Valhalla-administrator, viser `/koble` for Skjold-tjenestene valget **Slå på
+fjerntilgang** (på som standard) med navnet `<prefiks>-<navn>.<sone>`. Prefikset følger tjenesten (`kind`):
+`media-` (skjold-media), `skriv-` (skjold-skriv), `notat-`, `bilder-`, `musikk-` og `stack-`. Navnet er unikt per prefiks,
+så `media-hytta` og `skriv-hytta` kan begge finnes. Serveren sender `port` i `pair/start` (porten tunnelen skal nå inne i
+containeren, f.eks. 8080 for Skriv) (forslag fra servernavnet, 3–30 tegn a–z, 0–9 og
 bindestrek, unikt, reserverte navn avvises). Ved godkjenning lager Skjold Cloud i Cloudflare-kontoen:
 
 1. en tunnel `skjold-media-<server_id>` (`config_src: cloudflare`) med ingress `media-<navn>.<sone>` →

@@ -26,9 +26,9 @@ const send = (sti, { metode = "POST", kropp, bruker, cookie, headers = {} } = {}
   body: kropp === undefined ? undefined : typeof kropp === "string" ? kropp : JSON.stringify(kropp) });
 const vent = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function kobl(bruker, felt = {}) {
-  const start = await (await send("/api/cloud/pair/start", { kropp: { kind: "skjold-media", name: "Media på Hytta", version: "1.0", port: 8096,
-    urls: { remote: "", local: ["http://192.168.1.20:8096"] }, redirect_uris: ["http://192.168.1.20:8096/api/auth/skjold/callback"] } })).json();
+async function kobl(bruker, felt = {}, info = { kind: "skjold-media", name: "Media på Hytta", port: 8096 }) {
+  const start = await (await send("/api/cloud/pair/start", { kropp: { kind: info.kind, name: info.name, version: "1.0", port: info.port,
+    urls: { remote: "", local: ["http://192.168.1.20:" + info.port] }, redirect_uris: ["http://192.168.1.20:" + info.port + "/api/auth/skjold/callback"] } })).json();
   const s = await send("/koble?kode=" + start.user_code, { metode: "GET", bruker });
   const side = await s.text(), cookie = (s.headers.get("set-cookie") || "").split(";")[0];
   const f = Object.fromEntries([...side.matchAll(/name="([^"]+)"(?: form="koble")? value="([^"]*)"/g)].map((m) => [m[1], m[2]]));
@@ -75,4 +75,22 @@ test("vanlig bruker: ingen fjerntilgang", async () => {
   assert.equal(kall.length, n, "ingen kall til Cloudflare");
   const auth = { authorization: "Basic " + Buffer.from(svar.server_id + ":" + svar.server_secret).toString("base64") };
   assert.equal((await send("/api/cloud/servers/" + svar.server_id + "/remote", { metode: "PUT", headers: auth, kropp: { enabled: true } })).status, 403);
+});
+
+test("Skjold Skriv får sin egen adresse: skriv-<navn>, og samme navn kan brukes av Media", async () => {
+  const { side, svar } = await kobl("sjef@skjold.no", { fjern: "1", navn: "hytta" }, { kind: "skjold-skriv", name: "Skriv på Hytta", port: 8080 });
+  assert.match(side, /https:\/\/skriv-<input/);
+  assert.equal(svar.remote.enabled, true);
+  assert.equal(svar.remote.hostname, "skriv-hytta.skjold-lab.com");
+  assert.equal(svar.remote.url, "https://skriv-hytta.skjold-lab.com");
+  const cfg = kall.filter((k) => k.p.endsWith("/configurations")).at(-1);
+  assert.deepEqual(cfg.body.config.ingress[0], { hostname: "skriv-hytta.skjold-lab.com", service: "http://127.0.0.1:8080" });
+  const tunnel = kall.filter((k) => k.p.endsWith("/cfd_tunnel") && k.m === "POST").at(-1);
+  assert.equal(tunnel.body.name, "skjold-skriv-" + svar.server_id);
+});
+
+test("tjenester uten Skjold-prefiks får ikke tilbud om fjerntilgang", async () => {
+  const { side, svar } = await kobl("sjef@skjold.no", {}, { kind: "annen-tjeneste", name: "Noe annet", port: 9000 });
+  assert.doesNotMatch(side, /Slå på fjerntilgang/);
+  assert.equal(svar.remote.enabled, false);
 });
