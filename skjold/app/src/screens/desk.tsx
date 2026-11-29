@@ -283,7 +283,7 @@ export function DeskRadio() {
   return (
     <div class="dkx-radio">
       <div class="dkx-rmain">
-        <div class="dkx-search"><Icon d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4" size={18} sw={1.8} /><input value={q} placeholder="Søk etter kanal, by eller sjanger" onInput={(e) => { const v = e.currentTarget.value; setQ(v); search(v); }} aria-label="Søk etter radiokanal" />{q && <button class="x" onClick={() => setQ('')} aria-label="Tøm søket">×</button>}</div>
+        <div class="dkx-search"><Icon d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4" size={18} sw={1.8} /><input value={q} maxLength={120} placeholder="Søk etter kanal, by eller sjanger" onInput={(e) => { const v = e.currentTarget.value; setQ(v); search(v); }} aria-label="Søk etter radiokanal" />{q && <button class="x" onClick={() => setQ('')} aria-label="Tøm søket">×</button>}</div>
         {ql ? <div class="col gap16">
           {loc.length > 0 && <section class="col gap8"><span class="kicker">NORSKE KANALER</span><div class="dkx-list">{loc.map(row)}</div></section>}
           {searchBusy.value && <span class="muted" style={{ fontSize: '13px' }}>Søker i Radio Browser …</span>}
@@ -340,13 +340,19 @@ const TABS: Record<LibId, string[]> = { nd: ['Utforsk', 'Album', 'Spillelister',
 
 function useNdLib(on: boolean) {
   const [d, setD] = useState<{ newest: NdAlbum[]; rnd: NdAlbum[]; freq: NdAlbum[]; all: NdAlbum[]; pls: NdPlaylist[]; err: string; done: boolean }>({ newest: [], rnd: [], freq: [], all: [], pls: [], err: '', done: false });
+  const [n, setN] = useState(0);
+  // ny innlogging (fra Skjold eller Integrasjoner): hent på nytt
+  const key = on ? ndConf.value.url + '|' + ndConf.value.user + '|' + ndConf.value.pass : '';
   useEffect(() => {
-    if (!on) return;
+    if (!on) return undefined;
+    let live = true;
+    setD((x) => ({ ...x, err: '', done: false }));
     Promise.all([ndAlbumList('newest', 12), ndAlbumList('random', 12), ndAlbumList('frequent', 12).catch(() => []), ndPlaylists().catch(() => []), ndAlbumList('newest', 60).catch(() => [])])
-      .then(([newest, rnd, freq, pls, all]) => setD({ newest, rnd, freq, pls, all, err: '', done: true }))
-      .catch((e: unknown) => setD((x) => ({ ...x, err: e instanceof Error ? e.message : String(e), done: true })));
-  }, [on]);
-  return d;
+      .then(([newest, rnd, freq, pls, all]) => { if (live) setD({ newest, rnd, freq, pls, all, err: '', done: true }); })
+      .catch((e: unknown) => { if (live) setD((x) => ({ ...x, err: e instanceof Error ? e.message : String(e), done: true })); });
+    return () => { live = false; };
+  }, [key, n]);
+  return { ...d, retry: () => setN((x) => x + 1) };
 }
 
 /** YouTube Music fra Skjold-enheten i samme form som useNdLib: rnd = «Til deg», pls = spillelister + «Til deg». */
@@ -565,7 +571,12 @@ export function ArtistView({ lib }: { lib: LibId }) {
 function OpenList({ lib }: { lib: LibId }) {
   const pl = libUi.pl.value!;
   const [songs, setSongs] = useState<NdSong[] | null>(null), [err, setErr] = useState('');
-  useEffect(() => { setSongs(null); setErr(''); collSongs(lib, pl.kind, pl.id).then(setSongs).catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e))); }, [pl.id]);
+  useEffect(() => {
+    let live = true;   // et tidligere album som svarer sent, skal ikke vises under dette
+    setSongs(null); setErr('');
+    collSongs(lib, pl.kind, pl.id).then((r) => { if (live) setSongs(r); }).catch((e: unknown) => { if (live) setErr(e instanceof Error ? e.message : String(e)); });
+    return () => { live = false; };
+  }, [lib, pl.kind, pl.id]);
   const list = songs ?? [], total = list.reduce((a, x) => a + x.duration, 0);
   const play = (l: NdSong[], i: number) => { playNd(l, i, lib); go('play'); };
   return (
@@ -593,15 +604,16 @@ function OpenList({ lib }: { lib: LibId }) {
 export function DeskLibrary({ lib }: { lib: LibId }) {
   const nd = lib === 'nd' && ndConfigured(), ytm = lib === 'ytm';
   const ndData = useNdLib(nd && !!ndConf.value.url), ytmData = useYtmLib(ytm);
-  const data = ytm ? ytmData : { ...ndData, retry: undefined };
+  const data = ytm ? ytmData : ndData;
   const tabs = TABS[lib];
   const tab = Math.min(libUi.tab.value, tabs.length - 1), open = libUi.pl.value, q = libUi.q.value.trim();
   const [res, setRes] = useState<NdSong[] | null>(null);
   useEffect(() => {
     if ((!nd && !ytm) || q.length < 2) { setRes(null); return undefined; }
     setRes(null);
-    const t = setTimeout(() => { (ytm ? ytmSearch(q) : ndSearch(q)).then(setRes).catch(() => setRes([])); }, 350);
-    return () => clearTimeout(t);
+    let live = true;   // et eldre søk som svarer sist, skal ikke overskrive treffene
+    const t = setTimeout(() => { (ytm ? ytmSearch(q) : ndSearch(q)).then((r) => { if (live) setRes(r); }).catch(() => { if (live) setRes([]); }); }, 350);
+    return () => { live = false; clearTimeout(t); };
   }, [q, nd, ytm, ybNyttSok.value]);
   const off = ytm ? !!data.err && !data.newest.length && !data.pls.length : !ndConfigured() || (!!data.err && !data.newest.length);
   const play = (l: NdSong[], i: number) => { playNd(l, i, lib); go('play'); };
@@ -618,9 +630,9 @@ export function DeskLibrary({ lib }: { lib: LibId }) {
         {artistView.value && !open ? <button class="link0" onClick={() => { artistView.value = null; }}>‹ Tilbake</button> : open ? <button class="link0" onClick={() => { libUi.pl.value = null; }}>‹ Tilbake</button> : (
           <div class="dkx-tabs" role="tablist">{tabs.map((n, i) => <button key={n} role="tab" aria-selected={tab === i} class={tab === i ? 'on' : ''} onClick={() => { libUi.tab.value = i; libUi.pl.value = null; }}>{n}</button>)}</div>
         )}
-        <div class="dkx-search sm"><Icon d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4" size={16} sw={1.8} /><input value={libUi.q.value} onInput={(e) => { libUi.q.value = e.currentTarget.value; }} placeholder={'Søk i ' + LIB_NAME[lib]} aria-label={'Søk i ' + LIB_NAME[lib]} />{q && <button class="x" onClick={() => { libUi.q.value = ''; }} aria-label="Tøm søket">×</button>}</div>
+        <div class="dkx-search sm"><Icon d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4" size={16} sw={1.8} /><input value={libUi.q.value} maxLength={200} onInput={(e) => { libUi.q.value = e.currentTarget.value; }} placeholder={'Søk i ' + LIB_NAME[lib]} aria-label={'Søk i ' + LIB_NAME[lib]} />{q && <button class="x" onClick={() => { libUi.q.value = ''; }} aria-label="Tøm søket">×</button>}</div>
       </div>
-      {artistView.value && !open ? <ArtistView lib={lib} /> : off ? <NotConnected lib={lib} err={data.err} {...(data.retry ? { retry: data.retry } : {})} /> : q ? (
+      {artistView.value && !open ? <ArtistView lib={lib} /> : off ? <NotConnected lib={lib} err={data.err} {...(ytm || nd ? { retry: data.retry } : {})} /> : q ? (
         <div class="col gap12">
           <SecHead title={'Treff for «' + q + '»'} kicker="LÅTER" />
           {!res && <span class="muted" style={{ fontSize: '13px' }}>Søker …</span>}
