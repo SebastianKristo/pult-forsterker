@@ -4,7 +4,11 @@ import SwiftUI
 struct V4HomeTab: View {
     @Environment(AppModel.self) private var m
     @Environment(V4State.self) private var ui
+    @Environment(\.horizontalSizeClass) private var hsc
     @State private var editHome = false
+
+    /// iPad: kilder og radiofavoritter som rutenett, større fliser.
+    private var wide: Bool { hsc == .regular }
 
     var body: some View {
         header
@@ -108,7 +112,7 @@ struct V4HomeTab: View {
                 ArtFill(a)
                 Text(r.big).sora(15, .semibold, a.ink, lineHeight: 1.05).lineLimit(3).padding(11)
             }
-            .frame(width: 132, height: 132)
+            .frame(width: wide ? 156 : 132, height: wide ? 156 : 132)
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             // Bare når flisen spiller: strokeBorder med lineWidth 0 tegner en tynn hårstrek rundt logoen
             .overlay { if r.cur { RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(V4.gold, lineWidth: 2) } }
@@ -118,7 +122,7 @@ struct V4HomeTab: View {
                 Text(r.src).sora(11, .regular, V4.body).lineLimit(1)
             }
         }
-        .frame(width: 132, alignment: .leading)
+        .frame(width: wide ? 156 : 132, alignment: .leading)
     }
 
     // MARK: Kilder (68 runde ikoner)
@@ -146,31 +150,43 @@ struct V4HomeTab: View {
                 Button { Haptics.tap(); editHome = true } label: { Text("Rediger").sora(13, .regular, V4.muted) }
                     .plain().accessibilityLabel("Rediger kilder")
             }
-            V4Shelf(spacing: 14) {
-                ForEach(sources, id: \.0) { s in
-                    Button { Haptics.tap(); ui.srcQ = ""; ui.pl = nil; ui.src = s.0 } label: {
-                        VStack(spacing: 7) {
-                            V4SourceIcon(label: s.0, size: 68)
-                            Text(s.1).sora(11, .regular, V4.ink2).lineLimit(1).fixedSize()
-                        }
-                        .frame(width: 68)
-                    }
-                    .plain()
-                }
+            if wide {
+                V4Grid(min: 92, spacing: 10, lineSpacing: 18) { sourceButtons }
+            } else {
+                V4Shelf(spacing: 14) { sourceButtons }
             }
         }
     }
 
-    // MARK: Radiofavoritter (112 × 112)
+    @ViewBuilder private var sourceButtons: some View {
+        ForEach(sources, id: \.0) { s in
+            Button { Haptics.tap(); ui.srcQ = ""; ui.pl = nil; ui.src = s.0 } label: {
+                VStack(spacing: 7) {
+                    V4SourceIcon(label: s.0, size: wide ? 72 : 68)
+                    Text(s.1).sora(11, .regular, V4.ink2).lineLimit(1).fixedSize()
+                }
+                .frame(width: wide ? 92 : 68)
+            }
+            .plain()
+        }
+    }
+
+    // MARK: Radiofavoritter (112 × 112, iPad: rutenett)
 
     private var favShelf: some View {
         VStack(alignment: .leading, spacing: 12) {
             Button { ui.srcQ = ""; ui.src = "Radio" } label: { Text("Radiofavoritter ›").sora(17, .semibold) }.plain()
-            V4Shelf(spacing: 12) {
-                ForEach(Array(m.radio.enumerated()), id: \.offset) { i, st in
-                    Button { m.playStation(i, open: false) } label: { favTile(i, st) }.plain()
-                }
+            if wide {
+                V4Grid(min: 128, spacing: 12, lineSpacing: 12) { favButtons }
+            } else {
+                V4Shelf(spacing: 12) { favButtons }
             }
+        }
+    }
+
+    @ViewBuilder private var favButtons: some View {
+        ForEach(Array(m.radio.enumerated()), id: \.offset) { i, st in
+            Button { m.playStation(i, open: false) } label: { favTile(i, st) }.plain()
         }
     }
 
@@ -188,8 +204,10 @@ struct V4HomeTab: View {
             }
             .minimumScaleFactor(0.55)
         }
-        .padding(10)
-        .frame(width: 112, height: 112, alignment: .topLeading)
+        .padding(wide ? 12 : 10)
+        .frame(width: wide ? nil : 112, height: wide ? nil : 112, alignment: .topLeading)
+        .frame(maxWidth: wide ? CGFloat.infinity : nil, alignment: .topLeading)
+        .aspectRatio(wide ? CGFloat(1) : nil, contentMode: .fit)
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(V4.card2))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(on ? V4.goldDark : V4.line, lineWidth: 1))
     }

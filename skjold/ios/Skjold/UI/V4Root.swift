@@ -165,11 +165,12 @@ struct V4TabPage: View {
                 default: V4SettingsTab()
                 }
             }
-            .frame(maxWidth: wide ? 860 : .infinity, alignment: .leading)
+            // iPad: bredere spalte (1080) med jevne marger, lite luft under fanelinjen øverst og plass til minispilleren nederst
+            .frame(maxWidth: wide ? 1080 : .infinity, alignment: .leading)
             .frame(maxWidth: .infinity)
-            .padding(.horizontal, wide ? 40 : 20)
-            .padding(.top, wide ? 24 : 6)
-            .padding(.bottom, 40)
+            .padding(.horizontal, wide ? 44 : 20)
+            .padding(.top, wide ? 4 : 6)
+            .padding(.bottom, wide ? 120 : 40)
         }
         .scrollDismissesKeyboard(.interactively)
         .overlay(alignment: .leading) { if tab == 3 && m.setCat >= 0 { edgeBack } }

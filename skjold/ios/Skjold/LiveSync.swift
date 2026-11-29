@@ -244,8 +244,11 @@ extension AppModel {
                               s: [d.artist, d.album].filter { !$0.isEmpty }.joined(separator: " · "))
         case 3:
             let name = d.radioNow?.name.isEmpty == false ? d.radioNow!.name : curRadio.name
-            return NowPlaying(st: "Radio · " + name, t: d.title.isEmpty || d.title == name ? "Direkte" : d.title,
-                              s: d.artist.isEmpty ? name : d.artist)
+            // Uten låttittel (NRK sender «nå spilles» som artist): kanalnavnet som tittel og programmet under
+            if d.title.isEmpty || d.title == name {
+                return NowPlaying(st: "Radio · " + name, t: name.isEmpty ? "Direkte" : name, s: d.artist.isEmpty ? "Direkte" : d.artist)
+            }
+            return NowPlaying(st: "Radio · " + name, t: d.title, s: d.artist.isEmpty ? name : d.artist)
         default:
             let who = input == 1 ? d.btDevice : d.airplayDevice
             return NowPlaying(st: who.isEmpty ? srcName : srcName + " · " + who, t: d.title.isEmpty ? "Ingenting spiller" : d.title,

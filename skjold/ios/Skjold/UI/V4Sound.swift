@@ -8,6 +8,7 @@ struct V4SoundTab: View {
     @State private var cmp: [Int]? = nil
     @AppStorage("skjold-v4-night") private var night = false
     @AppStorage("skjold-v4-hpf") private var hpf = false
+    @Environment(\.horizontalSizeClass) private var hsc
 
     private static let XS: [CGFloat] = [0.08, 0.29, 0.5, 0.71, 0.92]
     private static let H: CGFloat = 196, PAD: CGFloat = 8
@@ -32,9 +33,21 @@ struct V4SoundTab: View {
             .v4DarkPill(Capsule())
         }
         srcChips
-        eqCard
-        profiles
-        soundImage
+        if hsc == .regular {
+            // iPad: equalizeren til venstre, profiler og lydbilde til høyre
+            HStack(alignment: .top, spacing: 24) {
+                eqCard.frame(maxWidth: .infinity, alignment: .top)
+                VStack(alignment: .leading, spacing: 22) {
+                    profiles
+                    soundImage
+                }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+        } else {
+            eqCard
+            profiles
+            soundImage
+        }
     }
 
     // MARK: Kilder

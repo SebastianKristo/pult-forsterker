@@ -345,13 +345,34 @@ struct V4Shelf<Content: View>: View {
     var spacing: CGFloat = 12
     var inset: CGFloat = 20
     @ViewBuilder var content: Content
+    @Environment(\.horizontalSizeClass) private var hsc
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top, spacing: spacing) { content }
-                .padding(.horizontal, inset)
+        if hsc == .regular {
+            // iPad: raden holder seg innenfor spalten (ikke ut til skjermkanten), og myker ut mot høyre når den kan rulles
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: spacing) { content }
+            }
+            .scrollClipDisabled(false)
+        } else {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: spacing) { content }
+                    .padding(.horizontal, inset)
+            }
+            .padding(.horizontal, -inset)
+            .scrollClipDisabled()
         }
-        .padding(.horizontal, -inset)
-        .scrollClipDisabled()
+    }
+}
+
+/// iPad: flisene brytes over flere linjer i stedet for én lang rad som forsvinner ut av skjermen.
+struct V4Grid<Content: View>: View {
+    var min: CGFloat
+    var spacing: CGFloat = 12
+    var lineSpacing: CGFloat = 16
+    @ViewBuilder var content: Content
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: min, maximum: min + 40), spacing: spacing, alignment: .topLeading)],
+                  alignment: .leading, spacing: lineSpacing) { content }
     }
 }
 
