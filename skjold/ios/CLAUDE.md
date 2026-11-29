@@ -77,7 +77,7 @@ EQ og innstillinger ligger fortsatt i `AppModel`. Avledede verdier for v4 (grupp
 | `Art.swift` | `art(key)`: cover- og logo-oppslag. Gir NRK-SVG fra Assets, Radio Browser-favicon via `LogoStore`, eller et oklch-fargeforløp. Visningen er `ArtFill`. |
 | `Theme.swift` | Farger (`Color.bg`, `.accent` …), `Font.sora`/`Font.plexMono`, modifikatorene `.sora()`, `.mono()`, `.skBorder()`, `.skBox()` og `.topLine()`, `PlainPress`-knappestil (med haptikk), OKLCH og `CSSLinearGradient`. |
 | `SVGShape.swift` | SVG-sti-parser (alle kommandoer, også buer) og `SKIcon`. `Icons.*` er ikonene fra designet. |
-| `Components.swift` | `SKButton`, `SKField`, `SKChip`, `SKFilterChip`, `SKSegmented`, `SKToggle`, `SKSlider`, `SKCard`, `EdgeScroll`, `FlowLayout`, `SKProgressSteps`, `SourceLogos`/`SourceGlyph`/`SKSourceLogo`, `SKLogo`, `SKTabBar` (klassisk), `SKMiniPlayer` (klassisk), `SKSheet` (dra ned). |
+| `Components.swift` | `SKButton`, `SKField`, `SKChip`, `SKFilterChip`, `SKSegmented`, `SKToggle`, `SKSlider`, `SKCard`, `EdgeScroll`, `FlowLayout`, `SKProgressSteps`, `SourceLogos`/`SourceGlyph`/`SKSourceLogo`, `SKLogo`, `SKTabBar` (klassisk), `SKMiniPlayer` (klassisk), `SKSheet` (dra ned), `SkjoldRing` (ringen rundt profilbilder). |
 | `Haptics.swift` | `Haptics.tap/thump/tick/bump/success/warning/error`. |
 | `IntroView.swift` | Intro-animasjonen (4,7 s) med CSS-nøkkelrammer gjenskapt i `TimelineView`. |
 | `WelcomeView.swift` | 01 Velkomst og `HeroCarousel`. |
