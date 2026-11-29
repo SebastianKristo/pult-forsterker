@@ -1,4 +1,5 @@
 """Planlagte programopptak (episoder, behold N, RSS), NRK-programguide og endringslogg."""
+import json
 import os
 import sys
 import time
@@ -89,3 +90,46 @@ def test_changelog_cache_and_offline(tmp_path):
     off.refresh(max_age=0)
     d2 = off.payload("skjold-v0.1.10")
     assert d2["notes"]["tag"] == "skjold-v0.1.10"
+
+
+def test_changelog_venter_etter_feil_og_rate_limit(tmp_path):
+    """GitHub uten innlogging: 60 spørringer i timen per IP, delt av alle enhetene. Etter en feil spør vi ikke igjen
+    med en gang, og ved 403 venter vi til grensen nullstilles – også etter at daemonen har startet på nytt."""
+    import urllib.error
+    from email.message import Message
+    calls = []
+    now = time.time()
+
+    def rate_limited(u):
+        calls.append(u)
+        h = Message()
+        h["X-RateLimit-Remaining"] = "0"
+        h["X-RateLimit-Reset"] = str(int(now + 1800))
+        raise urllib.error.HTTPError(u, 403, "rate limit exceeded", h, None)
+
+    cl = P.Changelog(str(tmp_path / "c.json"), fetch=rate_limited)
+    d = cl.refresh(max_age=0)
+    assert d["offline"] and len(calls) == 1
+    for _ in range(5):
+        cl.refresh(max_age=0)
+    assert len(calls) == 1
+    ny = P.Changelog(str(tmp_path / "c.json"), fetch=rate_limited)   # ny prosess: ventetiden ligger på disk
+    ny.refresh(max_age=0)
+    assert len(calls) == 1
+    retry = json.load(open(tmp_path / "c.json"))["retry"]
+    assert now + 1700 < retry < now + 1900
+
+
+def test_changelog_vanlig_feil_venter_fail_wait(tmp_path):
+    calls = []
+
+    def boom(u):
+        calls.append(u)
+        raise OSError("offline")
+
+    cl = P.Changelog(str(tmp_path / "c.json"), fetch=boom)
+    cl.refresh(max_age=0)
+    cl.refresh(max_age=0)
+    assert len(calls) == 1
+    retry = json.load(open(tmp_path / "c.json"))["retry"]
+    assert abs(retry - (time.time() + P.Changelog.FAIL_WAIT)) < 5

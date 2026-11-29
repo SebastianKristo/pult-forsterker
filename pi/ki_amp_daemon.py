@@ -5085,7 +5085,7 @@ async def h_play(r):
 
 # ---------- Programvareoppdatering fra appen / web-UI ----------
 UPD_LOG = "/var/log/skjold-update.log"
-_upd_latest = {"t": 0.0, "tag": ""}
+UPD_MAX_AGE = 900   # «finnes det en ny versjon» spør GitHub høyst hvert 15. min (delt cache med endringsloggen)
 
 
 def _rel_ver(t):
@@ -5118,16 +5118,14 @@ def _beta():
 
 
 def _latest_release():
+    # Samme diskcache som endringsloggen (CHANGELOG): én GitHub-spørring per 15 min, også etter omstart, og ingen
+    # nye forsøk rett etter en feil. Uten innlogging tåler GitHub 60 i timen per IP, delt av alle enhetene i huset.
     beta = _beta()
-    if time.time() - _upd_latest["t"] < 600 and _upd_latest["tag"] and _upd_latest.get("beta") == beta:
-        return _upd_latest["tag"]
-    req = urllib.request.Request("https://api.github.com/repos/SebastianKristo/pult-forsterker/releases?per_page=30",
-                                 headers={"Accept": "application/vnd.github+json", "User-Agent": "Skjold"})
-    with urllib.request.urlopen(req, timeout=8) as r:
-        rels = json.loads(r.read())
-    tags = [x["tag_name"] for x in rels if not x.get("draft") and (beta or not x.get("prerelease")) and str(x.get("tag_name", "")).startswith("skjold-v")]
-    _upd_latest.update(t=time.time(), tag=max(tags, key=_rel_ver) if tags else "", beta=beta)
-    return _upd_latest["tag"]
+    d = CHANGELOG.refresh(max_age=UPD_MAX_AGE)
+    if not d.get("releases") and d.get("offline"):
+        raise RuntimeError(d.get("error") or "GitHub svarer ikke")
+    tags = [x["tag"] for x in d.get("releases") or [] if beta or not x.get("prerelease")]
+    return max(tags, key=_rel_ver) if tags else ""
 
 
 def _upd_running():

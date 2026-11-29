@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -257,10 +258,31 @@ def _vkey(tag):
     return tuple(int(x) for x in re.findall(r"\d+", str(tag or ""))) or (0,)
 
 
+def _retry_after(e, now):
+    """Sekunder til GitHub tar imot igjen etter en feil. 403/429 uten innlogging: vent til grensen nullstilles."""
+    wait = Changelog.FAIL_WAIT
+    hdr = getattr(e, "headers", None)
+    if getattr(e, "code", 0) in (403, 429) and hdr is not None:
+        try:
+            if hdr.get("Retry-After"):
+                wait = max(wait, int(hdr.get("Retry-After")))
+            elif hdr.get("X-RateLimit-Remaining") == "0" and hdr.get("X-RateLimit-Reset"):
+                wait = max(wait, int(hdr.get("X-RateLimit-Reset")) - now)
+        except (TypeError, ValueError):
+            pass
+    return min(wait, 3600)
+
+
 class Changelog:
+    """Utgivelsene fra GitHub, cachet på disk. Samme cache gir endringsloggen og «finnes det en ny versjon».
+    GitHub tillater 60 spørringer i timen per IP uten innlogging, delt av alle Skjold-enhetene i huset:
+    hver enhet spør derfor høyst én gang per max_age, og venter etter en feil (FAIL_WAIT, eller til grensen nullstilles)."""
+    FAIL_WAIT = 600
+
     def __init__(self, cache_path, fetch=None):
         self.cache_path = cache_path
         self.fetch = fetch
+        self._lock = threading.Lock()   # to samtidige kall skal gi én spørring, ikke to
 
     def _load(self):
         try:
@@ -287,9 +309,16 @@ class Changelog:
             return json.loads(r.read())
 
     def refresh(self, max_age=3600):
+        with self._lock:
+            return self._refresh(max_age)
+
+    def _refresh(self, max_age):
         d = self._load()
-        if time.time() - d.get("t", 0) < max_age and d.get("releases"):
+        now = time.time()
+        if now - d.get("t", 0) < max_age and d.get("releases"):
             return d
+        if now < d.get("retry", 0):   # nylig feil: bruk cachen og ikke spør GitHub igjen ennå
+            return {**d, "offline": True, "error": d.get("err") or "GitHub svarer ikke"}
         try:
             rels = self._get(f"https://api.github.com/repos/{REPO}/releases?per_page=30")
             items = [{"tag": r["tag_name"], "name": r.get("name") or r["tag_name"], "body": clean_body(r.get("body") or ""),
@@ -301,7 +330,10 @@ class Changelog:
             self._save(d)
             d["offline"] = False
         except Exception as e:
-            d = {**d, "offline": True, "error": str(e)[:200]}
+            d = {k: v for k, v in d.items() if k in ("t", "releases")}
+            d.update(retry=now + _retry_after(e, now), err=str(e)[:200])
+            self._save(d)
+            d = {**d, "offline": True, "error": d["err"]}
         return d
 
     def payload(self, current, beta=False, n=15):
