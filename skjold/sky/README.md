@@ -140,6 +140,30 @@ Uten kopiering: serveren ber om en kode, viser den med QR, og brukeren godkjenne
 
 **Access:** legg `api/cloud/` til i Bypass-applikasjonen «Skjold-hjem OIDC». `/koble` skal ligge bak Access.
 
+### Automatisk fjerntilgang (bare administratorer)
+
+Er eieren av kontoen tjenesteeier eller Valhalla-administrator, viser `/koble` for Skjold Media valget **Slå på
+fjerntilgang** (på som standard) med navnet `media-<navn>.<sone>` (forslag fra servernavnet, 3–30 tegn a–z, 0–9 og
+bindestrek, unikt, reserverte navn avvises). Ved godkjenning lager Skjold Cloud i Cloudflare-kontoen:
+
+1. en tunnel `skjold-media-<server_id>` (`config_src: cloudflare`) med ingress `media-<navn>.<sone>` →
+   `http://127.0.0.1:<port>` (`port` fra start, standard 7979),
+2. en proxied CNAME `media-<navn>` → `<tunnel_id>.cfargotunnel.com`,
+3. tunnel-tokenet, som serveren får i poll-svaret: `remote: {enabled, hostname, url, tunnel_id, tunnel_token}`.
+
+Adressen blir `urls.remote` i Skjold Cloud og legges til innloggingsappens redirect-URI-er. Serveren kjører
+`cloudflared` med tokenet. `PUT /api/cloud/servers/<id>/remote {enabled, name?}` (Basic) slår av og på eller bytter navn
+og svarer med remote-objektet; `DELETE /api/cloud/servers/<id>` sletter også tunnelen og DNS-posten. Feiler
+Cloudflare, kobles serveren likevel, uten tunnel (`remote.error`).
+
+**Oppsett:** lag et API-token i Cloudflare (My Profile → API Tokens → Create Token → Custom) med
+**Account › Cloudflare Tunnel › Edit** og **Zone › DNS › Edit** for sonen, og legg det inn som hemmelighet:
+`npx wrangler secret put CF_API_TOKEN` (eller Workers & Pages → skjold-hjem → Settings → Variables and Secrets).
+Sett også `CF_ACCOUNT_ID` (kontoens ID) og eventuelt `MEDIA_TUNNEL_ZONE` (standard `skjold-lab.com`; bytt til et eget
+domene for medietunnelene om ønskelig). Uten `CF_API_TOKEN` og `CF_ACCOUNT_ID` vises ikke valget.
+`media-*`-adressene skal ikke ligge bak Access. Merk at mye video gjennom Cloudflares proxy på gratisplanen er en
+gråsone i vilkårene.
+
 ## Oppsett i Cloudflare (én gang)
 
 **Bytte fra det gamle domenet.** Skyen lå før på `skjold-styring.smarthjemexperten.no`. Enheter og apper med eldre
