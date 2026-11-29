@@ -112,10 +112,33 @@ handling **Bypass** for *Everyone*, og disse stiene: `.well-known/`, `oauth/toke
 
 ## Skjold Cloud
 
-`/cloud` (sender videre til `/konto/?side=cloud`) er dashbordet med lenker til tjenestene brukeren har lagt inn:
-homelab, backup (f.eks. hytta), musikk, medier, smarthjem og nettverk, med sted og notat, og om tjenesten svarer.
-Skjold-hjemmene står øverst, og tjenester som har en app i Tilkoblede apper merkes «Logg inn med Skjold».
+`/cloud` (sender videre til `/konto/?side=cloud`) er dashbordet, med fliser som i iCloud: kontokortet, Skjold-hjem
+(hjem og enheter på nett), apper (Skjold-hjem, Musikk, Media, Konto, Sikkerhet, Tilkoblede apper, Koble til,
+Valhalla for administratorer, og tjenestene), tjenester med status (homelab, backup som hytta, musikk, medier,
+smarthjem, nettverk, med sted og notat) og administrasjon (Valhalla, Tilkoblede apper, Sikkerhet, Skjold Musikk og
+Skjold Media). Søk og «Alle apper» gir et rutenett som Googles appvelger. «Tilpass» endrer og fjerner tjenester.
+Tjenester som har en app i Tilkoblede apper merkes «Skjold-ID».
 Lagres i kontoen (`GET/PUT /api/hjem/konto/tjenester`, høyst 80), så det er likt på alle enheter.
+
+### Koble en server med kode (Skjold Media, Skjold Musikk …)
+
+Uten kopiering: serveren ber om en kode, viser den med QR, og brukeren godkjenner på `/koble`. Som innlogging på TV
+(RFC 8628-stil, JSON):
+
+1. `POST /api/cloud/pair/start` `{kind, name, version, urls: {remote, local: []}, redirect_uris: []}` →
+   `{device_code, user_code: "XXXX-XXXX", verification_uri, verification_uri_complete, expires_in: 600, interval: 3}`.
+   Høyst 20 per time per IP. `kind`: `skjold-media`, `skjold-musikk` eller annet.
+2. Brukeren åpner `verification_uri_complete` (QR) eller `/koble` og skriver koden. Siden viser navn, type, versjon,
+   adresser og hvor forespørselen kom fra, og spør «Koble til» / «Avvis».
+   Godkjent: serverens nøkkel, innloggingsappen (OIDC-klient med `redirect_uris`, allerede godkjent) og flisen i
+   Skjold Cloud lages automatisk.
+3. `POST /api/cloud/pair/poll` `{device_code}` → 428 `authorization_pending`, 429 `slow_down`, 400 `expired_token` /
+   `access_denied`, eller én gang 200 `{server_id, server_secret, oidc: {issuer, client_id, client_secret} | null,
+   account: {sub, email, name, picture}}`.
+4. Med `Authorization: Basic server_id:server_secret`: `PUT /api/cloud/servers/<id>` (samme felt som start: navn,
+   versjon, adresser, redirect-URI-er – oppdaterer klienten og flisen) og `DELETE …` (fjerner server, klient og flis).
+
+**Access:** legg `api/cloud/` til i Bypass-applikasjonen «Skjold-hjem OIDC». `/koble` skal ligge bak Access.
 
 ## Oppsett i Cloudflare (én gang)
 
