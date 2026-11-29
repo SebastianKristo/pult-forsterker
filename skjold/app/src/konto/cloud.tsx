@@ -19,7 +19,7 @@ const TYPER: Record<string, Type> = {
   backup: { n: 'Backup', farge: '#2f9e6e', ik: 'M12 3a9 9 0 1 0 9 9M12 7v5l3 2M21 3v6h-6' },
   musikk: { n: 'Musikk', farge: '#d9a441', ik: 'M9 18V6l10-2v12M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM19 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z' },
   medier: { n: 'Medier', farge: '#b04a9a', ik: 'M3 5h18v12H3zM8 21h8M10 9l5 3-5 3z' },
-  bilder: { n: 'Bilder', farge: '#e8457c', ik: 'M4 5h16v14H4zM4 15l4-4 4 4 3-3 5 5M15 9.5h.01' },
+  bilder: { n: 'Bilder', farge: '#e0705a', ik: 'M4 5h16v14H4zM4 15l4-4 4 4 3-3 5 5M15 9.5h.01' },
   dokumenter: { n: 'Dokumenter', farge: '#7a8cff', ik: 'M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6' },
   smarthjem: { n: 'Smarthjem', farge: '#e0952a', ik: 'M3 11l9-7 9 7M5 10v10h14V10M10 20v-5h4v5' },
   nettverk: { n: 'Nettverk', farge: '#2fa39a', ik: 'M12 20h.01M8.5 16.5a5 5 0 0 1 7 0M5 13a10 10 0 0 1 14 0M2 9.5a15 15 0 0 1 20 0' },
@@ -29,7 +29,7 @@ const REKKE = ['homelab', 'backup', 'musikk', 'medier', 'bilder', 'dokumenter', 
 
 /** Hurtigvalg: vanlige tjenester med standard port og type. */
 const FORSLAG: [string, string, string][] = [
-  ['Skjold Musikk', 'musikk', ':4747'], ['Skjold Media', 'medier', ''], ['Skjold Bilder', 'bilder', ':2283'], ['Immich', 'bilder', ':2283'], ['Skjold Skriv', 'dokumenter', ':8080'], ['Skjold Notat', 'dokumenter', ''], ['Proxmox', 'homelab', ':8006'], ['Proxmox Backup', 'backup', ':8007'],
+  ['Skjold Musikk', 'musikk', ':4747'], ['Skjold Media', 'medier', ''], ['Skjold Bilder', 'bilder', ':2283'], ['Immich', 'bilder', ':2283'], ['Skjold Skriv', 'dokumenter', ':8080'], ['Skjold Notat', 'dokumenter', ''], ['Skjold Stack', 'homelab', ':7575'], ['Hytte Backup', 'backup', ':8090'], ['Proxmox', 'homelab', ':8006'], ['Proxmox Backup', 'backup', ':8007'],
   ['Portainer', 'homelab', ':9443'], ['Unraid', 'homelab', ''], ['TrueNAS', 'homelab', ''], ['Home Assistant', 'smarthjem', ':8123'],
   ['Homey', 'smarthjem', ''], ['Navidrome', 'musikk', ':4533'], ['Lyrion', 'musikk', ':9000'], ['Jellyfin', 'medier', ':8096'],
   ['Plex', 'medier', ':32400'], ['UniFi', 'nettverk', ''], ['Nextcloud', 'backup', ''],
@@ -303,6 +303,7 @@ export function CloudDashbord({ konto, steder, admin, tilKonto }: { konto: Cloud
   const navngitt = (n: string) => tj.find((t) => t.navn.toLowerCase().includes(n));
   const skriv = navngitt('skriv') || navngitt('kobling'), notat = navngitt('notat') || navngitt('marg');
   const bilder = navngitt('skjold bilder') || forst('bilder');
+  const stack = navngitt('skjold stack') || navngitt('labdeck');
   const navn = konto.navn || konto.epost.split('@')[0] || '';
   const enheter = steder.reduce((a, x) => a + (x.enheter || 0), 0), paNett = steder.reduce((a, x) => a + (x.online || 0), 0);
   const IK = {
@@ -315,7 +316,8 @@ export function CloudDashbord({ konto, steder, admin, tilKonto }: { konto: Cloud
     { navn: 'Skjold-hjem', href: '/', farge: '#f0c46a', ik: IK.hjem },
     ...(musikk ? [{ navn: 'Musikk', href: musikk.url, farge: '#d9a441', ik: TYPER.musikk!.ik, ny: true }] : []),
     ...(media ? [{ navn: 'Media', href: media.url, farge: '#b04a9a', ik: TYPER.medier!.ik, ny: true }] : []),
-    ...(bilder ? [{ navn: 'Bilder', href: bilder.url, farge: '#e8457c', ik: TYPER.bilder!.ik, ny: true }] : []),
+    ...(bilder ? [{ navn: 'Bilder', href: bilder.url, farge: '#e0705a', ik: TYPER.bilder!.ik, ny: true }] : []),
+    ...(stack ? [{ navn: 'Stack', href: stack.url, farge: '#e8c46a', ik: IK.grid, ny: true }] : []),
     ...(skriv ? [{ navn: 'Skriv', href: skriv.url, farge: '#7a8cff', ik: TYPER.dokumenter!.ik, ny: true }] : []),
     ...(notat ? [{ navn: 'Notat', href: notat.url, farge: '#5fb3a1', ik: 'M5 4h14v16H5zM8 8h8M8 12h8M8 16h5', ny: true }] : []),
     { navn: 'Konto', href: '/konto/?side=info', farge: '#3b6fd8', ik: IK.konto },
@@ -323,7 +325,7 @@ export function CloudDashbord({ konto, steder, admin, tilKonto }: { konto: Cloud
     { navn: 'Apper', href: '/konto/?side=apper', farge: '#2fa39a', ik: IK.apper },
     { navn: 'Koble til', href: '/koble', farge: '#e0952a', ik: IK.koble },
     ...(admin ? [{ navn: 'Valhalla', href: '/valhalla/', farge: '#e8564a', ik: IK.valhalla }] : []),
-    ...tj.filter((t) => t !== musikk && t !== media && t !== skriv && t !== notat && t !== bilder).map((t) => ({ navn: t.navn, href: t.url, farge: (TYPER[t.type] ?? TYPER.annet!).farge, ik: (TYPER[t.type] ?? TYPER.annet!).ik, ny: true })),
+    ...tj.filter((t) => t !== musikk && t !== media && t !== skriv && t !== notat && t !== bilder && t !== stack).map((t) => ({ navn: t.navn, href: t.url, farge: (TYPER[t.type] ?? TYPER.annet!).farge, ik: (TYPER[t.type] ?? TYPER.annet!).ik, ny: true })),
   ];
   const treff = sok.trim() ? appListe.filter((a) => a.navn.toLowerCase().includes(sok.trim().toLowerCase())) : null;
   const ny = (): Tjeneste => ({ id: '', navn: '', url: '', type: 'homelab', notat: '', sted: '' });
@@ -394,21 +396,23 @@ export function CloudDashbord({ konto, steder, admin, tilKonto }: { konto: Cloud
               </div>))}</div>
           </Widget>}
 
-          <Widget kl="span12" tittel="Administrasjon" under="Brukere, tilgang og innstillinger for Skjold Cloud, Musikk, Media, Bilder, Skriv og Notat" ik={IK.sikker} farge="#e8564a">
+          <Widget kl="span12" tittel="Administrasjon" under="Brukere, tilgang og innstillinger for Skjold Cloud, Musikk, Media, Bilder, Skriv, Notat og Stack" ik={IK.sikker} farge="#e8564a">
             <div class="cw-admin">
               {admin && <a href="/valhalla/" class="cw-adm"><b>Skjold Cloud</b><span style={S.liten}>Valhalla: alle kontoer, hjem, enheter, logg og vedlikehold</span></a>}
               <a href="/konto/?side=apper" class="cw-adm"><b>Tilkoblede apper</b><span style={S.liten}>«Logg inn med Skjold»: apper du har godkjent og egne apper ({apper.length})</span></a>
               <a href="/konto/?side=sikkerhet" class="cw-adm"><b>Sikkerhet</b><span style={S.liten}>Passkeys, kodeapp, påloggede enheter og aktivitet</span></a>
-              {musikk ? <a href={musikk.url} target="_blank" rel="noopener noreferrer" class="cw-adm"><b>Skjold Musikk</b><span style={S.liten}>Brukere, kilder (Navidrome, Jellyfin, Plex) og Yubal – i Musikk under Innstillinger</span></a>
+              {musikk ? <a href={musikk.url} target="_blank" rel="noopener noreferrer" class="cw-adm"><b>Skjold Musikk</b><span style={S.liten}>Bruker Navidrome i bakgrunnen. Brukere, kilder (Navidrome, Jellyfin, Plex) og Yubal – i Musikk under Innstillinger</span></a>
                 : <button onClick={() => setSkjema({ ...ny(), navn: 'Skjold Musikk', type: 'musikk', url: 'https://' })} class="cw-adm"><b>Skjold Musikk</b><span style={S.liten}>Legg til serveren for å administrere den herfra</span></button>}
-              {bilder ? <a href={bilder.url} target="_blank" rel="noopener noreferrer" class="cw-adm"><b>Skjold Bilder</b><span style={S.liten}>Brukere, biblioteker, ansikter og Immich-import – i Bilder under Administrasjon</span></a>
-                : <a href="/koble" class="cw-adm"><b>Skjold Bilder</b><span style={S.liten}>Bilder og videoer med personer, ting og kart. Koble til serveren med koden</span></a>}
+              {bilder ? <a href={bilder.url} target="_blank" rel="noopener noreferrer" class="cw-adm"><b>Skjold Bilder</b><span style={S.liten}>Basert på Immich. Brukere, biblioteker, ansikter og Immich-import – i Bilder under Administrasjon</span></a>
+                : <a href="/koble" class="cw-adm"><b>Skjold Bilder</b><span style={S.liten}>Basert på Immich: bilder og videoer med personer, ting og kart. Koble til serveren med koden</span></a>}
               {skriv ? <a href={skriv.url} target="_blank" rel="noopener noreferrer" class="cw-adm"><b>Skjold Skriv</b><span style={S.liten}>Brukere, roller, e-post, backup og domene – i Skriv under Administrasjon</span></a>
                 : <button onClick={() => setSkjema({ ...ny(), navn: 'Skjold Skriv', type: 'dokumenter', url: 'https://' })} class="cw-adm"><b>Skjold Skriv</b><span style={S.liten}>LaTeX-rapporter med kretsskjema og samarbeid. Legg til serveren</span></button>}
               {notat ? <a href={notat.url} target="_blank" rel="noopener noreferrer" class="cw-adm"><b>Skjold Notat</b><span style={S.liten}>Personer, AI, backup og publisering – i Notat under Innstillinger</span></a>
                 : <button onClick={() => setSkjema({ ...ny(), navn: 'Skjold Notat', type: 'dokumenter', url: 'https://' })} class="cw-adm"><b>Skjold Notat</b><span style={S.liten}>Notater, databaser og kalender. Legg til serveren</span></button>}
-              {media ? <a href={media.url} target="_blank" rel="noopener noreferrer" class="cw-adm"><b>Skjold Media</b><span style={S.liten}>Brukere, bibliotek og Skjold-ID – i Media under Innstillinger</span></a>
-                : <a href="/koble" class="cw-adm"><b>Skjold Media</b><span style={S.liten}>Koble til serveren med koden som vises i Media</span></a>}
+              {media ? <a href={media.url} target="_blank" rel="noopener noreferrer" class="cw-adm"><b>Skjold Media</b><span style={S.liten}>Basert på Silo og Jellyfin. Brukere, bibliotek og Skjold-ID – i Media under Innstillinger</span></a>
+                : <a href="/koble" class="cw-adm"><b>Skjold Media</b><span style={S.liten}>Basert på Silo og Jellyfin. Koble til serveren med koden som vises i Media</span></a>}
+              {stack ? <a href={stack.url} target="_blank" rel="noopener noreferrer" class="cw-adm"><b>Skjold Stack</b><span style={S.liten}>Basert på Glance. Fliser, widgets og secrets – i Stack under Rediger</span></a>
+                : <button onClick={() => setSkjema({ ...ny(), navn: 'Skjold Stack', type: 'homelab', url: 'http://' })} class="cw-adm"><b>Skjold Stack</b><span style={S.liten}>Dashbordet for homelabben, basert på Glance. Legg til serveren</span></button>}
             </div>
           </Widget>
         </div>
