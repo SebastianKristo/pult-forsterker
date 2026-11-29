@@ -3,7 +3,7 @@
 // strømmen (status.listen, via Skjolds /api/stream-proxy) og holder seg i takt med posisjonen. Tilbake til rommet:
 // lyden slås på igjen i Skjold og spilles der fra samme sted.
 import { effect, signal } from '@preact/signals';
-import { api, getBase } from './api';
+import { api, credFor, getBase } from './api';
 import { keepAlive, refreshNow, showToast, status } from './store';
 
 export const localOn = signal(false);
@@ -13,6 +13,8 @@ export const localVol = signal<number>((() => { try { const v = Number(localStor
 let el: HTMLAudioElement | null = null;
 let cur = '';
 let wasMuted = false;
+/** Enheten som ble dempet da avspillingen her startet. Byttes rom underveis, er det den som skal få lyden tilbake. */
+let lokalBase = '';
 // Siste posisjon Skjold meldte, og når (til å skille ekte spoling fra vanlig glidning, se sync()).
 let skjoldPos: { p: number; at: number } | null = null;
 
@@ -37,6 +39,7 @@ export function startLocal(): void {
   el.onerror = () => { if (localOn.value) { showToast('Fikk ikke spilt strømmen her'); stopLocal(); } };
   localOn.value = true;
   wasMuted = !!s.mute;
+  lokalBase = getBase() || location.origin;
   sync();
   if (!wasMuted) { void api.mute(true).catch(() => {}); flagg(true); }
 }
@@ -48,9 +51,10 @@ export function stopLocal(): void {
   const pos = el && !el.paused && isFinite(el.currentTime) ? el.currentTime : null;
   if (el) { el.pause(); el.removeAttribute('src'); el.load(); }
   cur = ''; skjoldPos = null;
-  const s = status.value;
-  if (pos !== null && s && (s.duration ?? 0) > 0 && Math.abs((s.position ?? 0) - pos) > 3) void api.seek(pos).catch(() => {});
-  if (!wasMuted) void api.mute(false).catch(() => {});
+  const s = status.value, her = (getBase() || location.origin) === lokalBase;
+  // Byttet rom mens det spilte her: status og API gjelder nå et annet rom – slå bare på lyden igjen der den ble dempet
+  if (her && pos !== null && s && (s.duration ?? 0) > 0 && Math.abs((s.position ?? 0) - pos) > 3) void api.seek(pos).catch(() => {});
+  if (!wasMuted) { if (her) void api.mute(false).catch(() => {}); else opphevDemping(lokalBase); }
   flagg(false);
 }
 
@@ -71,6 +75,7 @@ function kanSpole(a: HTMLAudioElement, p: number): boolean {
 function sync(): void {
   const s = status.value;
   if (!localOn.value || !el) return;
+  if ((getBase() || location.origin) !== lokalBase) { showToast('Du byttet rom – lyden spilles i rommet igjen'); stopLocal(); return; }
   if (!s?.listen) { showToast('Kilden kan ikke spilles på denne enheten – tilbake til rommet'); stopLocal(); return; }
   const track = (s.duration ?? 0) > 0;
   const nå = performance.now(), pos = s.position ?? 0;
@@ -110,13 +115,13 @@ effect(() => { keepAlive.value = localOn.value; });
 // spiller forsterkeren videre uten lyd, og ingen vet hvorfor.
 const DEMPET_KEY = 'skjold-local-dempet';
 function flagg(on: boolean): void {
-  try { if (on) localStorage.setItem(DEMPET_KEY, getBase() || location.origin); else localStorage.removeItem(DEMPET_KEY); } catch { /* privat modus */ }
+  try { if (on) localStorage.setItem(DEMPET_KEY, lokalBase || getBase() || location.origin); else localStorage.removeItem(DEMPET_KEY); } catch { /* privat modus */ }
 }
 function opphevDemping(base: string): void {
-  try { void fetch(base.replace(/\/+$/, '') + '/api/mute', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: '{"mute":false}' }).catch(() => {}); } catch { /* ignore */ }
+  try { void fetch(base.replace(/\/+$/, '') + '/api/mute', { method: 'POST', keepalive: true, credentials: credFor(base), headers: { 'Content-Type': 'application/json' }, body: '{"mute":false}' }).catch(() => {}); } catch { /* ignore */ }
 }
 if (typeof window !== 'undefined') {
-  window.addEventListener('pagehide', () => { if (localOn.value && !wasMuted) { opphevDemping(getBase() || location.origin); flagg(false); } });
+  window.addEventListener('pagehide', () => { if (localOn.value && !wasMuted) { opphevDemping(lokalBase || getBase() || location.origin); flagg(false); } });
   // forrige økt ble avbrutt (krasj, strøm) før pagehide rakk å kjøre
   try { const b = localStorage.getItem(DEMPET_KEY); if (b) { opphevDemping(b); localStorage.removeItem(DEMPET_KEY); } } catch { /* privat modus */ }
 }
