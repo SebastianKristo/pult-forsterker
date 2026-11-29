@@ -16,7 +16,8 @@ export function ringGradient(apning = 7): string {
 export function ringStil(px: number, bakgrunn = 'var(--bg,#0b0b0c)') {
   const tykk = Math.max(2, Math.round(px / 18)), luft = Math.max(1.5, Math.round(px / 28));
   return {
-    ytre: `width:${px}px;height:${px}px;border-radius:50%;flex-shrink:0;padding:${tykk}px;background:${ringGradient()};box-sizing:border-box;display:flex`,
+    // Luften tegnes innenfor ringen (padding = ring + luft), så ringen er like tykk også på små bilder.
+    ytre: `width:${px}px;height:${px}px;border-radius:50%;flex-shrink:0;padding:${tykk + luft}px;background:${ringGradient()};box-sizing:border-box;display:flex`,
     indre: `width:100%;height:100%;border-radius:50%;overflow:hidden;box-shadow:0 0 0 ${luft}px ${bakgrunn};display:flex;align-items:center;justify-content:center`,
   };
 }
