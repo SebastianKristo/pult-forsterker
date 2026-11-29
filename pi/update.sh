@@ -33,6 +33,7 @@ sudo install -m 644 "$SRC"/skjold_*.py /usr/local/bin/   # alle Skjold-modulene,
 # Intercom, låtgjenkjenning (fpcalc/Chromaprint), dørklokke, rutiner og trygg oppdatering (helsesjekk + tilbakerulling)
 command -v fpcalc >/dev/null || sudo apt-get -y install --no-install-recommends libchromaprint-tools >/dev/null 2>&1 || true
 sudo install -m 644 "$SRC/skjold-healthcheck.service" /etc/systemd/system/skjold-healthcheck.service
+[ -d /etc/logrotate.d ] && sudo install -m 644 "$SRC/skjold.logrotate" /etc/logrotate.d/skjold   # CamillaDSP-loggen vokser ellers uten grense
 sudo mkdir -p /var/lib/skjold/rollback && sudo systemctl daemon-reload && sudo systemctl enable skjold-healthcheck.service >/dev/null 2>&1 || true
 sudo mkdir -p /usr/local/share/ki-amp/logos/nrk /var/lib/ki-amp/logos && sudo install -m 644 "$SRC"/logos/nrk/*.svg "$SRC"/logos/nrk/*.png /usr/local/share/ki-amp/logos/nrk/   # innebygde NRK-logoer for /api/logo
 sudo mkdir -p /usr/local/share/ki-amp && sudo install -m 644 "$SRC/config/s1f_pins.yaml" /usr/local/share/ki-amp/s1f_pins.yaml
@@ -106,9 +107,16 @@ sudo systemctl daemon-reload
 for s in ki-amp camilladsp oled-display; do
   [ -f "/etc/systemd/system/$s.service" ] && { sudo systemctl enable "$s" >/dev/null 2>&1 || echo "ADVARSEL: kunne ikke slå på $s ved oppstart" >&2; }
 done
-sudo systemctl restart shairport-sync oled-display ki-amp ki-squeezelite
+# Hver for seg: en AirPlay- eller skjermtjeneste som ikke starter (f.eks. på PC/Proxmox) skal ikke rulle tilbake hele
+# oppdateringen. ki-amp må starte – feiler den, feiler oppdateringen (og rulles tilbake).
+for s in shairport-sync oled-display ki-squeezelite; do
+  sudo systemctl restart "$s" || echo "ADVARSEL: $s startet ikke på nytt (journalctl -u $s)" >&2
+done
+sudo systemctl restart ki-amp
 sleep 2
-bash "$SRC/ki-diag.sh" 2>/dev/null | sed -n '1,12p' || true   # bare visning: sed stopper etter 12 linjer (SIGPIPE) – det skal ikke få oppdateringen til å «feile» og rulles tilbake
+# bare visning, og med tidsfrist: sed leser hele utdataen, så en kommando som henger (bluetoothctl uten bluetoothd)
+# ville stoppet oppdateringen. Skal aldri få oppdateringen til å «feile» og rulles tilbake.
+timeout 60 bash "$SRC/ki-diag.sh" 2>/dev/null | sed -n '1,12p' || true
 echo "Ferdig."
 
 # skjold-ui: S1 rev F (960 × 320, designets tegnekode) og Skjold Radio (800 × 480, SKJOLD_UI_LAYOUT=radio) – cage + Chromium (pi/skjold_ui)
