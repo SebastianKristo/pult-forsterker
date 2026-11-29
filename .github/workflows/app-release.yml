@@ -53,7 +53,7 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew :app:assembleRelease --no-daemon -PskjoldVersionName=${{ steps.ver.outputs.name }} -PskjoldVersionCode=${{ steps.ver.outputs.code }}
-          cp app/build/outputs/apk/release/app-release.apk ../../skjold-android-${GITHUB_REF_NAME}.apk
+          cp app/build/outputs/apk/release/app-release.apk ../../skjold-android-${GITHUB_REF_NAME//\//-}.apk
       - name: Bygg Wear OS-appen (feil her stopper ikke telefonappen)
         continue-on-error: true
         working-directory: skjold/android
@@ -61,7 +61,7 @@ jobs:
           SKJOLD_KEYSTORE_PASSWORD: ${{ secrets.SKJOLD_KEYSTORE_PASSWORD }}
         run: |
           ./gradlew :wear:assembleRelease --no-daemon -PskjoldVersionName=${{ steps.ver.outputs.name }} -PskjoldVersionCode=${{ steps.ver.outputs.code }}
-          cp wear/build/outputs/apk/release/wear-release.apk ../../skjold-wear-${GITHUB_REF_NAME}.apk
+          cp wear/build/outputs/apk/release/wear-release.apk ../../skjold-wear-${GITHUB_REF_NAME//\//-}.apk
       - uses: actions/upload-artifact@v4
         with:
           name: android-native
@@ -103,11 +103,11 @@ jobs:
           # (InvalidCompanionAppBundleIdentifier). Klokke-utgaven legges ved som egen IPA for signering i Xcode.
           mkdir -p Payload
           cp -r build/Build/Products/Release-iphoneos/Skjold.app Payload/
-          zip -qr ../../skjold-ios-${GITHUB_REF_NAME}-usignert.ipa Payload
+          zip -qr ../../skjold-ios-${GITHUB_REF_NAME//\//-}-usignert.ipa Payload
           W=build-watch/Build/Products/Release-watchos/SkjoldWatch.app
           if [ "${{ steps.watch.outcome }}" = "success" ] && [ -d "$W" ]; then
             mkdir -p Payload/Skjold.app/Watch && cp -r "$W" Payload/Skjold.app/Watch/
-            zip -qr ../../skjold-ios-${GITHUB_REF_NAME}-med-klokke-usignert.ipa Payload && echo "Egen IPA med Apple Watch-appen laget"
+            zip -qr ../../skjold-ios-${GITHUB_REF_NAME//\//-}-med-klokke-usignert.ipa Payload && echo "Egen IPA med Apple Watch-appen laget"
           else
             echo "::warning::Apple Watch-appen ble ikke bygget – bare IPA uten klokke"
           fi
@@ -142,7 +142,7 @@ jobs:
         run: |
           A=build/Build/Products/Release-maccatalyst/Skjold.app
           codesign --force --deep --sign - "$A"
-          ditto -c -k --keepParent "$A" ../../skjold-mac-${GITHUB_REF_NAME}.zip
+          ditto -c -k --keepParent "$A" ../../skjold-mac-${GITHUB_REF_NAME//\//-}.zip
       - uses: actions/upload-artifact@v4
         with:
           name: mac-native
