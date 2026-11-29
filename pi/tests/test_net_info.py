@@ -1,0 +1,40 @@
+"""net_info() kalles fra read_status() i hendelsesløkka (SSE hvert 0,25 s). iwgetid/nmcli skal aldri blokkere den."""
+import os
+import sys
+import tempfile
+import threading
+import time
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ.setdefault("KI_AMP_SKY_FILE", os.path.join(tempfile.mkdtemp(), "sky.json"))
+os.environ.setdefault("KI_AMP_LMS", "0")
+import ki_amp_daemon as d  # noqa: E402
+
+
+def test_net_info_blokkerer_ikke():
+    ferdig = threading.Event()
+
+    def treg(*a, **k):
+        ferdig.wait(5)
+        return {"ip": "10.0.0.5", "ssid": "Hjem", "dbm": -50}
+
+    with mock.patch.dict(d._net_cache, {"t": 0.0, "v": {"ip": "", "ssid": "", "dbm": None}, "busy": False}), \
+            mock.patch.object(d, "_net_read", side_effect=treg):
+        t0 = time.time()
+        v = d.net_info()
+        assert time.time() - t0 < 0.5 and v["ip"] == ""
+        d.net_info()   # bare én tråd om gangen
+        ferdig.set()
+        for _ in range(100):
+            if d._net_cache["v"]["ip"] and not d._net_cache["busy"]:
+                break
+            time.sleep(0.02)
+        assert d.net_info()["ssid"] == "Hjem" and d._net_read.call_count == 1
+
+
+def test_uten_wifi_kjores_ikke_iwgetid():
+    with mock.patch.object(d, "_har_wifi", return_value=False), mock.patch.object(d.subprocess, "run") as run:
+        v = d._net_read()
+    run.assert_not_called()
+    assert v["ssid"] == "" and "ip" in v

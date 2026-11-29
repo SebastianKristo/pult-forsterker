@@ -7769,7 +7769,7 @@ def transport(action):
         _busctl("call", SPS[0], SPS[1], SPS[2], SPS_CMD[action])
 
 
-_net_cache = {"t": 0.0, "v": {}}
+_net_cache = {"t": 0.0, "v": {"ip": "", "ssid": "", "dbm": None}, "busy": False}
 
 # AirPlay-volumet speiles til iPhone/Mac: endres volumet på Skjold (Touch, appen, knotten, HA …) mens AirPlay spiller,
 # flyttes glideren på telefonen også. shairport-sync sender det over DACP (D-Bus SetAirplayVolume, −30…0 dB).
@@ -7811,18 +7811,45 @@ if HW or os.path.exists("/etc/shairport-sync.conf"):
 
 
 def net_info():
-    """IP, Wi-Fi-navn og signal (dBm) for systemsiden på skjermen. Hurtigbufret i 30 s."""
-    if time.time() - _net_cache["t"] < 30:
-        return _net_cache["v"]
-    ip, ssid, dbm = _local_ip(), "", None
+    """IP, Wi-Fi-navn og signal (dBm) for systemsiden på skjermen. Hurtigbufret i 30 s.
+    read_status() kaller denne i hendelsesløkka (SSE hvert 0,25 s): iwgetid/nmcli kan bruke flere sekunder, så de
+    kjøres i en egen tråd, og svaret er forrige verdi til den er ferdig."""
+    if time.time() - _net_cache["t"] >= 30 and not _net_cache.get("busy"):
+        _net_cache["busy"] = True
+        _net_cache["t"] = time.time()
+        threading.Thread(target=_net_refresh, daemon=True).start()
+    return _net_cache["v"]
+
+
+def _har_wifi():
     try:
-        r = subprocess.run(["iwgetid", "-r"], capture_output=True, text=True, timeout=2)
-        ssid = r.stdout.strip()
+        return any(os.path.isdir(f"/sys/class/net/{n}/wireless") for n in os.listdir("/sys/class/net"))
+    except OSError:
+        return True
+
+
+def _net_refresh():
+    try:
+        _net_cache["v"] = _net_read()
+    except Exception as e:
+        print("Nettinfo:", e, flush=True)
+    finally:
+        _net_cache.update(t=time.time(), busy=False)
+
+
+def _net_read():
+    ip, ssid, dbm = _local_ip(), "", None
+    wifi = _har_wifi()   # PC/Proxmox-LXC med kabel: ingen Wi-Fi å spørre om
+    try:
+        if wifi:
+            r = subprocess.run(["iwgetid", "-r"], capture_output=True, text=True, timeout=2)
+            ssid = r.stdout.strip()
     except Exception:
         pass
-    if not ssid:
-        try:
-            r = subprocess.run(["nmcli", "-t", "-f", "ACTIVE,SSID", "device", "wifi"], capture_output=True, text=True, timeout=3)
+    if wifi and not ssid:
+        try:   # --rescan no: ellers kan nmcli starte et nytt Wi-Fi-søk (flere sekunder) hver gang
+            r = subprocess.run(["nmcli", "-t", "-f", "ACTIVE,SSID", "device", "wifi", "list", "--rescan", "no"],
+                               capture_output=True, text=True, timeout=3)
             ssid = next((ln.split(":", 1)[1] for ln in r.stdout.splitlines() if ln.startswith("yes:")), "")
         except Exception:
             pass
@@ -7834,8 +7861,7 @@ def net_info():
                 break
     except Exception:
         pass
-    _net_cache.update(t=time.time(), v={"ip": "" if ip == "127.0.0.1" else ip, "ssid": ssid, "dbm": dbm})
-    return _net_cache["v"]
+    return {"ip": "" if ip == "127.0.0.1" else ip, "ssid": ssid, "dbm": dbm}
 
 
 def _local_ip():
