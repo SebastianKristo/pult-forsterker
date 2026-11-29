@@ -499,6 +499,17 @@ def routes(ctx):
     async def h_continue(_r):
         return web.json_response({"items": pod.continue_list()})
 
+    def _start(b, eid):
+        """Hvor episoden skal starte: «start» fra appen (Skjold Klang husker fremdriften selv), ellers egen fremdrift."""
+        if b.get("restart"):
+            return 0.0
+        if b.get("start") is not None:
+            try:
+                return max(0.0, float(b["start"]))
+            except (TypeError, ValueError):
+                pass
+        return pod.progress.resume_at(eid)
+
     def _play(b):
         url, eid = str(b.get("url") or ""), str(b.get("id") or "")
         src_url = url
@@ -509,7 +520,7 @@ def routes(ctx):
         meta = {"title": b.get("title", ""), "series": b.get("show", ""), "image": b.get("image", ""), "dur": b.get("duration") or 0, "url": src_url, "pid": b.get("pid", "")}
         if b.get("player") and ctx.get("play_on"):
             # en annen Lyrion-spiller (Squeezebox …): spill der, fortsett der du slapp, men følg ikke fremdriften
-            start = 0.0 if b.get("restart") else pod.progress.resume_at(eid)
+            start = _start(b, eid)
             ctx["play_on"](str(b["player"]), [{"url": url, "title": (b.get("show") or "") + (" – " if b.get("show") and b.get("title") else "") + (b.get("title") or "")}], start)
             pod.progress.update(eid, pod.progress.get(eid).get("pos", 0) if not b.get("restart") else 0, float(b.get("duration") or 0), meta)
             return {"ok": True, "resume": start, "player": str(b["player"])}
@@ -518,7 +529,7 @@ def routes(ctx):
                          "duration": float(b.get("duration") or 0), "source": "Podkast"})
         playing.clear(); playing.update(id=eid, url=url, meta=meta, t=time.time(), podme_t=0.0)
         pod.progress.update(eid, 0 if b.get("restart") else pod.progress.get(eid).get("pos", 0), float(b.get("duration") or 0), meta)
-        start = 0.0 if b.get("restart") else pod.progress.resume_at(eid)
+        start = _start(b, eid)
         if start:
             def seek():
                 for _ in range(10):

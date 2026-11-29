@@ -35,6 +35,7 @@ struct V4App: View {
     @Environment(AppModel.self) private var m
     @Environment(V4State.self) private var ui
     @Environment(\.horizontalSizeClass) private var hsc
+    @AppStorage(KlangAPI.tokenKey) private var klangToken = ""
 
     private var wide: Bool { hsc == .regular }
 
@@ -44,7 +45,12 @@ struct V4App: View {
             ZStack(alignment: .topLeading) {
                 V4.bg.ignoresSafeArea()
                 tabs
-                if ui.src == V4Pod.name {
+                // Skjold Klang: når du er logget inn, er Navidrome og Podkaster Klang-sidene (samme bibliotek og podkaster som Klang-appen)
+                if ui.src == V4KlangSrc.name || (ui.src == "Navidrome" && !klangToken.isEmpty) {
+                    V4KlangPage(wide: wide, mode: .music).transition(.move(edge: .trailing)).zIndex(14)
+                } else if ui.src == V4Pod.name && !klangToken.isEmpty {
+                    V4KlangPage(wide: wide, mode: .podcasts).transition(.move(edge: .trailing)).zIndex(14)
+                } else if ui.src == V4Pod.name {
                     V4PodcastPage(wide: wide).transition(.move(edge: .trailing)).zIndex(14)
                 } else if ui.src != nil {
                     V4SourcePage(wide: wide).transition(.move(edge: .trailing)).zIndex(14)
