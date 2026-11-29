@@ -148,6 +148,13 @@ jobs:
           name: mac-native
           path: skjold-mac-*.zip
 
+  # iOS-appen rett til TestFlight (testflight.yml). Hoppes over uten App Store Connect-nøkkelen i Secrets.
+  testflight:
+    name: TestFlight
+    if: startsWith(github.ref, 'refs/tags/app-v')
+    uses: ./.github/workflows/testflight.yml
+    secrets: inherit
+
   release:
     name: GitHub Release
     needs: [android-native, ios-native, mac-native]
