@@ -58,7 +58,13 @@ test("administrator: tunnel, DNS og adresse lages ved kobling; navn byttes og al
   assert.equal(r2.error, "remote_failed");
   const bytt = await (await send("/api/cloud/servers/" + svar.server_id + "/remote", { metode: "PUT", headers: auth, kropp: { enabled: true, name: "fjellet" } })).json();
   assert.equal(bytt.hostname, "media-fjellet.skjold-lab.com");
-  assert.ok(kall.some((k) => k.m === "DELETE" && k.p.includes("/cfd_tunnel/")), "gammel tunnel slettes");
+  // samme tunnel (samme token), ny vert: ny DNS-post, den gamle slettes, ingen tunnel slettes
+  assert.equal(bytt.tunnel_token, "TUNNELTOKEN");
+  assert.ok(kall.some((k) => k.m === "DELETE" && k.p.includes("/dns_records/")), "gammel DNS-post slettes");
+  assert.ok(!kall.some((k) => k.m === "DELETE" && k.p.includes("/cfd_tunnel/")), "tunnelen beholdes");
+  // eieren kan ta det korte navnet (media.skjold-lab.com)
+  const kort = await (await send("/api/cloud/servers/" + svar.server_id + "/remote", { metode: "PUT", headers: auth, kropp: { enabled: true, name: "media" } })).json();
+  assert.equal(kort.hostname, "media.skjold-lab.com");
   // fjern serveren: tunnel og DNS ryddes
   const før = kall.length;
   assert.equal((await send("/api/cloud/servers/" + svar.server_id, { metode: "DELETE", headers: auth })).status, 200);

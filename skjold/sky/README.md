@@ -154,6 +154,11 @@ Eieren lager en **koblingsnøkkel** i Skjold Cloud (kortet «Koble servere autom
 - `remote`: `{name}` for et bestemt navn, eller `{enabled: false}` for å la være. Uten `name` brukes et forslag fra
   servernavnet (`skriv-hjemme`), og `-2`, `-3` … hvis det er opptatt.
 
+**Korte adresser:** eieren av Skjold Cloud (`OWNER_EMAILS`) får `musikk.skjold-lab.com`, `skriv.skjold-lab.com` osv.
+(navnet `@`, eller navnet lik prefikset) – det er standard for eieren ved automatisk kobling. Andre får `<prefiks>-<navn>`.
+**Bytte adresse** uten ny tunnel (samme token, ny vert og DNS): `PUT /api/hjem/konto/servere/<id>/adresse {navn}`
+(knappen «Endre adresse» under Koblede servere), eller serverens `PUT /api/cloud/servers/<id>/remote {enabled, name}`.
+
 Svar 200 som `pair/poll`: `{server_id, server_secret, oidc, account, remote}`. Fjerntilgang slås på av seg selv når eieren
 er administrator og Cloudflare er satt opp. 401 `invalid_client`: ukjent eller tilbaketrukket nøkkel (ikke prøv igjen før
 nøkkelen er byttet). 429: prøv igjen senere (høyst 60 per time per IP).

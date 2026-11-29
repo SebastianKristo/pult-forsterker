@@ -49,7 +49,7 @@ test("administrator: fjerntilgang slås på av seg selv, og samme instans kobles
   const { nokkel } = (await api(mf, "POST", "/api/hjem/konto/autokobling", "sjef@skjold.no", { navn: "Hytta" })).data;
   const r1 = await auto(nokkel, { ...skriv, instance_id: "instans-sjef-1" });
   assert.equal(r1.data.remote.enabled, true);
-  assert.equal(r1.data.remote.hostname, "skriv-hjemme.skjold-lab.com");
+  assert.equal(r1.data.remote.hostname, "skriv.skjold-lab.com");   // eieren får det korte navnet
   assert.equal(r1.data.remote.tunnel_token, "TUNNELTOKEN");
   const r2 = await auto(nokkel, { ...skriv, instance_id: "instans-sjef-1" });
   assert.notEqual(r2.data.server_id, r1.data.server_id);
@@ -58,7 +58,9 @@ test("administrator: fjerntilgang slås på av seg selv, og samme instans kobles
   assert.equal(servere.filter((x) => x.kind === "skjold-skriv").length, 1);
   // En annen instans med samme navn får navn-2
   const r3 = await auto(nokkel, { ...skriv, instance_id: "instans-sjef-2" });
-  assert.equal(r3.data.remote.hostname, "skriv-hjemme-2.skjold-lab.com");
+  assert.equal(r3.data.remote.hostname, "skriv-hjemme.skjold-lab.com");   // det korte er tatt: forslag fra navnet
+  const r3b = await auto(nokkel, { ...skriv, instance_id: "instans-sjef-4" });
+  assert.equal(r3b.data.remote.hostname, "skriv-hjemme-2.skjold-lab.com");
   // Kan be om å slippe fjerntilgang
   const r4 = await auto(nokkel, { ...skriv, kind: "skjold-notat", name: "Notat", instance_id: "instans-sjef-3", remote: { enabled: false } });
   assert.equal(r4.data.remote.enabled, false);
@@ -78,6 +80,17 @@ test("ukjent eller tilbaketrukket nøkkel avvises", async () => {
 test("tunnelen kan peke til en annen container (upstream), f.eks. web-containeren til Notat", async () => {
   const { nokkel } = (await api(mf, "POST", "/api/hjem/konto/autokobling", "sjef@skjold.no", { navn: "Notat" })).data;
   const r = await auto(nokkel, { kind: "skjold-notat", name: "Notat", port: 80, upstream: "skjold-notat", instance_id: "instans-notat-1", urls: { remote: "", local: [] } });
-  assert.equal(r.data.remote.hostname, "notat-hjemme.skjold-lab.com");
+  assert.equal(r.data.remote.hostname, "notat.skjold-lab.com");
   assert.equal((await auto(nokkel, { kind: "skjold-notat", name: "N", upstream: "ugyldig vert!", instance_id: "x".repeat(10) })).status, 400);
+});
+
+test("eieren bytter adressen i Skjold Cloud uten ny tunnel", async () => {
+  const { nokkel } = (await api(mf, "POST", "/api/hjem/konto/autokobling", "sjef@skjold.no", { navn: "Bytte" })).data;
+  const r = await auto(nokkel, { kind: "skjold-bilder", name: "Bilder hjemme", port: 2283, instance_id: "instans-bytte-1", urls: { remote: "", local: [] } });
+  assert.equal(r.data.remote.hostname, "bilder.skjold-lab.com");
+  const b = (await api(mf, "PUT", "/api/hjem/konto/servere/" + r.data.server_id + "/adresse", "sjef@skjold.no", { navn: "familien" })).data;
+  assert.equal(b.hostname, "bilder-familien.skjold-lab.com");
+  const tilbake = (await api(mf, "PUT", "/api/hjem/konto/servere/" + r.data.server_id + "/adresse", "sjef@skjold.no", { navn: "bilder" })).data;
+  assert.equal(tilbake.hostname, "bilder.skjold-lab.com");
+  assert.equal((await api(mf, "PUT", "/api/hjem/konto/servere/" + r.data.server_id + "/adresse", "ola@test.no", { navn: "x-y-z" })).status, 404);
 });
