@@ -1,7 +1,7 @@
 /** Skjold Kassett: NFC-kassetter koblet til radio, NRK, Navidrome, Music Assistant eller rutiner. */
 import { useEffect, useState } from 'preact/hooks';
 import { deviceName, everyVisible, setSetting, settings } from '../lib/store';
-import { api, getBase, type NfcCard, type NfcDeling, type NfcHandling, type NfcOppsett, type NfcStats, type NfcStatus, type NfcVentende, type Routine, type Spoler } from '../lib/api';
+import { api, apiReq, getBase, type NfcCard, type NfcDeling, type NfcHandling, type NfcOppsett, type NfcStats, type NfcStatus, type NfcVentende, type Routine, type Spoler } from '../lib/api';
 import { QR } from './platform';
 import { HyllePanel } from './hylle';
 import { HjulPanel } from './hjul';
@@ -374,11 +374,18 @@ const siden = (t: number) => { const d = Math.max(0, Math.round(Date.now() / 100
  *  (oppsettet ligger der). Verdien «» betyr enheten selv. */
 function SpillesPaa({ base, mottaker }: { base: string; mottaker: string }) {
   const [o, setO] = useState<NfcOppsett | null>(null), [msg, setMsg] = useState('');
-  const hent = (): Promise<NfcOppsett> => (base ? fetch(base + '/api/nfc/oppsett').then((r) => r.json() as Promise<NfcOppsett>) : api.nfcOppsett());
+  // Via apiReq også mot en annen enhet: tidsavbrudd, relé-innlogging og feilsvar (før ble {"error": …} tatt for
+  // et lagret oppsett, så valget så ut til å virke uten å gjøre det)
+  const hent = (): Promise<NfcOppsett> => (base ? apiReq<NfcOppsett>('/api/nfc/oppsett', undefined, base) : api.nfcOppsett());
   const lagre = (paret: string): Promise<NfcOppsett> => (base
-    ? fetch(base + '/api/nfc/oppsett', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paret }) }).then((r) => r.json() as Promise<NfcOppsett>)
+    ? apiReq<NfcOppsett>('/api/nfc/oppsett', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paret }) }, base)
     : api.nfcSettOppsett({ paret }));
-  useEffect(() => { setO(null); hent().then(setO).catch((e) => setMsg(String((e as Error).message || e))); }, [base]);
+  useEffect(() => {
+    let live = true;
+    setO(null); setMsg('');
+    hent().then((r) => { if (live) setO(r); }).catch((e) => { if (live) setMsg(String((e as Error).message || e)); });
+    return () => { live = false; };
+  }, [base]);
   if (!o) return msg ? <small style="color:#e06c5a">{msg}</small> : null;
   const valg: [string, string][] = [['', mottaker], ...(o.enheter ?? []).filter((x) => !x.her).map((x) => [x.navn, x.navn] as [string, string])];
   if (o.paret && !valg.some(([v]) => v === o.paret)) valg.push([o.paret, o.paret + ' (ikke funnet nå)']);
