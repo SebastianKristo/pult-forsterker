@@ -5,7 +5,9 @@ import { useEffect, useState } from 'preact/hooks';
 import { kall, S, visMelding, tid } from './felles';
 import { Avatar } from './nye';
 
-export interface Tjeneste { id: string; navn: string; url: string; type: string; notat: string; sted: string }
+export interface Tjeneste { id: string; navn: string; url: string; type: string; notat: string; sted: string; server?: boolean; deltAv?: string }
+interface Medlem { epost: string; navn: string; bilde: string; rolle: 'owner' | 'admin' | 'member'; lagtTil: number }
+interface Server { id: string; name: string; kind: string; version: string; remote: { hostname: string; url: string } | null; sist: number; medlemmer: Medlem[] }
 interface Klient { id: string; navn: string; redirects: string[]; opprettet: number }
 interface Samtykke { klient: string; navn: string; t: number; vert: string; scopes: string[] }
 interface StedKort { id: string; navn: string; rolle: string; enheter: number; online: number }
@@ -207,6 +209,36 @@ export function Apper() {
     </div>);
 }
 
+/** «Del med …»: hvem som har tilgang til en koblet server (Skjold Media henter brukerne og profilbildene herfra). */
+function Deling({ srv, ferdig }: { srv: Server; ferdig: (s: Server | null) => void }) {
+  const [s, setS] = useState(srv), [epost, setEpost] = useState(''), [admin, setAdmin] = useState(false);
+  const leggTil = async () => {
+    try { setS(await kall<Server>('POST', `/api/hjem/konto/servere/${s.id}/medlemmer`, { epost, admin })); setEpost(''); setAdmin(false); visMelding('Delt med ' + epost); }
+    catch (e) { visMelding((e as Error).message); }
+  };
+  const fjern = async (e: string) => { try { setS(await kall<Server>('DELETE', `/api/hjem/konto/servere/${s.id}/medlemmer/${encodeURIComponent(e)}`)); } catch (x) { visMelding((x as Error).message); } };
+  const rolle = { owner: 'Eier', admin: 'Administrator', member: 'Medlem' };
+  return (
+    <div style="position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:16px;z-index:30" onClick={(e) => { if (e.target === e.currentTarget) ferdig(s); }}>
+      <div style={S.kort + ';max-width:520px;width:100%;gap:12px'}>
+        <b style="font-size:18px">Del «{s.name}»</b>
+        <span style={S.liten}>De du deler med, får en bruker på serveren med navn og profilbilde fra Skjold-kontoen sin, og ser den i Skjold Cloud. De logger inn med «Logg inn med Skjold».</span>
+        {s.medlemmer.map((m) => (
+          <div key={m.epost} style={S.rad}>
+            <Avatar navn={m.navn || m.epost} px={34} />
+            <span style="flex:1;min-width:0"><b style="font-size:14px">{m.navn || m.epost.split('@')[0]}</b><br /><span style={S.liten}>{m.epost} · {rolle[m.rolle]}</span></span>
+            {m.rolle !== 'owner' && <button onClick={() => void fjern(m.epost)} style={S.knapp + ';height:34px;color:#ff9a8a'}>Fjern</button>}
+          </div>))}
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <input value={epost} onInput={(e) => setEpost(e.currentTarget.value)} placeholder="E-post til Skjold-kontoen" style={S.felt + ';flex:1;min-width:200px'} />
+          <label style="display:flex;gap:6px;align-items:center;font-size:13.5px"><input type="checkbox" checked={admin} onChange={(e) => setAdmin(e.currentTarget.checked)} style="accent-color:#f0c46a" />Administrator</label>
+          <button onClick={() => void leggTil()} disabled={!epost.includes('@')} style={S.gull}>Del</button>
+        </div>
+        <button onClick={() => ferdig(s)} style={S.knapp + ';align-self:flex-start'}>Ferdig</button>
+      </div>
+    </div>);
+}
+
 // ---------- Skjold Cloud-dashbordet (hele siden, som iCloud og Google: fliser for konto, hjem, apper og tjenester) ----------
 
 export interface CloudKonto { epost: string; navn: string; bilde: string; tofa: { aktiv: boolean; passkeys: unknown[] } }
@@ -240,7 +272,7 @@ function StatusRad({ t, skjold }: { t: Tjeneste; skjold: boolean }) {
     <a href={t.url} target="_blank" rel="noopener noreferrer" class="cr">
       <Ikon type={t.type} px={34} />
       <span style="flex:1;min-width:0;display:flex;flex-direction:column"><b style="font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{t.navn}</b>
-        <span style={S.liten + ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis'}>{[t.sted, t.notat || vert(t.url)].filter(Boolean).join(' · ')}</span></span>
+        <span style={S.liten + ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis'}>{[t.deltAv ? 'Delt av ' + t.deltAv : '', t.sted, t.notat || vert(t.url)].filter(Boolean).join(' · ')}</span></span>
       {skjold && <span class="mono" style="font-size:9.5px;letter-spacing:.08em;color:var(--gull)">SKJOLD-ID</span>}
       <i title={{ sjekker: 'Sjekker', oppe: 'På nett', nede: 'Svarer ikke', lokal: 'Hjemmenettet' }[st]} style={`width:8px;height:8px;border-radius:4px;flex-shrink:0;background:${farge}`} />
     </a>);
@@ -249,10 +281,12 @@ function StatusRad({ t, skjold }: { t: Tjeneste; skjold: boolean }) {
 export function CloudDashbord({ konto, steder, admin, tilKonto }: { konto: CloudKonto; steder: StedKort[]; admin: boolean; tilKonto: (side: string) => void }) {
   const [liste, setListe] = useState<Tjeneste[] | null>(null), [apper, setApper] = useState<Klient[]>([]);
   const [skjema, setSkjema] = useState<Tjeneste | null>(null), [sok, setSok] = useState(''), [alle, setAlle] = useState(false), [rediger, setRediger] = useState(false);
+  const [servere, setServere] = useState<Server[]>([]), [deler, setDeler] = useState<Server | null>(null);
   const last = async () => {
     try {
       const [t, a] = await Promise.all([kall<{ tjenester: Tjeneste[] }>('GET', '/api/hjem/konto/tjenester'), kall<{ klienter: Klient[] }>('GET', '/api/hjem/konto/apper')]);
       setListe(t.tjenester); setApper(a.klienter);
+      setServere((await kall<{ servere: Server[] }>('GET', '/api/hjem/konto/servere').catch(() => ({ servere: [] as Server[] }))).servere);
     } catch (e) { visMelding((e as Error).message); setListe([]); }
   };
   useEffect(() => { void last(); }, []);
@@ -343,6 +377,15 @@ export function CloudDashbord({ konto, steder, admin, tilKonto }: { konto: Cloud
             )}
           </Widget>
 
+          {servere.length > 0 && <Widget kl="span12" tittel="Koblede servere" under="Del med familien – de får egen bruker med navn og profilbilde" ik={IK.koble} farge="#b04a9a" lenke={['Koble til ny', '/koble']}>
+            <div class="cw-admin">{servere.map((sv) => (
+              <div key={sv.id} class="cw-adm" style="cursor:default">
+                <b>{sv.name}</b><span style={S.liten}>{sv.remote ? sv.remote.hostname : 'Bare på hjemmenettet'} · delt med {sv.medlemmer.length - 1}</span>
+                <span style="display:flex;margin-top:6px">{sv.medlemmer.slice(0, 6).map((m, i) => <span key={m.epost} style={`margin-left:${i ? -8 : 0}px;border:2px solid #161618;border-radius:50%`}><Avatar navn={m.navn || m.epost} px={26} /></span>)}</span>
+                <button onClick={() => setDeler(sv)} class="cw-l" style="align-self:flex-start;margin-top:8px">Del med …</button>
+              </div>))}</div>
+          </Widget>}
+
           <Widget kl="span12" tittel="Administrasjon" under="Brukere, tilgang og innstillinger for Skjold Cloud, Skjold Musikk og Skjold Media" ik={IK.sikker} farge="#e8564a">
             <div class="cw-admin">
               {admin && <a href="/valhalla/" class="cw-adm"><b>Skjold Cloud</b><span style={S.liten}>Valhalla: alle kontoer, hjem, enheter, logg og vedlikehold</span></a>}
@@ -360,6 +403,7 @@ export function CloudDashbord({ konto, steder, admin, tilKonto }: { konto: Cloud
         <button onClick={() => setSkjema(ny())} class="cloud-pille">+ Legg til tjeneste</button>
         <button onClick={() => { setAlle(false); setSok(''); setRediger(!rediger); }} class="cloud-pille" style={rediger ? 'background:var(--gull);color:#0b0b0c;border-color:var(--gull)' : ''}>{rediger ? 'Ferdig' : 'Tilpass'}</button>
       </div>
+      {deler && <Deling srv={deler} ferdig={(s) => { setDeler(null); if (s) setServere(servere.map((x) => (x.id === s.id ? s : x))); }} />}
       {skjema && <Skjema t={skjema} avbryt={() => setSkjema(null)}
         lagre={(t) => void lagreAlle(t.id ? tj.map((x) => (x.id === t.id ? t : x)) : [...tj, t])}
         slett={skjema.id ? () => void lagreAlle(tj.filter((x) => x.id !== skjema.id)) : undefined} />}

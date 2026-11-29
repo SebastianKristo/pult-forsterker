@@ -69,3 +69,32 @@ test("avvist og ukjent kode", async () => {
   const u = await (await send("/koble?kode=AAAA-BBBB", { metode: "GET", bruker: "kari@test.no" })).text();
   assert.match(u, /ukjent eller utløpt/);
 });
+
+test("deling: medlemmer med navn og profilbilde til serveren, flis hos medlemmet", async () => {
+  const start = await (await send("/api/cloud/pair/start", { kropp: { kind: "skjold-media", name: "Media", redirect_uris: ["https://m.eksempel.no/api/auth/skjold/callback"], urls: { remote: "https://m.eksempel.no", local: [] } } })).json();
+  const s = await send("/koble?kode=" + start.user_code, { metode: "GET", bruker: "eier2@test.no" });
+  const side = await s.text(), cookie = (s.headers.get("set-cookie") || "").split(";")[0];
+  const felt = Object.fromEntries([...side.matchAll(/name="([^"]+)" value="([^"]*)"/g)].map((m) => [m[1], m[2]]));
+  await send("/koble", { bruker: "eier2@test.no", cookie, headers: { "content-type": "application/x-www-form-urlencoded", origin: B }, kropp: new URLSearchParams({ ...felt, svar: "ja" }).toString() });
+  await vent(50);
+  const svar = await (await send("/api/cloud/pair/poll", { kropp: { device_code: start.device_code } })).json();
+  const auth = { authorization: "Basic " + Buffer.from(svar.server_id + ":" + svar.server_secret).toString("base64") };
+  await api(mf, "PATCH", "/api/hjem/konto", "kari@test.no", { navn: "Kari", bilde: "data:image/png;base64,iVBORw0KGgo=" });
+  assert.equal((await api(mf, "POST", `/api/hjem/konto/servere/${svar.server_id}/medlemmer`, "kari@test.no", { epost: "x@test.no" })).status, 404);   // ikke hennes
+  assert.equal((await api(mf, "POST", `/api/hjem/konto/servere/${svar.server_id}/medlemmer`, "eier2@test.no", { epost: "Kari@Test.no", admin: true })).status, 200);
+  const liste = (await api(mf, "GET", "/api/hjem/konto/servere", "eier2@test.no")).data.servere[0];
+  assert.deepEqual(liste.medlemmer.map((x) => [x.epost, x.rolle]), [["eier2@test.no", "owner"], ["kari@test.no", "admin"]]);
+  const mm = await (await send("/api/cloud/servers/" + svar.server_id + "/members", { metode: "GET", headers: auth })).json();
+  assert.equal(mm.length, 2);
+  const kari = mm.find((x) => x.email === "kari@test.no");
+  assert.equal(kari.name, "Kari"); assert.equal(kari.role, "admin"); assert.match(kari.picture, /\/oauth\/bilde\/[A-Za-z0-9]+\?v=[0-9a-f]{12}$/);
+  const bilde = await send(new URL(kari.picture).pathname + new URL(kari.picture).search, { metode: "GET" });
+  assert.equal(bilde.status, 200); assert.equal(bilde.headers.get("content-type"), "image/png");
+  // medlemmet ser serveren i Skjold Cloud, merket delt
+  const t = (await api(mf, "GET", "/api/hjem/konto/tjenester", "kari@test.no")).data.tjenester;
+  assert.equal(t[0].id, svar.server_id); assert.equal(t[0].deltAv, "eier2@test.no");
+  // fjern deling
+  await api(mf, "DELETE", `/api/hjem/konto/servere/${svar.server_id}/medlemmer/kari%40test.no`, "eier2@test.no");
+  assert.equal((await (await send("/api/cloud/servers/" + svar.server_id + "/members", { metode: "GET", headers: auth })).json()).length, 1);
+  assert.equal((await api(mf, "GET", "/api/hjem/konto/tjenester", "kari@test.no")).data.tjenester.length, 0);
+});
