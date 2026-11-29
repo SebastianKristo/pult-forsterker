@@ -118,7 +118,7 @@ function Oppsett({ ferdig }: { ferdig: () => void }) {
     <div style={st.kort + ';padding:22px;display:flex;flex-direction:column;gap:12px;max-width:460px'}>
       <b style="font-size:17px">Koble til Lyrion</b>
       <span style={st.liten}>Skriv adressen til Lyrion Music Server (tidligere Logitech Media Server). Du finner den i Lyrion under Innstillinger → Informasjon, eller på ruteren. Porten er vanligvis 9000.</span>
-      <input value={adr} onInput={(e) => setAdr(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Enter') void prov(); }} inputMode="url" autoCapitalize="off" spellcheck={false} placeholder="192.168.1.10:9000"
+      <input value={adr} maxLength={200} onInput={(e) => setAdr(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Enter') void prov(); }} inputMode="url" autoCapitalize="off" spellcheck={false} placeholder="192.168.1.10:9000"
         style={`height:46px;border-radius:12px;border:1px solid ${K};background:#101011;color:#f2f2ee;padding:0 14px;font-size:15px`} />
       {feil && <span style="font-size:12.5px;color:#ff9a8a">{feil}</span>}
       <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -135,7 +135,7 @@ export function LyrionPage({ frittstaende = false }: { frittstaende?: boolean })
   const [s, setS] = useState<LmsStatus | null>(null), [fane, setFane] = useState<'ko' | 'fav' | 'radio' | 'apper' | 'bib' | 'sok'>('fav');
   const [stabel, setStabel] = useState<Niva[]>([]), [rader, setRader] = useState<Rad[] | null>(null), [kø, setKø] = useState<LmsSpor[]>([]);
   const [msg, setMsg] = useState(''), [grupper, setGrupper] = useState<string[][]>([]), [gruppeArk, setGruppeArk] = useState(false), [sokeord, setSokeord] = useState('');
-  const vol = useRef<number | null>(null), msgT = useRef(0);
+  const vol = useRef<number | null>(null), msgT = useRef(0), volT = useRef(0), volSendt = useRef(0), volSlipp = useRef(0);
   const sp = lmsSpiller.value;
   const melding = (t: string) => { setMsg(t); clearTimeout(msgT.current); msgT.current = window.setTimeout(() => setMsg(''), 2500); };
 
@@ -181,6 +181,17 @@ export function LyrionPage({ frittstaende = false }: { frittstaende?: boolean })
   }, [stabel]);
   useEffect(() => { if (fane === 'ko' && s) void ko(sp).then((x) => setKø(x.playlist_loop || [])).catch(() => undefined); }, [s?.playlist_cur_index, s?.playlist_tracks]);
 
+  // Volum mens du drar: maks ca. 6 kommandoer i sekundet (hver går via Skjold-enheten), og alltid den siste til slutt.
+  // Holdet på glideren slippes etter 3 s selv om Lyrion svarer med en annen verdi (f.eks. begrenset volum).
+  const settVol = (v: number) => {
+    vol.current = v; setS((x) => x && { ...x, 'mixer volume': v });
+    clearTimeout(volT.current); clearTimeout(volSlipp.current);
+    const send = () => { volSendt.current = Date.now(); void lms(sp, ['mixer', 'volume', v]).catch(() => undefined); };
+    const vent = 160 - (Date.now() - volSendt.current);
+    if (vent <= 0) send(); else volT.current = window.setTimeout(send, vent);
+    volSlipp.current = window.setTimeout(() => { vol.current = null; }, 3000);
+  };
+  useEffect(() => () => { clearTimeout(volT.current); clearTimeout(volSlipp.current); clearTimeout(msgT.current); }, []);
   const cmd = async (c: (string | number)[], spiller = sp) => { try { await lms(spiller, c); await oppdater(); } catch (e) { melding(feiltekst(e)); } };
 
   if (oppsett) return (
@@ -232,7 +243,7 @@ export function LyrionPage({ frittstaende = false }: { frittstaende?: boolean })
               <button aria-label={s?.power ? 'Slå av' : 'Slå på'} onClick={() => void cmd(['power', s?.power ? 0 : 1])} style={st.ikonK + `;color:${s?.power ? '#6fcf7f' : D}`}><Ik d={IK.strom} s={19} /></button>
             </div>
             <div style="display:flex;align-items:center;gap:10px;color:#8b8b86"><Ik d={IK.vol} s={18} />
-              <input type="range" min="0" max="100" value={Math.abs(v)} onInput={(e) => { vol.current = Number(e.currentTarget.value); setS((x) => x && { ...x, 'mixer volume': vol.current! }); void lms(sp, ['mixer', 'volume', vol.current]); }} aria-label="Volum" style={`flex:1;max-width:320px;accent-color:${G}`} />
+              <input type="range" min="0" max="100" value={Math.abs(v)} onInput={(e) => settVol(Number(e.currentTarget.value))} aria-label="Volum" style={`flex:1;max-width:320px;accent-color:${G}`} />
               <span style="font-size:12px;width:28px;font-variant-numeric:tabular-nums">{Math.abs(v)}</span></div>
           </div>
         </div>)}
@@ -254,7 +265,7 @@ export function LyrionPage({ frittstaende = false }: { frittstaende?: boolean })
           {!kø.length && <span style={st.liten + ';padding:10px 4px;display:block'}>Køen er tom. Velg noe fra Favoritter, Radio eller Bibliotek.</span>}
         </> : <>
           {fane === 'sok' && <form onSubmit={(e) => { e.preventDefault(); const term = sokeord.trim(); if (term) setStabel([{ tittel: 'Søk: ' + term, hent: () => sok(sp, term) }]); }} style="display:flex;gap:8px;padding:8px 0">
-            <input value={sokeord} onInput={(e) => setSokeord(e.currentTarget.value)} placeholder="Artist, album eller låt i Lyrion-biblioteket" style={`flex:1;height:40px;border-radius:12px;border:1px solid ${K};background:#101011;color:#f2f2ee;padding:0 12px;font-size:14px`} />
+            <input value={sokeord} maxLength={200} onInput={(e) => setSokeord(e.currentTarget.value)} placeholder="Artist, album eller låt i Lyrion-biblioteket" style={`flex:1;height:40px;border-radius:12px;border:1px solid ${K};background:#101011;color:#f2f2ee;padding:0 12px;font-size:14px`} />
             <button style={st.knapp}><Ik d={IK.sok} s={16} /></button></form>}
           {stabel.length > 1 && <button onClick={() => setStabel(stabel.slice(0, -1))} style="display:flex;align-items:center;gap:6px;border:none;background:none;color:#f2f2ee;cursor:pointer;padding:10px 0;font-size:15px;font-weight:600"><Ik d={IK.tilbake} s={18} />{stabel[stabel.length - 1]!.tittel}</button>}
           {naa ? <span style={st.liten + ';padding:14px 4px;display:block'}>Henter …</span> : rader && <Liste rader={rader} apne={(n) => setStabel([...stabel, n])} melding={melding} />}

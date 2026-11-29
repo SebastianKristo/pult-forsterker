@@ -4,14 +4,13 @@
 // bare hvis det tilfeldigvis er likt en grensesnitt-tekst; sett data-noi18n på et element for å holde det helt utenfor.
 import { effect } from '@preact/signals';
 import { EN } from './en';
-import { EN_AUTO } from './en-auto';
-import { lang } from './index';
+import { enAuto, enAutoVer, lang } from './index';
 
 const ATTRS = ['aria-label', 'title', 'placeholder', 'alt'];
 const seen = new WeakMap<Node, { nb: string; en: string }>();
 const seenAttr = new WeakMap<Element, Record<string, { nb: string; en: string }>>();
 
-const one = (k: string): string | undefined => EN[k] ?? EN_AUTO[k];
+const one = (k: string): string | undefined => EN[k] ?? enAuto()[k];
 /** Ett ledd: slås opp som det står, eller med annen forbokstav / i versaler («SPILLER» → «Spiller» → «PLAYING»). */
 function part(k: string): string | null {
   if (k.length < 2) return null;
@@ -80,7 +79,9 @@ export function startDomI18n(): void {
   if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return;
   effect(() => {
     const en = lang.value === 'en';
+    const ver = enAutoVer.value;   // ordboka hentes etter oppstart: oversett det som allerede står på skjermen
     document.documentElement.lang = en ? 'en' : 'no';
+    if (en && obs && ver) walk(document.body);
     if (en && !obs) {
       obs = new MutationObserver((ms) => {
         for (const m of ms) {

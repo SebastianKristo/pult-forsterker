@@ -66,7 +66,12 @@ function Row({ it, n }: { it: MaItem; n?: number }) {
 function Detail({ it }: { it: MaItem }) {
   const [d, setD] = useState<{ item: MaItem; tracks: MaItem[] } | null>(null);
   const [err, setErr] = useState('');
-  useEffect(() => { setD(null); setErr(''); api.maTracks(it.uri).then(setD).catch((e) => setErr(e instanceof Error ? e.message : String(e))); }, [it.uri]);
+  useEffect(() => {
+    let live = true;
+    setD(null); setErr('');
+    api.maTracks(it.uri).then((r) => { if (live) setD(r); }).catch((e) => { if (live) setErr(e instanceof Error ? e.message : String(e)); });
+    return () => { live = false; };
+  }, [it.uri]);
   const head = d?.item?.name ? d.item : it;
   return (
     <div class="col gap16">
@@ -110,14 +115,18 @@ export function MaPage({ provider }: { provider?: string }) {
   const ok = maConfigured();
   useEffect(() => {
     if (!ok || q) return;
+    let live = true;   // bytter du fane raskt, skal ikke en eldre liste vinne
     setItems(null); setErr('');
     const p = tab === 'recent' ? api.maRecent().then((r) => r.items) : api.maLibrary(tab);
-    p.then(setItems).catch((e) => setErr(e instanceof Error ? e.message : String(e)));
+    p.then((r) => { if (live) setItems(r); }).catch((e) => { if (live) setErr(e instanceof Error ? e.message : String(e)); });
+    return () => { live = false; };
   }, [tab, ok, q]);
   useEffect(() => {
-    if (!ok || !q) { setRes(null); return; }
-    const t = setTimeout(() => { api.maSearch(q).then(setRes).catch((e) => setErr(e instanceof Error ? e.message : String(e))); }, 350);
-    return () => clearTimeout(t);
+    if (!ok || !q) { setRes(null); return undefined; }
+    // Feil: tomt svar, ellers ble «Søker …» stående under feilmeldingen
+    let live = true;
+    const t = setTimeout(() => { setErr(''); api.maSearch(q).then((r) => { if (live) setRes(r); }).catch((e) => { if (live) { setRes({ tracks: [], albums: [], artists: [], playlists: [], radio: [], podcasts: [], audiobooks: [] }); setErr(e instanceof Error ? e.message : String(e)); } }); }, 350);
+    return () => { live = false; clearTimeout(t); };
   }, [q, ok]);
   if (!ok) return <NotConfigured />;
   if (maOpen.value) return <Detail it={maOpen.value} />;
@@ -129,7 +138,7 @@ export function MaPage({ provider }: { provider?: string }) {
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           {TABS.map(([, n], i) => <button key={n} onClick={() => { maTab.value = i; maQ.value = ''; }} style={`height:36px;padding:0 14px;border-radius:999px;border:1px solid ${i === maTab.value && !q ? '#f2f2ee' : '#2e2e30'};background:${i === maTab.value && !q ? '#f2f2ee' : 'transparent'};color:${i === maTab.value && !q ? '#0b0b0c' : '#c9c9c4'};font-size:13px;cursor:pointer`}>{n}</button>)}
         </div>
-        <input value={maQ.value} onInput={(e) => (maQ.value = (e.currentTarget as HTMLInputElement).value)} placeholder={provider ? 'Søk i ' + provider : 'Søk i alle tjenestene'} style="margin-left:auto;height:38px;width:260px;max-width:100%;padding:0 14px;border-radius:10px;border:1px solid #2e2e30;background:#141415;color:#f2f2ee;font-size:14px;outline:none" />
+        <input value={maQ.value} maxLength={200} onInput={(e) => (maQ.value = (e.currentTarget as HTMLInputElement).value)} placeholder={provider ? 'Søk i ' + provider : 'Søk i alle tjenestene'} style="margin-left:auto;height:38px;width:260px;max-width:100%;padding:0 14px;border-radius:10px;border:1px solid #2e2e30;background:#141415;color:#f2f2ee;font-size:14px;outline:none" />
       </div>
       {err && <span style="color:#ff8a7a;font-size:13px">{err}</span>}
       {q ? (res ? (

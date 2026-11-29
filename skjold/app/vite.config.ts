@@ -16,7 +16,13 @@ function inlineEntry(): Plugin {
       for (const [name, f] of Object.entries(bundle)) {
         if (f.type === 'chunk' && f.isEntry) {
           const tag = new RegExp(`<script type="module" crossorigin src="\\./${name.replace(/[.]/g, '\\.')}"></script>`);
-          src = src.replace(tag, () => `<script type="module">${f.code.replace(/<\/script/gi, '<\\/script')}</script>`);
+          // Inne i index.html er adressen til siden utgangspunktet for import("./…"), ikke assets/ der chunken lå: legg
+          // på mappen. __VITE_PRELOAD__ byttes ut av Vite først etter denne kroken; uten noe å forhåndslaste er den tom.
+          // Uten dette feilet alle dynamiske import-er fra index.html (ReferenceError / 404).
+          const dir = name.includes('/') ? name.slice(0, name.lastIndexOf('/') + 1) : '';
+          let code = f.code.replace(/\b__VITE_PRELOAD__\b/g, 'void 0');
+          if (dir) code = code.replace(/\bimport\((["'])\.\/(?!\.)/g, (_m, q: string) => `import(${q}./${dir}`);
+          src = src.replace(tag, () => `<script type="module">${code.replace(/<\/script/gi, '<\\/script')}</script>`);
           delete bundle[name];
         } else if (f.type === 'asset' && name.endsWith('.css')) {
           const tag = new RegExp(`<link rel="stylesheet" crossorigin href="\\./${name.replace(/[.]/g, '\\.')}">`);

@@ -1,8 +1,8 @@
 // Bibliotekene (YouTube Music, Navidrome): kø, historikk og avspilling. Navidrome via Subsonic-API-et, YouTube Music
 // via Skjold-enheten (/api/ytm/*, lib/ytm.ts). Begge spilles som en strøm-URL via /api/radio/play, så køen styres herfra.
 import { signal } from '@preact/signals';
-import { api, ApiError } from './api';
-import { act, showToast } from './store';
+import { api, ApiError, type Status } from './api';
+import { act, showToast, status } from './store';
 import { ndCover, ndStream, type NdSong } from './navidrome';
 
 export type LibId = 'ytm' | 'nd';
@@ -47,9 +47,19 @@ export function addToQueue(list: NdSong[], lib: LibId = 'nd'): void {
   if (!lq.value.length || lsvc.value !== lib) { playNd(list, 0, lib); return; }
   lq.value = [...lq.value, ...list]; showToast(list.length === 1 ? 'Lagt i køen' : list.length + ' låter lagt i køen');
 }
+/** Låten fra køen som enheten faktisk spiller nå, ellers null. Køen er appens egen: spiller enheten noe annet
+ *  (radio, en annen kilde, eller du har byttet rom), gjelder den ikke. */
+export function libNow(s: Status | null): NdSong | null {
+  if (!lsvc.value || !s || s.input !== 'radio') return null;
+  const cur = lq.value[li.value];
+  if (!cur) return null;
+  const url = s.radio_now?.url ?? '';
+  return (cur.stream ? url === cur.stream : url.includes('id=' + encodeURIComponent(cur.id))) || (s.station || s.radio_now?.name || '').startsWith(cur.title) ? cur : null;
+}
+/** Neste/forrige i køen. Gir false når enheten ikke spiller fra køen – da skal kilden selv bytte låt. */
 export function libNext(d: 1 | -1): boolean {
   const lib = lsvc.value;
-  if (!lib || !lq.value.length) return false;
+  if (!lib || !lq.value.length || !libNow(status.value)) return false;
   playNd(lq.value, (li.value + d + lq.value.length) % lq.value.length, lib); return true;
 }
 export const fmtDur = (s: number) => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
