@@ -224,6 +224,14 @@ class Varmevern(unittest.TestCase):
             with mock.patch.object(d, "settings", return_value={"vmax": 3}):
                 self.assertEqual(d.volume_cap(), 60)          # 70 fra innstillingene, men varmevernet er strengere
 
+    def test_av_paa_pc(self):
+        """PC/Proxmox: thermal_zone0 er vertens CPU – en travel server skal ikke skru ned volumet."""
+        with mock.patch.dict(d.state, {"warm": False, "volume": 85}), mock.patch.object(d, "WARM_GUARD", False), \
+                mock.patch.object(d, "changed"), mock.patch.object(d, "set_volume") as sv, mock.patch.object(d, "cpu_temp", return_value=95.0):
+            d._warm_tick()
+            self.assertFalse(d.state["warm"])
+            sv.assert_not_called()
+
     def test_leser_temperatur(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = os.path.join(tmp, "temp"); open(p, "w").write("71234\n")

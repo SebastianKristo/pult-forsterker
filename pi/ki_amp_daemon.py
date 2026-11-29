@@ -2348,8 +2348,11 @@ def volume_cap():
     return min(cap, WARM_VOLUME) if state.get("warm") else cap
 
 
-# --- Varmevern uten egen sensor (S1 rev F, Node, Touch, Core): CPU-temperaturen i kassen ---
+# --- Varmevern uten egen sensor (S1 rev F, Node, Touch, Core på Pi): CPU-temperaturen i kassen ---
 WARM_ON_C, WARM_OFF_C, WARM_VOLUME = 80.0, 70.0, 60
+# Ikke på PC/Proxmox (pi/install_x86.sh setter KI_AMP_PLATFORM=x86): der er thermal_zone0 vertens CPU, som tåler langt
+# over 80 °C, og forsterkeren står ikke i samme kasse. Volumet ble da holdt nede bare fordi serveren hadde mye å gjøre.
+WARM_GUARD = os.environ.get("KI_AMP_WARM_GUARD", "0" if os.environ.get("KI_AMP_PLATFORM", "").strip() == "x86" else "1") == "1"
 
 
 def cpu_temp(path="/sys/class/thermal/thermal_zone0/temp"):
@@ -2368,6 +2371,8 @@ def warm_decision(temp, warm):
 
 
 def _warm_tick():
+    if not WARM_GUARD:
+        return
     t = cpu_temp()
     w = warm_decision(t, state.get("warm"))
     if w == bool(state.get("warm")):
