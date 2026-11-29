@@ -99,6 +99,11 @@ sudo mkdir -p /usr/local/share/skjold-matter && sudo cp -r "$SRC/matter/package.
 [ -f /var/lib/ki-amp/matter.on ] && { sudo bash /usr/local/share/skjold-matter/install.sh || echo "ADVARSEL: Skjold Matter ble ikke oppdatert" >&2; }
 command -v squeezelite >/dev/null || sudo apt-get -y install --no-install-recommends squeezelite >/dev/null
 sudo systemctl disable --now squeezelite 2>/dev/null || true; sudo systemctl mask squeezelite 2>/dev/null || true   # Debians egen tjeneste – se install.sh
+# raspotify-pakkens egen tjeneste: vi bruker bare librespot-fila (ki-spotify). Kjørte den også, fantes enheten to ganger
+# i Spotify. Maskert, så en pakkeoppdatering ikke slår den på igjen.
+if [ -f /lib/systemd/system/raspotify.service ] || [ -f /usr/lib/systemd/system/raspotify.service ]; then
+  sudo systemctl disable --now raspotify 2>/dev/null || true; sudo systemctl mask raspotify 2>/dev/null || true
+fi
 sudo systemctl daemon-reload
 sudo systemctl enable --now ki-squeezelite
 # Kjernetjenestene skal starte ved oppstart. Hver for seg: én manglende enhet skal ikke stoppe de andre

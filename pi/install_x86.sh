@@ -99,7 +99,7 @@ if [ "$SPOTIFY" = 1 ]; then
   echo 'deb [signed-by=/usr/share/keyrings/raspotify-archive-keyrings.gpg] https://dtcooper.github.io/raspotify raspotify main' \
     > /etc/apt/sources.list.d/raspotify.list
   if apt-get update && apt-get -y install --no-install-recommends raspotify; then
-    systemctl disable --now raspotify 2>/dev/null || true
+    systemctl disable --now raspotify 2>/dev/null || true; systemctl mask raspotify 2>/dev/null || true   # vi bruker ki-spotify
     install -m 755 "$SRC/ki-spotify-event" /usr/local/bin/ki-spotify-event
     install -m 644 "$SRC/ki-spotify.service" /etc/systemd/system/ki-spotify.service
     mkdir -p /var/cache/ki-spotify
