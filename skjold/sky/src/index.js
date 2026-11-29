@@ -2658,7 +2658,7 @@ async function kobleSide(req, env, url) {
   if (!k.data || k.data.exp < naa) return skjemaKode("Koden er ukjent eller utløpt. Be serveren om en ny kode.");
   if (k.data.status !== "venter") return skjemaKode("Denne koden er allerede brukt.");
   const d = k.data, csrf = await oktSign(env, "koble|" + epost + "|" + kode + "|" + okt.sid);
-  const kanTunnel = tunnelPa(env) && rolle.valhalla && d.kind === "skjold-media";
+  const kanTunnel = tunnelPa(env) && rolle.valhalla && !!TUNNEL_PREFIKS[d.kind];
   if (req.method === "POST") {
     const opphav = req.headers.get("origin");
     if ((opphav && opphav !== url.origin) || !likTid(q.get("csrf") || "", csrf)) return feilside("Skjemaet var utløpt. Prøv igjen.", 403);
@@ -2681,7 +2681,7 @@ async function kobleSide(req, env, url) {
       srv.client_id = klient.id;
       oidcSvar = { issuer: iss, client_id: klient.id, client_secret };
     }
-    // Fjerntilgang (administratorer): tunnel og media-<navn>.<sone>. Feiler den, kobles serveren likevel – uten tunnel.
+    // Fjerntilgang (administratorer): tunnel og <prefiks>-<navn>.<sone> (media-, skriv-, notat- …). Feiler den, kobles serveren likevel – uten tunnel.
     let tunnelToken = null;
     if (kanTunnel && q.get("fjern") === "1") {
       try { tunnelToken = await fjerntilgangPa(env, reg, srv, String(q.get("navn") || navnForslag(d.name)).toLowerCase().trim()); }
@@ -2705,7 +2705,7 @@ async function kobleSide(req, env, url) {
 <small>Serveren får en egen nøkkel${d.redirect_uris.length ? ", du kan logge inn på den med Skjold-kontoen," : ""} og vises i Skjold Cloud. Den får ikke tilgang til hjemmene eller enhetene dine. Koble bare til servere du kjenner.</small>
 ${kanTunnel ? `<label style="display:flex;flex-direction:column;gap:8px;padding:14px;border-radius:14px;background:#101011;border:1px solid #2e2e30"><span style="display:flex;gap:10px;align-items:center"><input type="checkbox" name="fjern" value="1" checked form="koble" style="width:18px;height:18px;accent-color:#f0c46a"><b>Slå på fjerntilgang</b></span>
 <small>Skjold Cloud lager en sikker tunnel, så serveren nås utenfor hjemmet uten å åpne porter.</small>
-<span style="display:flex;align-items:center;gap:4px;font:13px 'IBM Plex Mono',monospace;color:#a9a9a3">https://media-<input name="navn" form="koble" value="${esc(navnForslag(d.name))}" maxlength="30" pattern="[a-z0-9-]{3,30}" style="width:9.5em;height:32px;border-radius:8px;border:1px solid #2e2e30;background:#0b0b0c;color:#f2f2ee;font:inherit;padding:0 8px">.${esc(tunnelSone(env))}</span></label>` : ""}
+<span style="display:flex;align-items:center;gap:4px;font:13px 'IBM Plex Mono',monospace;color:#a9a9a3">https://${esc(tunnelPrefiks(d.kind))}-<input name="navn" form="koble" value="${esc(navnForslag(d.name))}" maxlength="30" pattern="[a-z0-9-]{3,30}" style="width:9.5em;height:32px;border-radius:8px;border:1px solid #2e2e30;background:#0b0b0c;color:#f2f2ee;font:inherit;padding:0 8px">.${esc(tunnelSone(env))}</span></label>` : ""}
 <form id="koble" method="post" action="/koble" class="r"><input type="hidden" name="kode" value="${esc(kode)}"><input type="hidden" name="csrf" value="${esc(csrf)}"><button name="svar" value="nei">Avvis</button><button class="g" name="svar" value="ja">Koble til</button></form>`)));
 }
 
@@ -2755,12 +2755,19 @@ async function cloudRegister(st, sti, b) {
 // ---------- Skjold Cloud: automatisk fjerntilgang (Cloudflare Tunnel + media-<navn>.<sone>) ----------
 // Bare for tjenesteeieren og Valhalla-administratorer. Krever CF_API_TOKEN (Account › Cloudflare Tunnel: Edit og
 // Zone › DNS: Edit) og CF_ACCOUNT_ID; sonen er MEDIA_TUNNEL_ZONE (standard skjold-lab.com). Serveren kjører cloudflared
-// med tokenet og blir nådd på https://media-<navn>.<sone> (første nivå, så Universal SSL dekker det).
+// med tokenet og blir nådd på https://<prefiks>-<navn>.<sone>, f.eks. media-hjemme eller skriv-hjemme (første nivå, så
+// Universal SSL dekker det). Prefikset kommer fra tjenesten (TUNNEL_PREFIKS).
 const RESERVERT = new Set(["www", "hjem", "api", "admin", "mail", "cloud", "konto", "valhalla", "flasher", "skjold", "media", "musikk", "status",
   "docs", "app", "apps", "dev", "test", "ftp", "smtp", "imap", "ns1", "ns2", "login", "auth", "id", "support", "lab", "styring"]);
 const tunnelPa = (env) => !!(env.CF_API_TOKEN && env.CF_ACCOUNT_ID);
 const tunnelSone = (env) => String(env.MEDIA_TUNNEL_ZONE || "skjold-lab.com").toLowerCase();
-const tunnelVert = (env, navn) => "media-" + navn + "." + tunnelSone(env);
+/** Prefikset i adressen per tjeneste: media-<navn>, skriv-<navn> … Tjenester som ikke står her, får ikke tunnel. */
+const TUNNEL_PREFIKS = { "skjold-media": "media", "skjold-skriv": "skriv", "skjold-notat": "notat", "skjold-bilder": "bilder",
+  "skjold-musikk": "musikk", "skjold-stack": "stack" };
+const tunnelPrefiks = (kind) => TUNNEL_PREFIKS[kind] || "media";
+const tunnelVert = (env, navn, kind) => tunnelPrefiks(kind) + "-" + navn + "." + tunnelSone(env);
+/** Nøkkelen navnet reserveres under. Skjold Media beholder den gamle (bare navnet), så eksisterende navn gjelder fortsatt. */
+const tunnelNokkel = (kind, navn) => (tunnelPrefiks(kind) === "media" ? navn : tunnelPrefiks(kind) + "/" + navn);
 /** Forslag til navn ut fra servernavnet: små bokstaver, a–z, 0–9 og bindestrek. */
 const navnForslag = (s) => String(s || "").toLowerCase().normalize("NFKD").replace(/æ/g, "ae").replace(/ø/g, "o").replace(/å/g, "a")
   .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30) || "server";
@@ -2783,8 +2790,8 @@ async function cfSone(env) {
 }
 /** Lag tunnel, ingress, DNS og hent token. Gir remote-objektet (med token) til serveren. */
 async function tunnelLag(env, srv, navn, port) {
-  const acct = "/accounts/" + env.CF_ACCOUNT_ID, vert = tunnelVert(env, navn);
-  const t = await cf(env, "POST", acct + "/cfd_tunnel", { name: "skjold-media-" + srv.id, config_src: "cloudflare" });
+  const acct = "/accounts/" + env.CF_ACCOUNT_ID, vert = tunnelVert(env, navn, srv.kind);
+  const t = await cf(env, "POST", acct + "/cfd_tunnel", { name: "skjold-" + tunnelPrefiks(srv.kind) + "-" + srv.id, config_src: "cloudflare" });
   try {
     await cf(env, "PUT", acct + "/cfd_tunnel/" + t.id + "/configurations", { config: { ingress: [{ hostname: vert, service: "http://127.0.0.1:" + port }, { service: "http_status:404" }] } });
     const dns = await cf(env, "POST", "/zones/" + (await cfSone(env)) + "/dns_records", { type: "CNAME", name: vert, content: t.id + ".cfargotunnel.com", proxied: true,
@@ -2807,13 +2814,13 @@ const callback = (url) => url.replace(/\/+$/, "") + "/api/auth/skjold/callback";
 /** Slå på (eller bytt navn) for en server: tunnel + DNS, adressen i /cloud og redirect-URI-en på innloggingsappen. */
 async function fjerntilgangPa(env, reg, srv, navn) {
   if (!gyldigTunnelnavn(navn)) throw new Error("navnet må være 3–30 tegn (a–z, 0–9, bindestrek) og ikke reservert");
-  const opptatt = (await (await intern(reg, "/cloud/tunnelnavn", { navn, server: srv.id })).json());
+  const opptatt = (await (await intern(reg, "/cloud/tunnelnavn", { navn: tunnelNokkel(srv.kind, navn), server: srv.id })).json());
   if (!opptatt.ok) throw new Error("navnet «" + navn + "» er opptatt");
   const gml = srv.remote && srv.remote.enabled ? srv.remote : null;
   let ny;
   try { ny = await tunnelLag(env, srv, navn, srv.port || 7979); }
-  catch (e) { await intern(reg, "/cloud/tunnelnavn-fri", { navn, server: srv.id }); throw e; }
-  if (gml) { await tunnelSlett(env, gml); if (gml.navn !== navn) await intern(reg, "/cloud/tunnelnavn-fri", { navn: gml.navn, server: srv.id }); }
+  catch (e) { await intern(reg, "/cloud/tunnelnavn-fri", { navn: tunnelNokkel(srv.kind, navn), server: srv.id }); throw e; }
+  if (gml) { await tunnelSlett(env, gml); if (gml.navn !== navn) await intern(reg, "/cloud/tunnelnavn-fri", { navn: tunnelNokkel(srv.kind, gml.navn), server: srv.id }); }
   srv.remote = ny.lagret;
   srv.urls = { ...srv.urls, remote: ny.lagret.url };
   if (srv.client_id) {
@@ -2829,7 +2836,7 @@ async function fjerntilgangAv(env, reg, srv) {
   const r = srv.remote;
   if (r && r.enabled) {
     await tunnelSlett(env, r);
-    await intern(reg, "/cloud/tunnelnavn-fri", { navn: r.navn, server: srv.id });
+    await intern(reg, "/cloud/tunnelnavn-fri", { navn: tunnelNokkel(srv.kind, r.navn), server: srv.id });
     if (srv.urls.remote === r.url) srv.urls = { ...srv.urls, remote: "" };
     if (srv.client_id) {
       const k = (await (await intern(reg, "/oidc/klient-hent", { id: srv.client_id })).json()).klient;
