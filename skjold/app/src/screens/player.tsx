@@ -4,6 +4,7 @@ import { api, coverUrl, type InputId, type Status } from '../lib/api';
 import { act, hold, inputLabel, showToast, status, playPause, setVolume } from '../lib/store';
 import { art } from '../lib/settings';
 import { openArtist } from './library';
+import { libNext } from '../lib/library';
 import { Chip, MuteIcon, NextIcon, PlayPauseIcon, PowerIcon, PrevIcon, Slider } from '../components/ui';
 
 export const SRC_COLOR: Record<string, string> = {
@@ -50,10 +51,10 @@ export function Transport({ s }: { s: Status | null }) {
   const off = !s || !s.power || s.input === 'aux' || s.input === 'aux2';
   return (
     <div class="transport">
-      <button class="tbtn" aria-label="Forrige" disabled={off} onClick={() => act(() => api.transport('previous'))}><PrevIcon /></button>
+      <button class="tbtn" aria-label="Forrige" disabled={off} onClick={() => { if (!libNext(-1)) void act(() => api.transport('previous')); }}><PrevIcon /></button>
       <button class="tbtn main" aria-label={s?.playing ? 'Pause' : 'Spill'} disabled={off}
         onClick={playPause} data-testid="playpause"><PlayPauseIcon playing={!!s?.playing} /></button>
-      <button class="tbtn" aria-label="Neste" disabled={off} onClick={() => act(() => api.transport('next'))}><NextIcon /></button>
+      <button class="tbtn" aria-label="Neste" disabled={off} onClick={() => { if (!libNext(1)) void act(() => api.transport('next')); }}><NextIcon /></button>
     </div>
   );
 }

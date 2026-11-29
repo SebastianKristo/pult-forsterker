@@ -17,7 +17,7 @@ import { vises } from '../lib/meny';
 import { Icon, PRODUCT_ICON, Slider, SrcCircle } from '../components/ui';
 import { browseState, currentStation, favOf, favs, favsLoaded, loadBrowse, loadFavs, norm, playFav, playStation, search, searchBusy, searchRes, shelves, toggleFav } from '../lib/radio';
 import { ndAlbumList, ndArtist, ndArtistInfo, ndTopSongs, ndConf, ndConfigured, ndCover, ndPlaylists, ndSearch, ndSearchAll, type NdAlbum, type NdPlaylist, type NdSong } from '../lib/navidrome';
-import { addToQueue, clearHist, fmtDur, hist, li, LIB_NAME, lq, lsvc, playNd, whenText, type LibId } from '../lib/library';
+import { addToQueue, clearHist, fmtDur, hist, li, LIB_NAME, libNow, lq, lsvc, playNd, whenText, type LibId } from '../lib/library';
 import { InputChips, SeekBar, Transport, artFor, canSeek, nowTitle, seekTo, sourceLine, subLine } from './player';
 import { useRooms } from './phone';
 import { SpeakerButton } from './groups';
@@ -209,7 +209,7 @@ export function DeskPlayer() {
   const dur = s?.duration ?? 0, pos = s?.position ?? 0;
   const live = s?.input === 'radio' && !s.source_label;
   const arLink = (s?.artist || '').trim() && t.sub === (s?.artist || '').trim() ? (s?.artist || '').trim() : '';
-  const libQ = !!lsvc.value && lq.value.length > 0;
+  const libCur = libNow(s), libQ = !!libCur && lq.value.length > 0;
   return (
     <div class="dkx-player">
       <div class="glow" style={{ background: a.bg }} />
@@ -217,7 +217,7 @@ export function DeskPlayer() {
       <div class="info">
         <div class="top"><div class="seg">{((s?.subwave ? [['song', 'Låt'], ['lyrics', 'Tekst'], ['booth', 'Booth'], ['queue', 'Kø']] : [['song', 'Låt'], ['queue', 'Kø'], ['lyrics', 'Tekst']]) as ['song' | 'queue' | 'lyrics' | 'booth', string][]).map(([k, n]) => <button key={k} class={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{n}</button>)}</div>{tab === 'song' && <RecognizeBox />}</div>
         {tab === 'song' ? <>
-          <SmartRadioBox seed={libQ && lq.value[li.value] ? { source: 'navidrome', id: lq.value[li.value]!.id, title: lq.value[li.value]!.title, artist: lq.value[li.value]!.artist } : s?.playing && s.artist ? { title: t.title, artist: s.artist } : null} />
+          <SmartRadioBox seed={libCur ? (lsvc.value === 'nd' ? { source: 'navidrome', id: libCur.id, title: libCur.title, artist: libCur.artist } : { title: libCur.title, artist: libCur.artist }) : s?.playing && s.artist ? { title: t.title, artist: s.artist } : null} />
           <div class="col" style={{ gap: '6px', minWidth: 0 }}>
             <span class="kicker">{live ? <span class="live">DIREKTE</span> : sourceLine(s).toUpperCase()}</span>
             <h1 class="tt" data-testid="now-title">{t.title}</h1>

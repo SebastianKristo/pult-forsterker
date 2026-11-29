@@ -15,7 +15,7 @@ import { vises } from '../lib/meny';
 import { PRODUCT_ICON, SrcCircle, Slider } from '../components/ui';
 import { favs, favsLoaded, loadFavs, playFav } from '../lib/radio';
 import { groups, groupAll, groupCount, groupNone, inGroup, ROLES, setMode, setRole, toggleMember } from '../lib/groups';
-import { fmtDur, libNext, li, LIB_NAME, lq, lsvc, playNd } from '../lib/library';
+import { fmtDur, libNext, libNow, li, LIB_NAME, lq, lsvc, playNd } from '../lib/library';
 import { ndCover } from '../lib/navidrome';
 import { artFor, canSeek, nowTitle, SeekBar, seekTo } from './player';
 import { useTick, nbHw } from './pages';
@@ -206,13 +206,6 @@ function PP({ playing, size }: { playing: boolean; size: number }) {
 // ---------- fullskjermspiller ----------
 const ALL_INPUTS: InputId[] = ['airplay', 'bt', 'aux', 'radio', 'usb', 'spotify'];
 const SRC_NAME: Record<InputId, string> = { airplay: 'AirPlay', bt: 'Blåtann', aux: 'AUX', aux2: 'AUX 2', radio: 'Radio', usb: 'USB-lyd', spotify: 'Spotify', plex: 'Plex', roon: 'Roon' };
-/** Spiller forsterkeren bibliotek-låten (Navidrome / YouTube Music) appen sendte? */
-function ndNow(s: Status | null) {
-  if (!lsvc.value || !s || s.input !== 'radio') return null;
-  const cur = lq.value[li.value];
-  return cur && ((cur.stream ? s.radio_now?.url === cur.stream : s.radio_now?.url?.includes('id=' + encodeURIComponent(cur.id))) || (s.station || s.radio_now?.name || '').startsWith(cur.title)) ? cur : null;
-}
-
 export function FullSheet() {
   const s = status.value, t = nowTitle(s), a0 = artFor(s);
   const [dy, setDy] = useState(0);
@@ -226,7 +219,7 @@ export function FullSheet() {
   const up = () => { if (start.current === null) return; start.current = null; if (cur.current > 90) closeFull(); cur.current = 0; setDy(0); };
   const tick = useTick(s?.playing ? 140 : 0);
   const eq = eqActiveProfile();
-  const nd = ndNow(s);
+  const nd = libNow(s);
   const input = s?.input ?? 'airplay', live = input === 'radio' && !nd, ext = input === 'aux' || input === 'aux2' || input === 'usb';
   const station = s?.radio_now?.name || s?.station || '';
   const big = live ? station || t.title : nd ? nd.title : t.title;
