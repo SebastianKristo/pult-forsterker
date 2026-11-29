@@ -68,7 +68,7 @@ struct V4Playlist: Hashable {
 
 /// Kildeside-navn → bibliotek-id.
 enum V4Lib {
-    static let names: [String: String] = ["nd": "Navidrome", "plex": "Plex", "ytm": "YouTube Music"]
+    static let names: [String: String] = ["nd": "Navidrome", "plex": "Plex", "ytm": "YouTube Music", "klang": "Skjold Musikk"]
     static func id(_ label: String) -> String? {
         switch label {
         case "Navidrome": return "nd"

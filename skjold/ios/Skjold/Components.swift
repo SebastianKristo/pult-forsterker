@@ -488,6 +488,7 @@ enum SourceLogos {
         case "Plex": return SourceStyle(bg: AnyView(Color(hex: 0x1f1f1f)), fg: Color(hex: 0xe5a00d), brand: plex, size: 0.5)
         case "Lyrion": return SourceStyle(bg: AnyView(LyrionMark()), fg: .white, size: 0)
         case V4Pod.name: return SourceStyle(bg: AnyView(V4PodMark()), fg: .white, size: 0)
+        case V4KlangSrc.name, "Musikk": return SourceStyle(bg: AnyView(CSSLinearGradient(angle: 135, stops: [.init(color: Color(hex: 0xf0c46a), location: 0), .init(color: Color(hex: 0xff6b5a), location: 0.5), .init(color: Color(hex: 0x9b5cf6), location: 1)])), fg: .white, stroke: V4KlangSrc.mark, size: 0.5)
         default: return SourceStyle(bg: AnyView(Color.seg), fg: .ink, size: 0.47)
         }
     }

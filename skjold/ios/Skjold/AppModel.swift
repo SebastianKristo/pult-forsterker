@@ -511,7 +511,7 @@ final class AppModel {
         return lq[li]
     }
 
-    static let svcInfo: [String: (String, String)] = ["upnp": ("UPnP/DLNA", ""), "spotify": ("Spotify Connect", ""), "ytm": ("YouTube Music", ""), "nd": ("Navidrome", " · FLAC"), "plex": ("Plex", " · FLAC")]
+    static let svcInfo: [String: (String, String)] = ["upnp": ("UPnP/DLNA", ""), "spotify": ("Spotify Connect", ""), "ytm": ("YouTube Music", ""), "nd": ("Navidrome", " · FLAC"), "plex": ("Plex", " · FLAC"), "klang": ("Skjold Musikk", "")]
 
     var np: NowPlaying {
         if let lt = libTrack, let svc { return NowPlaying(st: Self.svcInfo[svc]?.0 ?? "", t: lt.t, s: lt.artist + " · " + lt.album) }
@@ -666,6 +666,7 @@ final class AppModel {
         guard list.indices.contains(i) else { return }   // tom liste eller utdatert indeks ga krasj
         let tr = list[i]
         let same = lq == list
+        klangNoteSwitch(to: tr)   // Skjold Klang: Recap og «Mest spilt»
         let cur = (hist[lib] ?? defaultHist(lib)).filter { $0.track.t != tr.t }
         hist[lib] = Array(([HistEntry(track: tr, when: "Nå")] + cur).prefix(20))
         svc = lib; input = 0; lq = list; li = i; pos = 0; playing = true

@@ -175,7 +175,7 @@ nonisolated enum PodAPI {
     }
 
     /// Spiller episoden på enheten. Gir tilbake hvor den fortsetter (sekunder), 0 = fra start.
-    static func play(_ host: String, _ e: PodEpisode, show: PodShow?, restart: Bool, player: String? = nil) async -> Result<Int, PodErr> {
+    static func play(_ host: String, _ e: PodEpisode, show: PodShow?, restart: Bool, player: String? = nil, start: Int? = nil) async -> Result<Int, PodErr> {
         let image = e.image.isEmpty ? (show?.image ?? "") : e.image
         let path: String
         var body: [String: Any]
@@ -190,6 +190,7 @@ nonisolated enum PodAPI {
         }
         if restart { body["restart"] = true }
         if let player { body["player"] = player }   // ren Lyrion-spiller (Squeezebox): Skjold spiller episoden der
+        if let start { body["start"] = start }      // Skjold Klang: fortsett der du slapp i Klang
         return await call(host, path, method: "POST", body: body, timeout: 15).map { int($0, "resume") }
     }
 
@@ -214,7 +215,7 @@ nonisolated enum PodAPI {
 
 extension AppModel {
     /// Spiller en episode på den aktive enheten og sier hvor den fortsetter.
-    func playPod(_ e: PodEpisode, show: PodShow? = nil, restart: Bool = false) {
+    func playPod(_ e: PodEpisode, show: PodShow? = nil, restart: Bool = false, start: Int? = nil) {
         guard live, let h = activeHost else {
             Haptics.warning()
             showNotice("Koble til en Skjold-enhet for å spille podkaster")
@@ -223,7 +224,7 @@ extension AppModel {
         Haptics.thump()
         let player = actLyrionOnly ? actRoom.pid : nil
         Task { [weak self] in
-            let r = await PodAPI.play(h, e, show: show, restart: restart, player: player)
+            let r = await PodAPI.play(h, e, show: show, restart: restart, player: player, start: start)
             guard let self else { return }
             switch r {
             case .success(let resume):
