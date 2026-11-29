@@ -233,7 +233,6 @@ export function FullSheet() {
   };
   const move = (e: PointerEvent) => { if (start.current !== null) { cur.current = Math.max(0, e.clientY - start.current); setDy(cur.current); } };
   const up = () => { if (start.current === null) return; start.current = null; if (cur.current > 90) closeFull(); cur.current = 0; setDy(0); };
-  const tick = useTick(s?.playing ? 140 : 0);
   const eq = eqActiveProfile();
   const nd = libNow(s);
   const input = s?.input ?? 'airplay', live = input === 'radio' && !nd, ext = input === 'aux' || input === 'aux2' || input === 'usb';
@@ -242,6 +241,8 @@ export function FullSheet() {
   const kicker = live ? 'RADIO' + (s?.radio_now?.genre ? ' · ' + s.radio_now.genre.toUpperCase() : '') : input === 'aux' || input === 'aux2' ? 'AUX' : input === 'usb' ? 'USB-LYD' : nd ? (nd.artist + ' · ' + nd.album).toUpperCase() : (t.sub || '').toUpperCase();
   const ndImg = nd ? ndCover(nd.coverArt, 600) : '';
   const a = ndImg ? { bg: 'url("' + ndImg.replace(/"/g, '') + '") center / cover no-repeat, ' + art(nd!.album).bg, ink: art(nd!.album).ink, img: ndImg } : a0;
+  // Visualiseringen vises bare uten omslag og med køen lukket: ellers tegnet hele arket (og køen) seg på nytt 7 ganger i sekundet
+  const tick = useTick(s?.playing && !a.img && !queueOpen.value ? 140 : 0);
   const viz = Array.from({ length: 12 }, (_, i) => { const e = eq[Math.min(4, Math.floor(i / 2.4))] ?? 0, v = s?.playing ? 0.35 + 0.55 * Math.abs(Math.sin(tick * 0.45 + i * 0.9) * Math.sin(tick * 0.21 + i)) : 0.06; return { h: Math.max(4, Math.min(100, v * 100 + e * 2.5)), o: s?.playing ? 1 : 0.35 }; });
   const dur = nd ? nd.duration : s?.duration ?? 0, pos = Math.min(s?.position ?? 0, dur || 0);
   const quality = live ? 'DIREKTE' : nd ? [nd.suffix?.toUpperCase(), nd.samplingRate ? (nd.samplingRate / 1000).toString().replace('.', ',') + ' kHz' : nd.bitRate ? nd.bitRate + ' kbps' : ''].filter(Boolean).join(' · ') : input === 'airplay' ? 'ALAC · 44,1 kHz' : input === 'aux' || input === 'aux2' ? 'ANALOG' : input === 'usb' ? 'USB-LYD' : input === 'spotify' ? 'OGG VORBIS' : input === 'plex' ? 'PLEXAMP' : '';
@@ -253,7 +254,7 @@ export function FullSheet() {
   const curName = station.toLowerCase();
   const icon = (d: string, sz = 20, fill = false) => <svg width={sz} height={sz} viewBox="0 0 24 24" fill={fill ? 'currentColor' : 'none'} stroke={fill ? 'none' : 'currentColor'} stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d={d} /></svg>;
   const rnd = 'width:40px;height:40px;border-radius:50%;border:none;background:transparent;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0';
-  const queue = nd ? lq.value.map((x, i) => ({ t: x.title, s: x.artist, bg: art(x.album).bg, img: ndCover(x.coverArt, 120), on: i === li.value, pick: () => { playNd(lq.value, i, lsvc.value ?? 'nd'); queueOpen.value = false; } }))
+  const queue = !queueOpen.value ? [] : nd ? lq.value.map((x, i) => ({ t: x.title, s: x.artist, bg: art(x.album).bg, img: ndCover(x.coverArt, 120), on: i === li.value, pick: () => { playNd(lq.value, i, lsvc.value ?? 'nd'); queueOpen.value = false; } }))
     : [{ t: big, s: live ? (s?.radio_now?.now || t.sub) : t.sub, bg: a.bg, img: '', on: true, pick: () => { queueOpen.value = false; } }];
   return (
     <div data-testid="full" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
