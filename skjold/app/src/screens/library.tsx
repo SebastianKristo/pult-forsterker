@@ -8,12 +8,12 @@ import { ArtistView } from './desk';
 import { openSetup } from './setupwiz';
 import { loadSw, playSw, swPlaying, swStations } from '../lib/subwave';
 import { useEffect, useState } from 'preact/hooks';
-import { closeFull, go, openFull, route, status, trackSub } from '../lib/store';
+import { closeFull, go, openFull, route, showToast, status, trackSub } from '../lib/store';
 import { art } from '../lib/settings';
 import { addToQueue, clearHist, fmtDur, hist, li, LIB_NAME, LIB_TABS, lq, lsvc, playNd, whenText, type LibId } from '../lib/library';
 import { MediaLibSection } from './medialib';
 import { LydLenker } from './lyd';
-import { ndAlbum, ndAlbumList, ndConfigured, ndCover, ndPlaylist, ndPlaylists, ndSearch, type NdAlbum, type NdPlaylist, type NdSong } from '../lib/navidrome';
+import { ndAlbum, ndAlbumList, ndConf, ndConfigured, ndCover, ndPlaylist, ndPlaylists, ndSearch, type NdAlbum, type NdPlaylist, type NdSong } from '../lib/navidrome';
 import { signal } from '@preact/signals';
 import { AskBox, TagFilterBar } from './ai';
 import { ytmHomeCached, ytmSearch, ytmTracks, ytmWhy } from '../lib/ytm';
@@ -50,13 +50,19 @@ function useNd() {
   const [rnd, setRnd] = useState<NdAlbum[]>([]), [freq, setFreq] = useState<NdAlbum[]>([]);
   const [pls, setPls] = useState<NdPlaylist[]>([]);
   const [err, setErr] = useState('');
+  const [n, setN] = useState(0);
+  // Innloggingen kan komme fra Skjold etter første visning: hent når den finnes (før ble «Henter biblioteket …» stående)
+  const on = ndConfigured(), key = on ? ndConf.value.url + '|' + ndConf.value.user + '|' + ndConf.value.pass : '';
   useEffect(() => {
-    if (!ndConfigured()) return;
+    if (!on) return undefined;
+    let live = true;
+    setErr('');
     Promise.all([ndAlbumList('newest', 12), ndAlbumList('random', 12), ndAlbumList('frequent', 12).catch(() => []), ndPlaylists().catch(() => [])])
-      .then(([a, r, f, p]) => { setAlbums(a); setRnd(r); setFreq(f); setPls(p); })
-      .catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e)));
-  }, []);
-  return { albums, rnd, freq, pls, err, retry: () => {} };
+      .then(([a, r, f, p]) => { if (live) { setAlbums(a); setRnd(r); setFreq(f); setPls(p); } })
+      .catch((e: unknown) => { if (live) setErr(e instanceof Error ? e.message : String(e)); });
+    return () => { live = false; };
+  }, [key, n]);
+  return { albums, rnd, freq, pls, err, retry: () => setN((x) => x + 1) };
 }
 
 /** YouTube Music fra Skjold-enheten, i samme form som useNd: albums = album, rnd = «Til deg», pls = spillelister + «Til deg». */
@@ -142,7 +148,12 @@ function OpenList({ lib }: { lib: LibId }) {
   const pl = libUi.pl.value!;
   const [songs, setSongs] = useState<NdSong[] | null>(null);
   const [err, setErr] = useState('');
-  useEffect(() => { setSongs(null); setErr(''); collSongs(lib, pl.kind, pl.id).then(setSongs).catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e))); }, [pl.id]);
+  useEffect(() => {
+    let live = true;   // et tidligere album som svarer sent, skal ikke vises under dette
+    setSongs(null); setErr('');
+    collSongs(lib, pl.kind, pl.id).then((r) => { if (live) setSongs(r); }).catch((e: unknown) => { if (live) setErr(e instanceof Error ? e.message : String(e)); });
+    return () => { live = false; };
+  }, [lib, pl.kind, pl.id]);
   const list = songs ?? [];
   const c = cover(pl.cover ?? list[0]?.coverArt, pl.name, 300);
   const total = list.reduce((a, x) => a + x.duration, 0);
@@ -198,8 +209,9 @@ function LibraryMain() {
   useEffect(() => {
     if ((!nd && !ytm) || q.length < 2) { setRes(null); return undefined; }
     setRes(null);
-    const t = setTimeout(() => { (ytm ? ytmSearch(q) : ndSearch(q)).then(setRes).catch(() => setRes([])); }, 350);
-    return () => clearTimeout(t);
+    let live = true;   // et eldre søk som svarer sist, skal ikke overskrive treffene
+    const t = setTimeout(() => { (ytm ? ytmSearch(q) : ndSearch(q)).then((r) => { if (live) setRes(r); }).catch(() => { if (live) setRes([]); }); }, 350);
+    return () => { live = false; clearTimeout(t); };
   }, [q, nd, ytm, ybNyttSok.value]);
   const tabs = LIB_TABS[lib];
   const h = hist.value[lib] ?? [];
@@ -207,17 +219,17 @@ function LibraryMain() {
   const albumTile = (al: NdAlbum | NdPlaylist): Tile => { const pl = 'playlist' in al && !!al.playlist; const c = cover(al.coverArt, al.name); return { key: al.id, name: al.name, meta: pl ? 'Spilleliste' : 'artist' in al ? al.artist : '', label: '', bg: c.bg, ink: c.ink, pick: () => { libUi.pl.value = { kind: pl ? 'pl' : 'album', id: al.id, name: al.name, cover: al.coverArt }; } }; };
   const feat = (ytm ? data.pls : data.albums ?? []).slice(0, 5), fi = feat.length ? libUi.hero.value % feat.length : 0, f = feat[fi];
   const fKind = (f && 'playlist' in f && f.playlist) ? 'pl' as const : 'album' as const;
-  const off = ytm ? !!data.err && !data.albums?.length && !data.pls.length : !nd && (!ndConfigured() || !!data.err);
+  const off = ytm ? !!data.err && !data.albums?.length && !data.pls.length : !nd || !!data.err;
   return (
     <>
       <button onClick={() => { if (!libBack()) go('home'); }} style="align-self:flex-start;display:flex;align-items:center;gap:4px;border:none;background:none;color:#d9a441;font-size:14px;cursor:pointer;padding:0;margin-top:-6px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7" /></svg>{open ? tabs[tab] : 'Hjem'}</button>
-      <input value={libUi.q.value} onInput={(e) => { libUi.q.value = e.currentTarget.value; }} placeholder="Søk etter sang, artist eller album" style="flex-shrink:0;height:44px;padding:0 14px;border-radius:12px;border:1px solid #2e2e30;background:#141415;font-size:15px;outline:none" />
+      <input value={libUi.q.value} maxLength={200} onInput={(e) => { libUi.q.value = e.currentTarget.value; }} placeholder="Søk etter sang, artist eller album" style="flex-shrink:0;height:44px;padding:0 14px;border-radius:12px;border:1px solid #2e2e30;background:#141415;font-size:15px;outline:none" />
       {nd && !open && <TagFilterBar onResults={setTagRes} />}
       {nd && !open && !q && !tagRes && <AskBox compact />}
       {!q && tagRes ? (
         tagRes.length ? <TrackRows list={tagRes} onPick={(i) => play(tagRes, i)} /> : <span style="font-size:13px;color:#8b8b86">Ingen låter med disse taggene ennå (se Innstillinger → Bibliotek)</span>
       ) : q ? (
-        off ? <NotConnected lib={lib} err={data.err} retry={ytm ? data.retry : undefined} /> : <>
+        off ? <NotConnected lib={lib} err={data.err} retry={ytm || nd ? data.retry : undefined} /> : <>
           {res && !res.length && <span style="font-size:13px;color:#8b8b86">Ingen treff</span>}
           {!res && <span style="font-size:13px;color:#8b8b86">Søker …</span>}
           {res && res.length > 0 && <TrackRows list={res} onPick={(i) => play(res, i)} />}
@@ -228,7 +240,7 @@ function LibraryMain() {
           {tabs.map((n, i) => <button key={n} onClick={() => { libUi.tab.value = i; libUi.pl.value = null; }} style={`height:36px;border-radius:8px;border:none;background:${tab === i ? '#2a2a2c' : 'transparent'};color:${tab === i ? '#f2f2ee' : '#8b8b86'};font-size:13px;font-weight:600;cursor:pointer`}>{n}</button>)}
         </div>
         {tab === 0 && (off ? <>
-          <NotConnected lib={lib} err={data.err} retry={ytm ? data.retry : undefined} />
+          <NotConnected lib={lib} err={data.err} retry={ytm || nd ? data.retry : undefined} />
           {lib === 'ytm' && <div class="dsc" style="flex-shrink:0;display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;margin:0 -20px;padding:0 20px;opacity:.45;pointer-events:none">{MOODS.map((n) => <button key={n} style="flex-shrink:0;height:34px;padding:0 14px;border-radius:8px;border:1px solid #2e2e30;background:#1b1b1c;color:#f2f2ee;font-size:13px;white-space:nowrap">{n}</button>)}</div>}
         </> : <>
           {f ? (() => { const c = cover(f.coverArt, f.name, 400); return (
@@ -246,8 +258,8 @@ function LibraryMain() {
                   </div>
                 </div>
                 <div style="display:flex;gap:8px;align-items:center">
-                  <button onClick={() => { void collSongs(lib, fKind, f.id).then((r) => { if (r.length) play(r, 0); }); }} style="height:38px;padding:0 16px;border-radius:999px;border:none;background:#d9a441;color:#0b0b0c;font-size:13px;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:6px"><svg width="12" height="12" viewBox="0 0 24 24" fill="#0b0b0c"><path d={PLAY} /></svg>Spill</button>
-                  <button onClick={() => { void collSongs(lib, fKind, f.id).then((r) => { if (r.length) addToQueue(r, lib); }); }} style="height:38px;padding:0 14px;border-radius:999px;border:1px solid #3a3a37;background:rgba(11,11,12,.4);font-size:13px;cursor:pointer">Legg i kø</button>
+                  <button onClick={() => { void collSongs(lib, fKind, f.id).then((r) => { if (r.length) play(r, 0); else showToast('Fant ingen låter'); }).catch((e: unknown) => showToast(e instanceof Error ? e.message : String(e))); }} style="height:38px;padding:0 16px;border-radius:999px;border:none;background:#d9a441;color:#0b0b0c;font-size:13px;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:6px"><svg width="12" height="12" viewBox="0 0 24 24" fill="#0b0b0c"><path d={PLAY} /></svg>Spill</button>
+                  <button onClick={() => { void collSongs(lib, fKind, f.id).then((r) => { if (r.length) addToQueue(r, lib); }).catch((e: unknown) => showToast(e instanceof Error ? e.message : String(e))); }} style="height:38px;padding:0 14px;border-radius:999px;border:1px solid #3a3a37;background:rgba(11,11,12,.4);font-size:13px;cursor:pointer">Legg i kø</button>
                   <div style="margin-left:auto;display:flex;gap:4px">{feat.map((_, j) => <button key={j} aria-label={'Album ' + (j + 1)} onClick={() => { libUi.hero.value = j; }} style={`width:${j === fi ? 18 : 6}px;height:6px;border-radius:3px;border:none;padding:0;background:${j === fi ? '#d9a441' : '#3a3a37'};cursor:pointer`} />)}</div>
                 </div>
               </div>
@@ -264,7 +276,7 @@ function LibraryMain() {
             <Shelf kicker="FRA BIBLIOTEKET" title="Mest spilt" tiles={data.freq.map(albumTile)} />
           </>}
         </>)}
-        {tab === 1 && (off ? <NotConnected lib={lib} err={data.err} retry={ytm ? data.retry : undefined} /> : (
+        {tab === 1 && (off ? <NotConnected lib={lib} err={data.err} retry={ytm || nd ? data.retry : undefined} /> : (
           <div style="display:flex;flex-direction:column;border-radius:14px;background:#141415;border:1px solid #242426;overflow:hidden;flex-shrink:0">
             {data.pls.length === 0 && <span style="font-size:13px;color:#8b8b86;padding:16px">{ytm && !data.albums ? 'Henter biblioteket …' : 'Ingen spillelister på serveren.'}</span>}
             {data.pls.map((p, i) => (
