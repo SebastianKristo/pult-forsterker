@@ -239,9 +239,14 @@ async function sendVolume(): Promise<void> {
 
 // ---------- settings ----------
 const MIGRATE_KEYS = ['nameCustom', 'updChannel', 'updAuto', 'setupDone'];
+let loadSeq = 0, loadRetryT = 0, loadFails = 0, loadedBase: string | null = null;
 export async function loadSettings(): Promise<void> {
+  const seq = ++loadSeq, base = getBase();
+  clearTimeout(loadRetryT);
   try {
     const r = await api.getSettings();
+    if (seq !== loadSeq) return;   // en nyere henting (annen enhet) er i gang
+    loadFails = 0;
     const missing = Object.keys(DEF).filter((k) => !(k in r.settings));
     let loc: Record<string, unknown> = {};
     try { loc = JSON.parse(localStorage.getItem(LOCAL_KEY) || '{}') as Record<string, unknown>; } catch { /* ignore */ }
@@ -253,21 +258,32 @@ export async function loadSettings(): Promise<void> {
     for (const k of MIGRATE_KEYS) {
       if (k in r.settings && k in loc && loc[k] !== (DEF as unknown as Record<string, unknown>)[k] && r.settings[k] === (DEF as unknown as Record<string, unknown>)[k]) migrate[k] = loc[k];
     }
-    settings.value = mergeSettings({ ...r.settings, ...extra, ...migrate }); settingsSource.value = 'api';
+    settings.value = mergeSettings({ ...r.settings, ...extra, ...migrate }); settingsSource.value = 'api'; loadedBase = base;
     applied.value = r.applied ?? []; localOnly.value = missing;
     if (Object.keys(migrate).length) {
-      try { settings.value = mergeSettings({ ...(await api.setSettings(migrate)).settings, ...extra }); } catch { /* prøv igjen neste gang */ }
+      try { const m = await api.setSettings(migrate); if (seq === loadSeq) settings.value = mergeSettings({ ...m.settings, ...extra }); } catch { /* prøv igjen neste gang */ }
     }
     return;
   } catch (e) {
-    if (!(e instanceof ApiError && e.status === 404)) { /* nettverksfeil: prøv lokalt */ }
+    if (seq !== loadSeq) return;
+    // Nettverksfeil (enheten starter, Wi-Fi hikker): vis det lokale i mellomtiden, men prøv igjen – ellers ble
+    // innstillingene bare lagret i nettleseren resten av økten. 404 = eldre daemon uten /api/settings.
+    if (!(e instanceof ApiError && e.status === 404)) {
+      loadFails++;
+      loadRetryT = window.setTimeout(() => { if (getBase() === base && (settingsSource.value !== 'api' || loadedBase !== base)) void loadSettings(); }, Math.min(60000, 3000 * loadFails));
+      // Samme enhet som allerede er lastet: behold det vi har i stedet for å vise den lokale kopien en stund
+      if (settingsSource.value === 'api' && loadedBase === base) return;
+    }
   }
+  loadedBase = null;
   try { settings.value = mergeSettings(JSON.parse(localStorage.getItem(LOCAL_KEY) || '{}')); } catch { settings.value = { ...DEF, eq: defaultEq() }; }
   settingsSource.value = 'local';
 }
-let saveT = 0; let pending: Record<string, unknown> = {};
+let saveT = 0, saving = false, pendingBase = ''; let pending: Record<string, unknown> = {};
 export function setSetting<K extends keyof Settings>(k: K, v: Settings[K]): void {
   settings.value = { ...settings.value, [k]: v };
+  const b = getBase();
+  if (b !== pendingBase) { pending = {}; pendingBase = b; }   // endringer til en annen enhet skal ikke sendes hit
   pending[k] = v;
   clearTimeout(saveT);
   saveT = window.setTimeout(flushSettings, 350);
@@ -278,14 +294,21 @@ export function setEqProfile(src: EqSource, patch: Partial<EqProfiles[EqSource]>
 }
 function saveLocal(): void { try { localStorage.setItem(LOCAL_KEY, JSON.stringify(settings.value)); } catch { /* ignore */ } }
 async function flushSettings(): Promise<void> {
+  // Én lagring om gangen: et eldre svar som kom sist, satte ellers tilbake en nyere endring (glideren hoppet).
+  if (saving) return;
+  if (pendingBase && pendingBase !== getBase()) { pending = {}; return; }   // byttet enhet før lagringen
   const patch = pending; pending = {};
+  if (!Object.keys(patch).length) return;
   if (localOnly.value.some((k) => k in patch)) saveLocal();
   if (settingsSource.value === 'local') {
     try { localStorage.setItem(LOCAL_KEY, JSON.stringify(settings.value)); } catch { /* ignore */ }
     return;
   }
+  const base = getBase();
+  saving = true;
   try {
     const r = await api.setSettings(patch);
+    if (getBase() !== base) return;
     // behold lokale endringer som kom inn mens vi lagret
     const keep: Record<string, unknown> = {};
     for (const k of localOnly.value) keep[k] = (settings.value as unknown as Record<string, unknown>)[k];
@@ -293,6 +316,9 @@ async function flushSettings(): Promise<void> {
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) { settingsSource.value = 'local'; try { localStorage.setItem(LOCAL_KEY, JSON.stringify(settings.value)); } catch { /* ignore */ } }
     else showToast('Innstillingen ble ikke lagret på forsterkeren');
+  } finally {
+    saving = false;
+    if (Object.keys(pending).length) { clearTimeout(saveT); saveT = window.setTimeout(flushSettings, 50); }
   }
 }
 
