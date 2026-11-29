@@ -21,7 +21,7 @@ struct V4RoomsTab: View {
     @State private var width: CGFloat = 390
 
     private var grid: some View {
-        let cols = wide && width > 900 ? 2 : 1
+        let cols = wide && width > 700 ? 2 : 1
         let cards = sortedCards
         return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: cols), spacing: 12) {
             ForEach(cards, id: \.id) { c in V4RoomCard(card: c) }
