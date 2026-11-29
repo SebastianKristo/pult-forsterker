@@ -4523,10 +4523,25 @@ def listen_path(url):
     return f"/api/stream/{sid}.mp3"
 
 
+def nd_mp3(url):
+    """Navidrome-/Subsonic-strøm uten format (appene ber om originalfila, ofte FLAC): be om MP3 320 kbps. Proxy-adressen
+    slutter på .mp3, og en Squeezebox (eller squeezelite) som får FLAC merket som MP3, hopper rett til neste låt."""
+    if "/rest/stream" not in url:
+        return url
+    from urllib.parse import parse_qsl, urlsplit
+    q = dict(parse_qsl(urlsplit(url).query))
+    if q.get("format") and q["format"] != "raw":
+        return url
+    if "format" in q:
+        url = re.sub(r"([?&])format=raw(&|$)", lambda m: m.group(1) if m.group(2) else "", url).rstrip("&?")
+    return url + ("&" if "?" in url else "?") + "format=mp3&maxBitRate=320&estimateContentLength=true"
+
+
 def proxied_url(url):
     """Strømmer med innlogging i adressen (Navidrome/Subsonic) går via Skjold: Lyrion trenger da bare å nå Pi-en,
     og adressen er en ren …/<id>.mp3 som Lyrion kjenner igjen som lyd."""
     import hashlib as _h
+    url = nd_mp3(url)
     sid = _h.sha1(url.encode()).hexdigest()[:16]
     PROXIED[sid] = url
     while len(PROXIED) > 200: PROXIED.pop(next(iter(PROXIED)))
@@ -4581,6 +4596,19 @@ def _diag_stream(url):
         print("  Lyrion-status feilet:", repr(e), flush=True)
 
 
+def _diag_player(player):
+    """Feilsøking for «Spill på» en annen Lyrion-spiller: hva sier Lyrion om den etter 4 s (journalctl -u ki-amp)?"""
+    time.sleep(4)
+    try:
+        st = lyr.rpc_as(player, ["status", "-", 1, "tags:aluoT"]) or {}
+        pl = (st.get("playlist_loop") or [{}])[0]
+        print(f"  {st.get('player_name') or player} etter 4 s: mode={st.get('mode')} tid={st.get('time')} tilkoblet={st.get('player_connected')}"
+              f" på={st.get('power')} gruppe={st.get('sync_master') or '-'}/{st.get('sync_slaves') or '-'} låt={pl.get('title')!r}"
+              f" type={pl.get('type')!r} adresse={str(pl.get('url') or '')[:90]!r} melding={st.get('error') or st.get('current_title') or ''!r}", flush=True)
+    except Exception as e:
+        print("  Lyrion-status for", player, "feilet:", repr(e), flush=True)
+
+
 def _trygt(fn, *a, **kw):
     try:
         return fn(*a, **kw)
@@ -4632,6 +4660,7 @@ def play_on(player, items, start=0.0, shuffle=None, repeat=None):
     if repeat is not None:
         lyr.rpc_as(player, ["playlist", "repeat", 2 if repeat else 0])
     print(f"Spiller {len(items)} på Lyrion-spiller {player}", flush=True)
+    threading.Thread(target=_diag_player, args=(player,), daemon=True).start()
     if start and start > 1:
         def seek():
             for _ in range(10):
