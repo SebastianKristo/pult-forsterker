@@ -75,7 +75,14 @@ jobs:
           xcodebuild -project Skjold-App.xcodeproj -scheme Skjold -configuration Release \
             -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/Skjold.xcarchive" archive \
             -allowProvisioningUpdates -authenticationKeyPath "$KEY" -authenticationKeyID "$ASC_KEY_ID" \
-            -authenticationKeyIssuerID "$ASC_ISSUER_ID" 2>&1 | tail -n 60
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" CURRENT_PROJECT_VERSION="${{ steps.ver.outputs.build }}" 2>&1 | tail -n 60
+          # byggnummeret i appen og i utvidelsene må være det samme som Apple får
+          for f in "$RUNNER_TEMP/Skjold.xcarchive/Products/Applications/Skjold.app/Info.plist" \
+                   "$RUNNER_TEMP/Skjold.xcarchive/Products/Applications/Skjold.app/PlugIns/SkjoldWidgets.appex/Info.plist" \
+                   "$RUNNER_TEMP/Skjold.xcarchive/Products/Applications/Skjold.app/Watch/SkjoldWatch.app/Info.plist"; do
+            [ -f "$f" ] && echo "$(basename "$(dirname "$f")"): $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$f")"
+          done
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$RUNNER_TEMP/Skjold.xcarchive/Products/Applications/Skjold.app/Info.plist")" = "${{ steps.ver.outputs.build }}"
       - name: Last opp til App Store Connect (TestFlight)
         if: steps.nokkel.outputs.ok == '1'
         run: |
