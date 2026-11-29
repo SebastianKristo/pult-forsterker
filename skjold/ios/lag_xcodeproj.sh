@@ -10,7 +10,7 @@ command -v xcodegen >/dev/null || { echo "Installer XcodeGen først: brew instal
   echo "settings:"
   echo "  base:"
   echo "    DEVELOPMENT_TEAM: \"$1\""
-  [ -n "$2" ] && echo "    CURRENT_PROJECT_VERSION: \"$2\""
+  echo "    CURRENT_PROJECT_VERSION: \"${2:-1}\""   # byggnummeret: øk for hver opplasting til TestFlight
 } > team.yml
 xcodegen generate --spec project.yml
 echo "Ferdig: åpne Skjold-App.xcodeproj, velg «Any iOS Device (arm64)» og Product → Archive."
