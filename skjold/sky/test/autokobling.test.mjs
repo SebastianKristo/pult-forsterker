@@ -1,0 +1,76 @@
+// Skjold Cloud: automatisk kobling med koblingsnøkkel (SKJOLD_CLOUD_KEY), uten kode.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { lagMiniflare, api, B } from "./hjelp.mjs";
+
+let mf;
+const kall = [];
+before(() => {
+  mf = lagMiniflare({
+    bindings: { OWNER_EMAILS: "sjef@skjold.no", CF_API_TOKEN: "cf-test", CF_ACCOUNT_ID: "acct1", MEDIA_TUNNEL_ZONE: "skjold-lab.com" },
+    outboundService: async (req) => {
+      const u = new URL(req.url);
+      kall.push({ m: req.method, p: u.pathname });
+      const ok = (result) => new Response(JSON.stringify({ success: true, result }), { headers: { "content-type": "application/json" } });
+      if (u.pathname === "/client/v4/zones") return ok([{ id: "zone1" }]);
+      if (u.pathname.endsWith("/cfd_tunnel") && req.method === "POST") return ok({ id: "tun-" + kall.length });
+      if (u.pathname.endsWith("/token")) return ok("TUNNELTOKEN");
+      if (u.pathname.endsWith("/dns_records") && req.method === "POST") return ok({ id: "dns-" + kall.length });
+      return ok({});
+    },
+  });
+});
+after(async () => { await mf.dispose(); });
+
+const auto = async (nokkel, kropp) => {
+  const r = await mf.dispatchFetch(B + "/api/cloud/pair/auto", { method: "POST", headers: { "content-type": "application/json", ...(nokkel ? { authorization: "Bearer " + nokkel } : {}) }, body: JSON.stringify(kropp) });
+  return { status: r.status, data: await r.json() };
+};
+const skriv = { kind: "skjold-skriv", name: "Skriv hjemme", version: "1.0", port: 8080, urls: { remote: "", local: ["http://192.168.1.20:8080"] }, redirect_uris: [] };
+
+test("en vanlig bruker lager nøkkel, og serveren kobles uten kode og uten fjerntilgang", async () => {
+  const ny = (await api(mf, "POST", "/api/hjem/konto/autokobling", "ola@test.no", { navn: "Unraid" })).data;
+  assert.match(ny.nokkel, /^skk_[A-Za-z0-9]{40}$/);
+  const liste = (await api(mf, "GET", "/api/hjem/konto/autokobling", "ola@test.no")).data;
+  assert.equal(liste.nokler.length, 1); assert.equal(liste.nokler[0].navn, "Unraid"); assert.equal(liste.nokler[0].nokkel, undefined);
+  assert.equal(liste.fjerntilgang, false);
+  const r = await auto(ny.nokkel, { ...skriv, instance_id: "instans-ola-1" });
+  assert.equal(r.status, 200);
+  assert.match(r.data.server_id, /^srv_/); assert.match(r.data.server_secret, /^sks_/);
+  assert.equal(r.data.account.email, "ola@test.no");
+  assert.equal(r.data.remote.enabled, false);
+  const fliser = (await api(mf, "GET", "/api/hjem/konto/tjenester", "ola@test.no")).data.tjenester;
+  assert.ok(fliser.some((t) => t.id === r.data.server_id));
+  // Nøkkelen er brukt
+  assert.equal((await api(mf, "GET", "/api/hjem/konto/autokobling", "ola@test.no")).data.nokler[0].antall, 1);
+});
+
+test("administrator: fjerntilgang slås på av seg selv, og samme instans kobles på nytt med samme navn", async () => {
+  const { nokkel } = (await api(mf, "POST", "/api/hjem/konto/autokobling", "sjef@skjold.no", { navn: "Hytta" })).data;
+  const r1 = await auto(nokkel, { ...skriv, instance_id: "instans-sjef-1" });
+  assert.equal(r1.data.remote.enabled, true);
+  assert.equal(r1.data.remote.hostname, "skriv-hjemme.skjold-lab.com");
+  assert.equal(r1.data.remote.tunnel_token, "TUNNELTOKEN");
+  const r2 = await auto(nokkel, { ...skriv, instance_id: "instans-sjef-1" });
+  assert.notEqual(r2.data.server_id, r1.data.server_id);
+  assert.equal(r2.data.remote.hostname, r1.data.remote.hostname);
+  const servere = (await api(mf, "GET", "/api/hjem/konto/servere", "sjef@skjold.no")).data.servere;
+  assert.equal(servere.filter((x) => x.kind === "skjold-skriv").length, 1);
+  // En annen instans med samme navn får navn-2
+  const r3 = await auto(nokkel, { ...skriv, instance_id: "instans-sjef-2" });
+  assert.equal(r3.data.remote.hostname, "skriv-hjemme-2.skjold-lab.com");
+  // Kan be om å slippe fjerntilgang
+  const r4 = await auto(nokkel, { ...skriv, kind: "skjold-notat", name: "Notat", instance_id: "instans-sjef-3", remote: { enabled: false } });
+  assert.equal(r4.data.remote.enabled, false);
+});
+
+test("ukjent eller tilbaketrukket nøkkel avvises", async () => {
+  assert.equal((await auto("", skriv)).status, 401);
+  assert.equal((await auto("skk_" + "x".repeat(40), skriv)).status, 401);
+  const ny = (await api(mf, "POST", "/api/hjem/konto/autokobling", "kari@test.no", { navn: "NAS" })).data;
+  assert.equal((await api(mf, "DELETE", "/api/hjem/konto/autokobling/" + ny.id, "kari@test.no")).status, 200);
+  assert.equal((await auto(ny.nokkel, skriv)).status, 401);
+  // Andre kan ikke slette nøkkelen din
+  const ny2 = (await api(mf, "POST", "/api/hjem/konto/autokobling", "kari@test.no", { navn: "NAS" })).data;
+  assert.equal((await api(mf, "DELETE", "/api/hjem/konto/autokobling/" + ny2.id, "ola@test.no")).status, 404);
+});

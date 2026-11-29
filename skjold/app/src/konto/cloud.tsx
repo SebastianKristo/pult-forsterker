@@ -258,6 +258,62 @@ function Widget({ tittel, under, ik, farge = '#f0c46a', lenke, children, kl = ''
     </section>);
 }
 
+type AutoNokkel = { id: string; navn: string; laget: number; sist: number | null; antall: number; slutt?: string };
+/** Koble servere automatisk: én nøkkel i SKJOLD_CLOUD_KEY, så kobler Skjold-tjenestene seg til av seg selv. */
+function Autokobling() {
+  const [nokler, setNokler] = useState<AutoNokkel[] | null>(null), [fjern, setFjern] = useState(false);
+  const [ny, setNy] = useState<{ nokkel: string; navn: string } | null>(null), [navn, setNavn] = useState('Hjemmeserveren'), [kopiert, setKopiert] = useState(false);
+  const last = async () => {
+    try { const r = await kall<{ nokler: AutoNokkel[]; fjerntilgang: boolean }>('GET', '/api/hjem/konto/autokobling'); setNokler(r.nokler); setFjern(r.fjerntilgang); }
+    catch (e) { visMelding((e as Error).message); setNokler([]); }
+  };
+  useEffect(() => { void last(); }, []);
+  const lag = async () => {
+    try { const r = await kall<{ nokkel: string; navn: string }>('POST', '/api/hjem/konto/autokobling', { navn }); setNy(r); setKopiert(false); await last(); }
+    catch (e) { visMelding((e as Error).message); }
+  };
+  const slett = async (n: AutoNokkel) => {
+    if (!confirm(`Trekke tilbake «${n.navn}»? Servere som allerede er koblet, beholder koblingen.`)) return;
+    try { await kall('DELETE', '/api/hjem/konto/autokobling/' + n.id); await last(); } catch (e) { visMelding((e as Error).message); }
+  };
+  const kopier = async () => { try { await navigator.clipboard.writeText(ny!.nokkel); setKopiert(true); } catch { /* marker og kopier selv */ } };
+  const mono = "font:13px 'IBM Plex Mono',monospace";
+  return (
+    <div style="display:flex;flex-direction:column;gap:14px">
+      <span style={S.liten}>Lag én nøkkel og legg den inn som <b style={mono}>SKJOLD_CLOUD_KEY</b> på serveren. Da kobler Skjold Musikk, Media, Bilder, Skriv, Notat og Stack seg til kontoen din av seg selv når de starter{fjern ? ', med fjerntilgang og egen Skjold-adresse' : ''}. Ingen koder å skrive inn.</span>
+      {ny ? (
+        <div style="display:flex;flex-direction:column;gap:10px;padding:16px;border-radius:16px;background:rgba(240,196,106,.08);border:1px solid #5a4420">
+          <b>Nøkkelen «{ny.navn}» – kopier den nå</b>
+          <span style={S.liten}>Den vises bare denne ene gangen. Behandle den som et passord.</span>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <code style={mono + ';flex:1;min-width:220px;padding:12px 14px;border-radius:12px;background:#0b0b0c;border:1px solid var(--kant);word-break:break-all;user-select:all'}>{ny.nokkel}</code>
+            <button onClick={kopier} style={S.gull}>{kopiert ? 'Kopiert ✓' : 'Kopier'}</button>
+          </div>
+          <div style={S.liten}>
+            <b style="color:var(--tekst)">Unraid:</b> lim den inn i feltet «Skjold Cloud-nøkkel» i hver Skjold-container, og trykk Apply.<br />
+            <b style="color:var(--tekst)">Docker / Portainer / Proxmox:</b> legg <span style={mono}>SKJOLD_CLOUD_KEY=…</span> i <span style={mono}>.env</span> for stackene, og kjør <span style={mono}>docker compose up -d</span>.
+          </div>
+          <button onClick={() => setNy(null)} style={S.knapp + ';align-self:flex-start'}>Ferdig</button>
+        </div>
+      ) : (
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <input value={navn} onInput={(e) => setNavn((e.target as HTMLInputElement).value)} maxLength={40} placeholder="Navn, f.eks. Unraid" style={S.felt + ';flex:1;min-width:180px'} />
+          <button onClick={lag} style={S.gull}>Lag nøkkel</button>
+        </div>
+      )}
+      {nokler && nokler.length > 0 && (
+        <div>
+          {nokler.map((n) => (
+            <div key={n.id} style={S.rad}>
+              <span style="flex:1;min-width:0"><b>{n.navn}</b> <span style={mono + ';color:var(--demp)'}>…{n.slutt}</span><br />
+                <span style={S.liten}>Laget {tid(n.laget)} · {n.antall ? `koblet ${n.antall} ${n.antall === 1 ? 'server' : 'servere'}, sist ${tid(n.sist || 0)}` : 'ikke brukt ennå'}</span></span>
+              <button onClick={() => slett(n)} style={S.knapp + ';color:#ff9a8a'}>Trekk tilbake</button>
+            </div>))}
+        </div>
+      )}
+    </div>);
+}
+
 /** En app i rutenettet (rund flis med etikett, som i Google sin appvelger). */
 function App({ navn, href, farge, ik, ny = false }: { navn: string; href: string; farge: string; ik: string; ny?: boolean }) {
   return (
@@ -395,6 +451,10 @@ export function CloudDashbord({ konto, steder, admin, tilKonto }: { konto: Cloud
                 <button onClick={() => setDeler(sv)} class="cw-l" style="align-self:flex-start;margin-top:8px">Del med …</button>
               </div>))}</div>
           </Widget>}
+
+          <Widget kl="span12" tittel="Koble servere automatisk" under="Én nøkkel, så kobler alle Skjold-tjenestene seg til av seg selv" ik={IK.koble} farge="#e0952a">
+            <Autokobling />
+          </Widget>
 
           <Widget kl="span12" tittel="Administrasjon" under="Brukere, tilgang og innstillinger for Skjold Cloud, Musikk, Media, Bilder, Skriv, Notat og Stack" ik={IK.sikker} farge="#e8564a">
             <div class="cw-admin">
