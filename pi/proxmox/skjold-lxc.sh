@@ -105,9 +105,11 @@ for _ in $(seq 30); do pct exec "$CTID" -- getent hosts deb.debian.org >/dev/nul
 pct exec "$CTID" -- bash -c "test -e /dev/snd/controlC0" || echo "ADVARSEL: /dev/snd er ikke synlig i containeren – sjekk $CONF" >&2
 
 say "Installerer Skjold i containeren (tar 5–15 min: AirPlay 2 bygges fra kilde)"
-pct exec "$CTID" -- bash -c "export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq git ca-certificates >/dev/null \
-  && git clone -q --depth 50 -b '$BRANCH' '$REPO' /opt/skjold-src \
-  && KI_AMP_CARD='$CARD' KI_AMP_PCM='$PCM' KI_AMP_NAME='$NAME' bash /opt/skjold-src/pi/install_x86.sh"
+# Verdiene sendes som miljø (env), ikke limt inn i kommandoen: et navn med apostrof («Per's stue») brøt installasjonen.
+pct exec "$CTID" -- env DEBIAN_FRONTEND=noninteractive SKJOLD_BRANCH="$BRANCH" SKJOLD_REPO="$REPO" \
+  KI_AMP_CARD="$CARD" KI_AMP_PCM="$PCM" KI_AMP_NAME="$NAME" bash -c 'apt-get update -qq && apt-get install -y -qq git ca-certificates >/dev/null \
+  && git clone -q --depth 50 -b "$SKJOLD_BRANCH" "$SKJOLD_REPO" /opt/skjold-src \
+  && bash /opt/skjold-src/pi/install_x86.sh'
 
 IP=$(pct exec "$CTID" -- hostname -I 2>/dev/null | awk '{print $1}')
 echo

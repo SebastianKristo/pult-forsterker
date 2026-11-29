@@ -175,7 +175,7 @@ nonisolated enum PodAPI {
     }
 
     /// Spiller episoden på enheten. Gir tilbake hvor den fortsetter (sekunder), 0 = fra start.
-    static func play(_ host: String, _ e: PodEpisode, show: PodShow?, restart: Bool) async -> Result<Int, PodErr> {
+    static func play(_ host: String, _ e: PodEpisode, show: PodShow?, restart: Bool, player: String? = nil) async -> Result<Int, PodErr> {
         let image = e.image.isEmpty ? (show?.image ?? "") : e.image
         let path: String
         var body: [String: Any]
@@ -189,6 +189,7 @@ nonisolated enum PodAPI {
                     "image": image, "duration": e.duration, "pid": show?.id ?? e.pid]
         }
         if restart { body["restart"] = true }
+        if let player { body["player"] = player }   // ren Lyrion-spiller (Squeezebox): Skjold spiller episoden der
         return await call(host, path, method: "POST", body: body, timeout: 15).map { int($0, "resume") }
     }
 
@@ -220,8 +221,9 @@ extension AppModel {
             return
         }
         Haptics.thump()
+        let player = actLyrionOnly ? actRoom.pid : nil
         Task { [weak self] in
-            let r = await PodAPI.play(h, e, show: show, restart: restart)
+            let r = await PodAPI.play(h, e, show: show, restart: restart, player: player)
             guard let self else { return }
             switch r {
             case .success(let resume):

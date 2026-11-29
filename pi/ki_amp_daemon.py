@@ -1912,6 +1912,10 @@ async def h_settings_post(r):
 
 _saved_state = [""]
 _state_loaded = [False]
+# changed() kalles fra mange tråder (Lyrion, knapper, HTTP). Uten lås kunne to tråder skrive samme .tmp-fil samtidig:
+# den ene byttet inn en halvskrevet fil, den andre feilet («No such file»). Låsen gjør skrivingen én om gangen.
+_save_lock = threading.Lock()
+_ctrl_lock = threading.Lock()
 
 
 def save_state():
@@ -1920,6 +1924,11 @@ def save_state():
     # det som var lagret. Det slettet innlogginger og favoritter på Touch ved hver omstart.
     if not _state_loaded[0]:
         return
+    with _save_lock:
+        _save_state()
+
+
+def _save_state():
     try:
         os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
         data = json.dumps({k: state[k] for k in ("input", "volume", "mute", "loudness", "loudness_level", "voice", "presets", "preset", "auto_input", "mix", "usb_pc", "voice_profile", "levels", "hp_automute", "speakers", "settings", "night", "hp_volume")})
@@ -1955,6 +1964,11 @@ def load_state():
 
 
 def write_ctrl():
+    with _ctrl_lock:
+        _write_ctrl()
+
+
+def _write_ctrl():
     try:
         tmp = CTRL_FILE + ".tmp"
         with open(tmp, "w") as fh:
@@ -2334,8 +2348,11 @@ def volume_cap():
     return min(cap, WARM_VOLUME) if state.get("warm") else cap
 
 
-# --- Varmevern uten egen sensor (S1 rev F, Node, Touch, Core): CPU-temperaturen i kassen ---
+# --- Varmevern uten egen sensor (S1 rev F, Node, Touch, Core på Pi): CPU-temperaturen i kassen ---
 WARM_ON_C, WARM_OFF_C, WARM_VOLUME = 80.0, 70.0, 60
+# Ikke på PC/Proxmox (pi/install_x86.sh setter KI_AMP_PLATFORM=x86): der er thermal_zone0 vertens CPU, som tåler langt
+# over 80 °C, og forsterkeren står ikke i samme kasse. Volumet ble da holdt nede bare fordi serveren hadde mye å gjøre.
+WARM_GUARD = os.environ.get("KI_AMP_WARM_GUARD", "0" if os.environ.get("KI_AMP_PLATFORM", "").strip() == "x86" else "1") == "1"
 
 
 def cpu_temp(path="/sys/class/thermal/thermal_zone0/temp"):
@@ -2354,6 +2371,8 @@ def warm_decision(temp, warm):
 
 
 def _warm_tick():
+    if not WARM_GUARD:
+        return
     t = cpu_temp()
     w = warm_decision(t, state.get("warm"))
     if w == bool(state.get("warm")):
@@ -3476,7 +3495,7 @@ async def pairing_task():
                 _led_wake.set()   # node_led_thread pulserer AIR·BT-ringen
             elif HW and ("airplay" if BOARD == "main" else "bt") in leds:   # hovedkortet: BT/AirPlay-ringen blinker
                 leds["airplay" if BOARD == "main" else "bt"].value = (math.sin(time.time() * 2 * math.pi * 1.1) + 1) / 2 > 0.5 and led_scale() > 0
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.05 if state["bt_pairing"] else 0.5)   # uten paring (alltid på Core): ikke 20 ganger i sekundet
 
 
 # ---------- HTTP ----------
@@ -4224,7 +4243,7 @@ class Lyrion:
         return out
 
     def _run(self):
-        last_try = last_home = 0
+        last_try = last_home = last_favs = 0
         while True:
             time.sleep(1.5)
             if not self.host:
@@ -4272,7 +4291,8 @@ class Lyrion:
                 self._gjenoppta()
                 self._sync_volume(r)
                 self._fetch_art()
-                if not any(state["presets"]):
+                if not any(state["presets"]) and time.time() - last_favs > 60:   # ikke hvert 1,5 s når Lyrion ikke har favoritter
+                    last_favs = time.time()
                     favs = self.favorites()[:PRESETS_MAX]
                     if favs:
                         state["presets"] = norm_presets(favs); changed()
@@ -4388,15 +4408,19 @@ class Icy:
     """Leser «StreamTitle» (ICY-metadata) direkte fra radiostrømmen i bakgrunnen, for kanaler der Lyrion mangler låt/artist."""
     JUNK = ("", "-", " - ", "unknown", "advert", "reklame")
 
+    EVERY_S = 20      # vanlig: les tittelen hvert 20. s
+    NO_ICY_S = 600    # strømmen sender ikke ICY-data: hver ny lesing er en ekstra tilkobling til kanalen for ingenting
+
     def __init__(self):
         self.url, self.text, self.t, self._busy = "", "", 0.0, False
+        self.wait = self.EVERY_S
 
     def title(self, url):
         if not url or not url.startswith("http") or "/api/stream/" in url:
             return ""
         if url != self.url:
-            self.url, self.text, self.t = url, "", 0.0
-        if time.time() - self.t > 20 and not self._busy:
+            self.url, self.text, self.t, self.wait = url, "", 0.0, self.EVERY_S
+        if time.time() - self.t > self.wait and not self._busy:
             self._busy = True; self.t = time.time()
             threading.Thread(target=self._read, args=(url,), daemon=True).start()
         return self.text if self.url == url else ""
@@ -4407,6 +4431,8 @@ class Icy:
             with urllib.request.urlopen(req, timeout=6) as r:
                 n = int(r.headers.get("icy-metaint") or 0)
                 if not n or n > 1_000_000:
+                    if self.url == url:
+                        self.wait = self.NO_ICY_S
                     return
                 r.read(n); ln = r.read(1)[0] * 16
                 meta = r.read(ln).rstrip(b"\0")
@@ -4581,6 +4607,60 @@ def play_url(url, title="", image="", genre="", meta=None):
     state["preset"] = n
     set_input("radio", announce=False)
     apply_input(); changed()
+
+
+def play_on(player, items, start=0.0, shuffle=None, repeat=None):
+    """Spill en kø på en annen Lyrion-spiller (Squeezebox, piCorePlayer, en annen Skjold …) via samme Lyrion-server.
+    items: [{url, title}]. Navidrome-strømmer går via Skjold (proxied_url), som for egen spiller: rå Subsonic-adresser
+    med innlogging kjenner Lyrion ikke igjen som lyd. start > 0: spol dit når spilleren har begynt å spille."""
+    player = str(player or "").strip()
+    if not re.match(r"^[0-9a-fA-F:.-]{8,40}$", player):
+        raise ValueError("ugyldig spiller")
+    first = True
+    for it in list(items or [])[:100]:
+        url = str((it or {}).get("url") or "")
+        if not url.startswith(("http://", "https://")):
+            continue
+        u = proxied_url(url) if "/rest/stream" in url else url
+        lyr.rpc_as(player, ["playlist", "play" if first else "add", u, str(it.get("title") or "")])
+        first = False
+    if first:
+        raise ValueError("ingen spillbare adresser")
+    # tilfeldig rekkefølge og gjenta som i appen (Lyrion stokker resten og beholder låten som spiller)
+    if shuffle is not None:
+        lyr.rpc_as(player, ["playlist", "shuffle", 1 if shuffle else 0])
+    if repeat is not None:
+        lyr.rpc_as(player, ["playlist", "repeat", 2 if repeat else 0])
+    print(f"Spiller {len(items)} på Lyrion-spiller {player}", flush=True)
+    if start and start > 1:
+        def seek():
+            for _ in range(10):
+                time.sleep(1.5)
+                try:
+                    if (lyr.rpc_as(player, ["status", "-", 1]) or {}).get("mode") == "play":
+                        break
+                except Exception:
+                    pass
+            try:
+                lyr.rpc_as(player, ["time", round(start)])
+            except Exception as e:
+                print("Lyrion (spoling):", e, flush=True)
+        threading.Thread(target=seek, daemon=True).start()
+
+
+async def h_lyrion_play(r):
+    """POST /api/lyrion/play {player: MAC, items: [{url, title}], start?, shuffle?, repeat?} – appene spiller bibliotek, radio og podkaster
+    på en ren Lyrion-spiller (f.eks. Squeezebox) gjennom Skjold."""
+    b = await _obj(r)
+    try:
+        await asyncio.to_thread(play_on, b.get("player"), b.get("items") or [], float(b.get("start") or 0),
+                                None if b.get("shuffle") is None else bool(b.get("shuffle")),
+                                None if b.get("repeat") is None else bool(b.get("repeat")))
+    except ValueError as e:
+        return web.json_response({"error": str(e)}, status=400)
+    except Exception as e:
+        return web.json_response({"error": f"Lyrion: {e}"}, status=502)
+    return web.json_response({"ok": True})
 
 
 def play_preset(n, announce=True):
@@ -5085,7 +5165,7 @@ async def h_play(r):
 
 # ---------- Programvareoppdatering fra appen / web-UI ----------
 UPD_LOG = "/var/log/skjold-update.log"
-_upd_latest = {"t": 0.0, "tag": ""}
+UPD_MAX_AGE = 900   # «finnes det en ny versjon» spør GitHub høyst hvert 15. min (delt cache med endringsloggen)
 
 
 def _rel_ver(t):
@@ -5118,16 +5198,14 @@ def _beta():
 
 
 def _latest_release():
+    # Samme diskcache som endringsloggen (CHANGELOG): én GitHub-spørring per 15 min, også etter omstart, og ingen
+    # nye forsøk rett etter en feil. Uten innlogging tåler GitHub 60 i timen per IP, delt av alle enhetene i huset.
     beta = _beta()
-    if time.time() - _upd_latest["t"] < 600 and _upd_latest["tag"] and _upd_latest.get("beta") == beta:
-        return _upd_latest["tag"]
-    req = urllib.request.Request("https://api.github.com/repos/SebastianKristo/pult-forsterker/releases?per_page=30",
-                                 headers={"Accept": "application/vnd.github+json", "User-Agent": "Skjold"})
-    with urllib.request.urlopen(req, timeout=8) as r:
-        rels = json.loads(r.read())
-    tags = [x["tag_name"] for x in rels if not x.get("draft") and (beta or not x.get("prerelease")) and str(x.get("tag_name", "")).startswith("skjold-v")]
-    _upd_latest.update(t=time.time(), tag=max(tags, key=_rel_ver) if tags else "", beta=beta)
-    return _upd_latest["tag"]
+    d = CHANGELOG.refresh(max_age=UPD_MAX_AGE)
+    if not d.get("releases") and d.get("offline"):
+        raise RuntimeError(d.get("error") or "GitHub svarer ikke")
+    tags = [x["tag"] for x in d.get("releases") or [] if beta or not x.get("prerelease")]
+    return max(tags, key=_rel_ver) if tags else ""
 
 
 def _upd_running():
@@ -7250,15 +7328,36 @@ def _find(d, *names):
     return None
 
 
-def subwave_meta():
-    """Låt/artist/album/omslag fra subwave_now_playing (cache 10 s), eller None."""
-    cl = subwave()
-    if not cl or not subwave_playing():
-        return None
+# subwave_meta() kalles fra read_status() i hendelsesløkka (SSE hvert 0,25 s). Spørringen mot stasjonen (opptil 8 s)
+# kjøres derfor i en egen tråd, høyst hvert SW_NP_S sekund – også når stasjonen ikke svarer (før: nytt forsøk hver gang).
+SW_NP_S = 5
+_swnp = {"cl": None, "t": 0.0, "np": None, "busy": False, "err": ""}
+
+
+def _sw_np_hent(cl):
+    np, err = None, ""
     try:
         np = cl.call("subwave_now_playing", cache=True)
     except Exception as e:
-        print("SUB/WAVE:", e, flush=True); return None
+        err = str(e)
+    if err and err != _swnp["err"]:
+        print("SUB/WAVE:", err, flush=True)
+    if _swnp["cl"] is cl:
+        _swnp.update(np=np, err=err)
+    _swnp.update(t=time.time(), busy=False)
+
+
+def subwave_meta():
+    """Låt/artist/album/omslag fra subwave_now_playing (hentes i bakgrunnen), eller None."""
+    cl = subwave()
+    if not cl or not subwave_playing():
+        return None
+    if _swnp["cl"] is not cl:   # en annen stasjon: ikke vis forrige stasjons låt
+        _swnp.update(cl=cl, np=None, t=0.0, err="")
+    if time.time() - _swnp["t"] >= SW_NP_S and not _swnp["busy"]:
+        _swnp.update(busy=True, t=time.time())
+        threading.Thread(target=_sw_np_hent, args=(cl,), daemon=True).start()
+    np = _swnp["np"]
     if not isinstance(np, dict):
         return None
     tr = np.get("track") if isinstance(np.get("track"), dict) else np
@@ -7757,7 +7856,7 @@ def transport(action):
         _busctl("call", SPS[0], SPS[1], SPS[2], SPS_CMD[action])
 
 
-_net_cache = {"t": 0.0, "v": {}}
+_net_cache = {"t": 0.0, "v": {"ip": "", "ssid": "", "dbm": None}, "busy": False}
 
 # AirPlay-volumet speiles til iPhone/Mac: endres volumet på Skjold (Touch, appen, knotten, HA …) mens AirPlay spiller,
 # flyttes glideren på telefonen også. shairport-sync sender det over DACP (D-Bus SetAirplayVolume, −30…0 dB).
@@ -7799,18 +7898,45 @@ if HW or os.path.exists("/etc/shairport-sync.conf"):
 
 
 def net_info():
-    """IP, Wi-Fi-navn og signal (dBm) for systemsiden på skjermen. Hurtigbufret i 30 s."""
-    if time.time() - _net_cache["t"] < 30:
-        return _net_cache["v"]
-    ip, ssid, dbm = _local_ip(), "", None
+    """IP, Wi-Fi-navn og signal (dBm) for systemsiden på skjermen. Hurtigbufret i 30 s.
+    read_status() kaller denne i hendelsesløkka (SSE hvert 0,25 s): iwgetid/nmcli kan bruke flere sekunder, så de
+    kjøres i en egen tråd, og svaret er forrige verdi til den er ferdig."""
+    if time.time() - _net_cache["t"] >= 30 and not _net_cache.get("busy"):
+        _net_cache["busy"] = True
+        _net_cache["t"] = time.time()
+        threading.Thread(target=_net_refresh, daemon=True).start()
+    return _net_cache["v"]
+
+
+def _har_wifi():
     try:
-        r = subprocess.run(["iwgetid", "-r"], capture_output=True, text=True, timeout=2)
-        ssid = r.stdout.strip()
+        return any(os.path.isdir(f"/sys/class/net/{n}/wireless") for n in os.listdir("/sys/class/net"))
+    except OSError:
+        return True
+
+
+def _net_refresh():
+    try:
+        _net_cache["v"] = _net_read()
+    except Exception as e:
+        print("Nettinfo:", e, flush=True)
+    finally:
+        _net_cache.update(t=time.time(), busy=False)
+
+
+def _net_read():
+    ip, ssid, dbm = _local_ip(), "", None
+    wifi = _har_wifi()   # PC/Proxmox-LXC med kabel: ingen Wi-Fi å spørre om
+    try:
+        if wifi:
+            r = subprocess.run(["iwgetid", "-r"], capture_output=True, text=True, timeout=2)
+            ssid = r.stdout.strip()
     except Exception:
         pass
-    if not ssid:
-        try:
-            r = subprocess.run(["nmcli", "-t", "-f", "ACTIVE,SSID", "device", "wifi"], capture_output=True, text=True, timeout=3)
+    if wifi and not ssid:
+        try:   # --rescan no: ellers kan nmcli starte et nytt Wi-Fi-søk (flere sekunder) hver gang
+            r = subprocess.run(["nmcli", "-t", "-f", "ACTIVE,SSID", "device", "wifi", "list", "--rescan", "no"],
+                               capture_output=True, text=True, timeout=3)
             ssid = next((ln.split(":", 1)[1] for ln in r.stdout.splitlines() if ln.startswith("yes:")), "")
         except Exception:
             pass
@@ -7822,8 +7948,7 @@ def net_info():
                 break
     except Exception:
         pass
-    _net_cache.update(t=time.time(), v={"ip": "" if ip == "127.0.0.1" else ip, "ssid": ssid, "dbm": dbm})
-    return _net_cache["v"]
+    return {"ip": "" if ip == "127.0.0.1" else ip, "ssid": ssid, "dbm": dbm}
 
 
 def _local_ip():
@@ -10822,7 +10947,7 @@ def main():
                     web.get("/api/presets", h_presets), web.post("/api/preset", h_preset), web.post("/api/presets", h_presets_set),
                     web.put("/api/presets/order", h_presets_order), web.post("/api/presets/order", h_presets_order),
                     web.delete("/api/presets/{n}", h_preset_delete), web.post("/api/presets/{n}/play", h_preset_play),
-                    web.get("/api/radio/search", h_radio_search), web.get("/api/radio/browse", h_radio_browse), web.post("/api/radio/play", h_radio_play), web.post("/api/lms/rpc", h_lms_rpc), web.get("/api/lms/img", h_lms_img), web.post("/api/menu", h_menu), web.post("/api/auto_input", h_auto_input), web.post("/api/mix", h_mix), web.post("/api/usbsw", h_usbsw), web.post("/api/headphones", h_headphones), web.post("/api/level", h_level), web.post("/api/hp_automute", h_hp_automute), web.post("/api/speaker_relay", h_speaker_relay),
+                    web.get("/api/radio/search", h_radio_search), web.get("/api/radio/browse", h_radio_browse), web.post("/api/radio/play", h_radio_play), web.post("/api/lyrion/play", h_lyrion_play), web.post("/api/lms/rpc", h_lms_rpc), web.get("/api/lms/img", h_lms_img), web.post("/api/menu", h_menu), web.post("/api/auto_input", h_auto_input), web.post("/api/mix", h_mix), web.post("/api/usbsw", h_usbsw), web.post("/api/headphones", h_headphones), web.post("/api/level", h_level), web.post("/api/hp_automute", h_hp_automute), web.post("/api/speaker_relay", h_speaker_relay),
                     web.get("/api/settings", h_settings_get), web.post("/api/settings", h_settings_post), web.get("/api/s1f/pins", h_s1f_pins), web.post("/api/s1f/pins", h_s1f_pins), web.post("/api/s1f/pins/reset", h_s1f_pins_reset), web.get("/api/delt", h_delt), web.post("/api/delt", h_delt),
                     web.post("/api/spotify", h_spotify), web.get("/api/spotify", h_spotify_get), web.get("/api/plex", h_plex_get), web.post("/api/reboot", h_reboot),
                     web.get("/api/wifi", h_wifi_get), web.post("/api/wifi", h_wifi_post), web.post("/api/test", h_test),
@@ -10832,7 +10957,7 @@ def main():
         import skjold_ma as _ma, skjold_nrk as _nrk
         _ma_ctx = {"settings": settings, "name": lambda: NAME, "mac": lambda: lyr.player}
         app.add_routes(_ma.routes(_ma_ctx)); _HX["ma"] = _ma_ctx.get("ma")
-        _nrk_ctx = {"play_url": play_url, "lyr_cmd": lyr.cmd, "lyr_info": lambda: lyr.info,
+        _nrk_ctx = {"play_url": play_url, "lyr_cmd": lyr.cmd, "lyr_info": lambda: lyr.info, "play_on": play_on,
                     "data_dir": os.path.dirname(STATE_FILE) or "/var/lib/ki-amp"}
         app.add_routes(_nrk.routes(_nrk_ctx))
     except Exception as e:
@@ -10841,7 +10966,7 @@ def main():
     # Podkaster: Apple Podcasts-katalogen, NRK og egne RSS-adresser, med favoritter (pi/skjold_pod.py)
     try:
         import skjold_pod as _pod
-        app.add_routes(_pod.routes({"play_url": play_url, "lyr_cmd": lyr.cmd, "lyr_info": lambda: lyr.info, "nrk": _nrk_ctx.get("nrk"), "settings": settings,
+        app.add_routes(_pod.routes({"play_url": play_url, "lyr_cmd": lyr.cmd, "lyr_info": lambda: lyr.info, "nrk": _nrk_ctx.get("nrk"), "settings": settings, "play_on": play_on,
                                     "data_dir": os.path.dirname(STATE_FILE) or "/var/lib/ki-amp"}))
     except Exception as e:
         print("Podkaster ikke tilgjengelig:", e, flush=True)

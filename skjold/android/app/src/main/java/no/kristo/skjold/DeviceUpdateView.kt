@@ -63,8 +63,9 @@ fun DeviceUpdateView(m: AppModel) {
     DisposableEffect(Unit) { onDispose { alive = false } }
     val working = phase == "running" || phase == "gone"
 
+    // Enheten som er valgt i Innstillinger (samme som versjonen i Om), ikke bare den aktive
     suspend fun fetch(check: Boolean): DeviceUpdateInfo? {
-        val h = m.activeHost ?: return null
+        val h = m.settingsHost ?: return null
         val url = Net.url(h, if (check) "/api/update" else "/api/update?check=0") ?: return null
         val r = Net.data(url, timeout = 15.0) ?: return null
         if (r.second >= 300) return null
@@ -108,7 +109,7 @@ fun DeviceUpdateView(m: AppModel) {
     }
 
     suspend fun start() {
-        val h = m.activeHost ?: return
+        val h = m.settingsHost ?: return
         val url = Net.url(h, "/api/update") ?: return
         err = ""; log = emptyList()
         val r = Net.data(url, "POST", DeviceLink.json(emptyMap()), 15.0)
@@ -117,7 +118,7 @@ fun DeviceUpdateView(m: AppModel) {
         follow()
     }
 
-    LaunchedEffect(m.activeHost) { load() }
+    LaunchedEffect(m.settingsHost) { load() }
 
     val cur = when {
         loading && info == null -> "…"

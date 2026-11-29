@@ -26,7 +26,7 @@ apt-get -y install --no-install-recommends sudo ca-certificates curl gnupg unzip
   libpopt-dev libconfig-dev libasound2-dev avahi-daemon libavahi-client-dev libssl-dev libsoxr-dev libplist-dev \
   libsodium-dev libavutil-dev libavcodec-dev libavformat-dev uuid-dev libgcrypt-dev libplist-utils libglib2.0-dev \
   alsa-utils python3 python3-pip python3-dbus python3-aiohttp python3-zeroconf python3-websocket python3-numpy \
-  python3-pil python3-paho-mqtt ffmpeg cifs-utils smbclient dbus kmod
+  python3-pil python3-paho-mqtt ffmpeg cifs-utils smbclient dbus kmod logrotate
 # Ingen python3-gpiozero: daemonen kjører da uten GPIO (som Skjold Core). timezone som Pi-installasjonen
 timedatectl set-timezone Europe/Oslo 2>/dev/null || ln -sf /usr/share/zoneinfo/Europe/Oslo /etc/localtime
 
@@ -99,7 +99,7 @@ if [ "$SPOTIFY" = 1 ]; then
   echo 'deb [signed-by=/usr/share/keyrings/raspotify-archive-keyrings.gpg] https://dtcooper.github.io/raspotify raspotify main' \
     > /etc/apt/sources.list.d/raspotify.list
   if apt-get update && apt-get -y install --no-install-recommends raspotify; then
-    systemctl disable --now raspotify 2>/dev/null || true
+    systemctl disable --now raspotify 2>/dev/null || true; systemctl mask raspotify 2>/dev/null || true   # vi bruker ki-spotify
     install -m 755 "$SRC/ki-spotify-event" /usr/local/bin/ki-spotify-event
     install -m 644 "$SRC/ki-spotify.service" /etc/systemd/system/ki-spotify.service
     mkdir -p /var/cache/ki-spotify

@@ -47,8 +47,10 @@ final class AppModel {
     var full = false
     var queueOpen = false
     var srcOpen = false
-    var shuffle = false
-    var repeatOn = false
+    /// Tilfeldig og Gjenta. I et rom som er en ren Lyrion-spiller (Squeezebox) settes de også i Lyrion, så spilleren
+    /// stokker og gjentar selv når en låt er ferdig – ikke bare når du trykker neste.
+    var shuffle = false { didSet { if shuffle != oldValue { lyrionModes(shuffle: shuffle) } } }
+    var repeatOn = false { didSet { if repeatOn != oldValue { lyrionModes(repeat: repeatOn) } } }
     var input = 0          // 0 AirPlay, 1 Blåtann, 2 AUX, 3 Radio, 4 USB
     var svc: String? = nil // spotify, upnp, ytm, nd
     var playing = true
@@ -162,6 +164,9 @@ final class AppModel {
     @ObservationIgnored var libStream: String? = nil
     @ObservationIgnored var libSawPlaying = false
     @ObservationIgnored var presetSig = ""
+    /// Låtene appen la i køen til et rent Lyrion-rom (i Lyrions rekkefølge), og hvilken spiller.
+    @ObservationIgnored var lyQueue: [Track] = []
+    @ObservationIgnored var lyQueuePid = ""
 
     @ObservationIgnored var tasks: [String: Task<Void, Never>] = [:]
 
@@ -496,6 +501,7 @@ final class AppModel {
 
     var curRadio: Station {
         if let rTmp { return rTmp }
+        guard !radio.isEmpty else { return Station(name: "Radio", genre: "Nettradio") }   // tom liste ga krasj
         return radio[max(0, min(station, radio.count - 1))]
     }
     var stIdx: Int { max(0, min(station, radio.count - 1)) }
@@ -540,15 +546,17 @@ final class AppModel {
     var position: Int { min(pos ?? (live ? 0 : 45), duration) }
     var hasProgress: Bool { (input != 3 || liveLibTrack) && input != 2 && input != 4 && (!live || duration > 0) }
     /// Forsterkeren spiller en låt fra et bibliotek (ikke en radiokanal), selv om appen ikke startet den.
-    var liveLibTrack: Bool { live && input == 3 && libTrack == nil && !(dev?.sourceLabel.isEmpty ?? true) && (dev?.duration ?? 0) > 0 }
+    /// Et rent Lyrion-rom leser ikke Skjold-enhetens status.
+    var liveLibTrack: Bool { live && !actLyrionOnly && input == 3 && libTrack == nil && !(dev?.sourceLabel.isEmpty ?? true) && (dev?.duration ?? 0) > 0 }
     /// Artist og album for låten som spilles (for lenkene under tittelen), nil for radio, AirPlay osv.
     var npLinks: (artist: String, album: String)? {
         if let lt = libTrack { return (lt.artist, lt.album) }
-        if live, input == 3, let d = dev, !d.sourceLabel.isEmpty { return (d.artist, d.album) }
+        if live, !actLyrionOnly, input == 3, let d = dev, !d.sourceLabel.isEmpty { return (d.artist, d.album) }
         return nil
     }
     /// Kan låten spoles? Bibliotekslåter (Navidrome, YouTube Music, Plex-bibliotek – spilles via Lyrion) og Plex-spilleren.
-    var canSeek: Bool { hasProgress && duration > 0 && (libTrack != nil || liveLibTrack || dev?.source == "plex" || !live) }
+    /// Et rent Lyrion-rom spoles med Lyrion «time».
+    var canSeek: Bool { hasProgress && duration > 0 && (libTrack != nil || liveLibTrack || actLyrionOnly || dev?.source == "plex" || !live) }
 
     /// Spol til `s` sekunder. Viser ny posisjon med en gang og sender POST /api/seek (eller Lyrion «time» for et rent Lyrion-rom).
     func seek(to s: Int) {
@@ -568,6 +576,7 @@ final class AppModel {
 
     var quality: String {
         if liveLibTrack, let d = dev { return d.sourceLabel.uppercased() }
+        if actLyrionOnly && libTrack == nil && input != 3 { return "LYRION" }
         if input == 3 { return "DIREKTE" }
         if svc == "nd" { return "FLAC · 44,1 kHz" }
         if svc == "plex" { return "FLAC · Direkte avspilling" }
@@ -586,6 +595,11 @@ final class AppModel {
     }
 
     func pickInput(_ i: Int) {
+        // Et rent Lyrion-rom har ingen innganger: før gikk byttet til Skjold-enheten i et annet rom
+        if actLyrionOnly {
+            if i == 3 { playStation(stIdx, open: false) } else { lyrionNoInputs() }
+            return
+        }
         input = i; svc = nil
         if live { liveInput(i); return }
         if i < 2 { post(["type": "wl", "v": i == 1 ? "bt" : "air"]) } else { post(["type": "input", "i": i - 1]) }
@@ -593,6 +607,7 @@ final class AppModel {
 
     /// S1: velg inngang med navn (aux/aux2/usb …) – AUX 1 og 2 og USB, som knappene på forsterkeren.
     func pickInputName(_ name: String) {
+        if actLyrionOnly { lyrionNoInputs(); return }
         switch name {
         case "airplay": input = 0
         case "bt": input = 1
@@ -607,6 +622,7 @@ final class AppModel {
 
     /// S1: USB-switchen – hvilken PC som er koblet til USB-lydinngangen (1 eller 2). Velger også USB som inngang.
     func setUsbPc(_ pc: Int) {
+        if actLyrionOnly { lyrionNoInputs(); return }
         if dev?.input != "usb" { pickInputName("usb") }
         if live { devSend("/api/usbsw", ["pc": max(1, min(2, pc))]) }
     }
@@ -618,7 +634,8 @@ final class AppModel {
     }
 
     func next() {
-        if let lq, svc != nil { playLib(lq, nextIndex(lq.count), keepOpen: true); return }
+        if lyrionQueueActive { pos = 0; hold("pos", 1); lyrionStep(+1); return }
+        if let lq, svc != nil, !lq.isEmpty { playLib(lq, nextIndex(lq.count), keepOpen: true); return }
         if live { pos = 0; hold("pos", 1); liveTransport("next"); return }
         trk = (trk + 1) % 3; pos = 0
         post(["type": "next"])
@@ -634,7 +651,8 @@ final class AppModel {
     }
 
     func prev() {
-        if let lq, svc != nil { playLib(lq, (li + lq.count - 1) % lq.count, keepOpen: true); return }
+        if lyrionQueueActive { pos = 0; hold("pos", 1); lyrionStep(-1); return }
+        if let lq, svc != nil, !lq.isEmpty { playLib(lq, (li + lq.count - 1) % lq.count, keepOpen: true); return }
         if live { pos = 0; hold("pos", 1); liveTransport("previous"); return }
         trk = (trk + 2) % 3; pos = 0
     }
@@ -645,12 +663,14 @@ final class AppModel {
     }
 
     func playLib(_ list: [Track], _ i: Int, keepOpen: Bool = false) {
+        guard list.indices.contains(i) else { return }   // tom liste eller utdatert indeks ga krasj
         let tr = list[i]
+        let same = lq == list
         let cur = (hist[lib] ?? defaultHist(lib)).filter { $0.track.t != tr.t }
         hist[lib] = Array(([HistEntry(track: tr, when: "Nå")] + cur).prefix(20))
         svc = lib; input = 0; lq = list; li = i; pos = 0; playing = true
         if !keepOpen { full = true }
-        if live && actLyrionOnly { lyrionPlayQueue(list, i) } else if live { livePlayTrack(tr) } else { post(["type": "play", "svc": lib, "t": tr.t]) }
+        if live && actLyrionOnly { lyrionPlayQueue(list, i, same: same) } else if live { livePlayTrack(tr) } else { post(["type": "play", "svc": lib, "t": tr.t]) }
     }
 
     func addQueue(_ list: [Track]) {
@@ -673,7 +693,7 @@ final class AppModel {
 
     func setRL(_ l: [Station]) {
         radio = l
-        station = min(station, l.count - 1)
+        station = max(0, min(station, l.count - 1))
         if live { pushPresets(l) }
         LogoStore.shared.fetch(l.map(\.name))
     }

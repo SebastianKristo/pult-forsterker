@@ -20,7 +20,7 @@ export interface Status {
   headphones: boolean; hp_automute: boolean; speakers?: boolean; hp_switch?: boolean; overtemp: boolean; levels: Record<string, number>;
   playing: boolean; paused: boolean; source: string; cover: string; title: string; artist: string; album: string;
   duration: number; position: number; bt_device: string; name: string; version: string; id: string;
-  inputs: InputId[]; board: string; lyrion: boolean; lyrion_server?: string; station: string;
+  inputs: InputId[]; board: string; lyrion: boolean; lyrion_server?: string; lyrion_player?: string; station: string;
   /** Nyere daemon: relativ /api/cover?v=<hash> eller full URL (Spotify). */
   cover_url?: string;
   /** Nyere daemon: s1 | node | core (eldre: utledes fra board). */
@@ -222,7 +222,7 @@ export const api = {
   nrkPopular: () => req<{ series: NrkSeries[] }>('/api/nrk/popular', undefined, undefined, 12000),
   nrkSeries: (id: string, kind = '') => req<NrkSeries & { episodes: NrkEpisode[] }>('/api/nrk/series/' + encodeURIComponent(id) + (kind ? '?kind=' + kind : ''), undefined, undefined, 15000),
   nrkContinue: () => req<{ items: NrkProg[] }>('/api/nrk/continue'),
-  nrkPlay: (e: { id: string; title?: string; series?: string; image?: string; duration?: number; podcast?: boolean; restart?: boolean }) => post<{ ok: boolean; resume: number }>('/api/nrk/play', e),
+  nrkPlay: (e: { id: string; title?: string; series?: string; image?: string; duration?: number; podcast?: boolean; restart?: boolean; player?: string }) => post<{ ok: boolean; resume: number }>('/api/nrk/play', e),
   /** Grupper (Lyrion-synk): denne enheten leder, members er adressene til de andre rommene. [] løser opp. */
   groupGet: () => req<{ leader: string; followers: string[]; bases: string[] }>('/api/group', undefined, undefined, 15000),
   group: (members: string[]) => req<{ ok: boolean; members: { base: string; name?: string; ok: boolean; error?: string }[] }>('/api/group', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ members }) }, undefined, 60000),
@@ -235,7 +235,7 @@ export const api = {
   podNew: () => req<{ items: PodEpisode[] }>('/api/pod/new', undefined, undefined, 30000),
   podContinue: () => req<{ items: PodProg[] }>('/api/pod/continue'),
   podme: () => req<{ configured: boolean; ok?: boolean; user?: string; shows?: number; error?: string }>('/api/pod/podme', undefined, undefined, 30000),
-  podPlay: (e: { id?: string; url: string; title?: string; show?: string; image?: string; duration?: number; pid?: string; restart?: boolean }) => post<{ ok: boolean; resume: number }>('/api/pod/play', e),
+  podPlay: (e: { id?: string; url: string; title?: string; show?: string; image?: string; duration?: number; pid?: string; restart?: boolean; player?: string }) => post<{ ok: boolean; resume: number }>('/api/pod/play', e),
   setHomekit: (b: { enabled?: boolean; reset?: boolean }) => post<HomeKitInfo>('/api/homekit', b),
   sky: () => req<SkyStatus>('/api/sky'),
   cloudStatus: () => req<{ enabled: boolean; sist_synk: number }>('/api/cloud'),

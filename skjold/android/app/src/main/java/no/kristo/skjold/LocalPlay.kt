@@ -30,7 +30,8 @@ object LocalPlay {
     private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
 
     /** Kan det som spilles nå spilles på telefonen? (Radio og bibliotekene – ikke AirPlay, Blåtann, Spotify eller AUX.) */
-    fun can(m: AppModel): Boolean = m.live && !m.dev?.listen.isNullOrEmpty()
+    /** Ikke i et rent Lyrion-rom: da er `dev` Skjold-enheten i et annet rom. */
+    fun can(m: AppModel): Boolean = m.live && !m.actLyrionOnly && !m.dev?.listen.isNullOrEmpty()
 
     fun start(ctx: Context, m: AppModel) {
         val d = m.dev

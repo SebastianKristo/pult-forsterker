@@ -2,6 +2,7 @@
 // designfilen (samme mål, farger og tekster); dataene kommer fra forsterkeren (/api/status, /api/presets).
 import { swLibs } from '../lib/subwave';
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { signal } from '@preact/signals';
 import { type ComponentChildren } from 'preact';
 import { homeOrder, orderSources } from '../lib/homelayout';
 import { Boundary } from '../components/boundary';
@@ -15,7 +16,7 @@ import { vises } from '../lib/meny';
 import { PRODUCT_ICON, SrcCircle, Slider } from '../components/ui';
 import { favs, favsLoaded, loadFavs, playFav } from '../lib/radio';
 import { groups, groupAll, groupCount, groupNone, inGroup, ROLES, setMode, setRole, toggleMember } from '../lib/groups';
-import { fmtDur, libNext, li, LIB_NAME, lq, lsvc, playNd } from '../lib/library';
+import { fmtDur, libNext, libNow, li, LIB_NAME, lq, lsvc, playNd } from '../lib/library';
 import { ndCover } from '../lib/navidrome';
 import { artFor, canSeek, nowTitle, SeekBar, seekTo } from './player';
 import { useTick, nbHw } from './pages';
@@ -33,19 +34,37 @@ const sel = (b: boolean) => ({ bd: b ? A : '#2e2e30', bg: b ? '#1c170d' : '#1414
 // ---------- rom (denne forsterkeren + andre appen kjenner) ----------
 export interface Room { key: string; base: string; name: string; product: Product; st: Status | null; active: boolean; enhet?: Enhet }
 export const activeKey = (): string => getBase() || location.origin;
+// Felles polling for alle som bruker useRooms (spillervelgeren, romkolonnen, Hjem, høyttalerknappen …): én runde per
+// intervall uansett hvor mange som viser rommene, og svarene deles – så et nytt panel ikke blinker «Ikke tilkoblet».
+const roomPeers = signal<{ base: string; name: string }[]>([]);
+const roomOthers = signal<Record<string, Status | null>>({});
+const polls = new Map<string, { n: number; t: number; fn: () => void }>();
+function useSharedPoll(key: string | null, fn: () => void, ms: number): void {
+  const p = key ? polls.get(key) : undefined;
+  if (p) p.fn = fn;   // siste versjon (samme nøkkel = samme liste)
+  useEffect(() => {
+    if (!key) return undefined;
+    let q = polls.get(key);
+    if (!q) {
+      const ny = { n: 0, t: 0, fn };
+      ny.t = everyVisible(() => ny.fn(), ms);
+      polls.set(key, ny); q = ny;
+      fn();
+    }
+    q.n++;
+    return () => { const x = polls.get(key); if (x && --x.n <= 0) { clearInterval(x.t); polls.delete(key); } };
+  }, [key]);
+}
 export function useRooms(): Room[] {
   const s = status.value, cur = getBase(), sid = stedId.value, ens = enheter.value, akt = aktivEnhet.value;
-  const [others, setOthers] = useState<Record<string, Status | null>>({});
+  const others = roomOthers.value;
   // Valgt sted: stedets enheter (status via relé, bare de som er online). Ellers: kjente enheter på LAN.
-  const [peers, setPeers] = useState<{ base: string; name: string }[]>([]);
   // Enhetene Skjold selv ser på nettet (mDNS), så S1/Touch/Node dukker opp uten at nettleseren har vært innom dem
-  useEffect(() => {
-    if (sid) return undefined;
-    let stop = false;
-    const hent = () => api.peers().then((r) => { if (!stop) setPeers((r.peers || []).map((p) => ({ base: p.base, name: p.navn || '' }))); }).catch(() => {});
-    void hent(); const t = everyVisible(hent, 20000);
-    return () => { stop = true; clearInterval(t); };
-  }, [sid, cur]);
+  const peerKey = sid ? null : 'peers|' + cur;
+  useSharedPoll(peerKey, () => {
+    api.peers().then((r) => { if (peerKey && polls.has(peerKey)) roomPeers.value = (r.peers || []).map((p) => ({ base: p.base, name: p.navn || '' })); }).catch(() => {});
+  }, 20000);
+  const peers = sid ? [] : roomPeers.value;
   const lan = (() => {
     const her = (b: string) => b === cur || b === location.origin || b.replace(/^https?:\/\//, '') === location.host;
     const out = peers.filter((p) => !her(p.base));
@@ -57,18 +76,15 @@ export function useRooms(): Room[] {
   const known: { base: string; name: string; product?: string; enhet?: Enhet; skip?: boolean }[] = sid
     ? ens.filter((e) => e.id !== akt).map((e) => ({ base: relayBase(sid, e.id), name: e.navn, product: e.produkt, enhet: e, skip: !e.online }))
     : lan;
-  const knownKey = known.map((d) => d.base + (d.skip ? '-' : '')).join(',');
-  useEffect(() => {
-    if (!known.length) return undefined;
-    let stop = false;
-    const poll = async () => {
+  const knownKey = known.length ? 'st|' + (sid ? 'r' : 'l') + '|' + known.map((d) => d.base + (d.skip ? '-' : '')).sort().join(',') : null;
+  useSharedPoll(knownKey, () => {
+    const key = knownKey;
+    void (async () => {
       const res: Record<string, Status | null> = {};
-      await Promise.all(known.map(async (d) => { if (d.skip) { res[d.base] = null; return; } try { res[d.base] = await api.statusAt(d.base, sid ? 5000 : 2500); if (!sid && res[d.base]) remember(d.base, res[d.base]!); } catch { res[d.base] = null; } }));
-      if (!stop) setOthers(res);
-    };
-    void poll(); const t = everyVisible(poll, sid ? 8000 : 5000);
-    return () => { stop = true; clearInterval(t); };
-  }, [knownKey]);
+      await Promise.all(known.map(async (d) => { if (d.skip) { res[d.base] = null; return; } try { res[d.base] = await api.statusAt(d.base, sid ? 5000 : 2500); if (!sid && res[d.base]) remember(d.base, res[d.base]!, false); } catch { res[d.base] = null; } }));
+      if (key && polls.has(key)) roomOthers.value = { ...roomOthers.value, ...res };
+    })();
+  }, sid ? 8000 : 5000);
   const me = sid ? ens.find((e) => e.id === akt) : undefined;
   return [
     { key: activeKey(), base: cur, name: deviceName.value, product: product.value, st: s, active: true, ...(me ? { enhet: me } : {}) },
@@ -89,7 +105,12 @@ export function HomePhone() {
   useEffect(() => { if (!favsLoaded.value) void loadFavs(); }, []);
   const inputs = s?.inputs?.length ? s.inputs : (['airplay', 'bt', 'spotify', 'radio', 'aux', 'aux2', 'usb'] as InputId[]);
   const pick = (id: InputId) => { void act(() => api.input(id), { input: id }); openFull(); };
-  const lyrion = () => { const h = (getBase() || location.origin).replace(/:\d+$/, ''); window.open(h + ':9000/', '_blank'); };
+  // Lyrions web-UI: serveren enheten bruker (lyrion_server), eller port 9000 på enheten når Lyrion kjører der.
+  // Før ble porten bare byttet ut på enhetens adresse – feil når Lyrion står på en annen maskin, og ugyldig via Skjold-hjem.
+  const lyrion = () => {
+    const srv = s?.lyrion_server ?? '', host = (getBase() || location.origin).replace(/^(https?:\/\/[^/:]+).*$/, '$1');
+    window.open(srv && !/^(127\.|localhost\b|\[?::1)/.test(srv) ? 'http://' + srv + '/' : host + ':9000/', '_blank');
+  };
   const services: Svc[] = [
     ...(vises('radio') ? [['Radio', () => go('radio')] as Svc] : []),
     ...(inputs.includes('airplay') ? [['AirPlay', () => pick('airplay')] as Svc] : []),
@@ -101,7 +122,8 @@ export function HomePhone() {
     ...(vises('nd') ? [['Navidrome', () => go('lib', 'nd')] as Svc] : []),
     ...(vises('lms') && status.value?.lyrion ? [['Lyrion', () => go('lms')] as Svc] : []),
     ...swLibs().filter(([id]) => vises(id)).map(([id, n]) => [n, () => go('lib', id)] as Svc),
-    ['Lyrion', lyrion],
+    // Lyrion i appen når den finnes; ellers Lyrions eget web-UI (før sto «Lyrion» to ganger, med samme nøkkel)
+    ...(vises('lms') && status.value?.lyrion ? [] : [['Lyrion', lyrion] as Svc]),
     ...(inputs.includes('aux') ? [['AUX', () => pick('aux')] as Svc] : []),
     ...(inputs.includes('usb') ? [['USB', () => pick('usb')] as Svc] : [])
   ];
@@ -206,13 +228,6 @@ function PP({ playing, size }: { playing: boolean; size: number }) {
 // ---------- fullskjermspiller ----------
 const ALL_INPUTS: InputId[] = ['airplay', 'bt', 'aux', 'radio', 'usb', 'spotify'];
 const SRC_NAME: Record<InputId, string> = { airplay: 'AirPlay', bt: 'Blåtann', aux: 'AUX', aux2: 'AUX 2', radio: 'Radio', usb: 'USB-lyd', spotify: 'Spotify', plex: 'Plex', roon: 'Roon' };
-/** Spiller forsterkeren bibliotek-låten (Navidrome / YouTube Music) appen sendte? */
-function ndNow(s: Status | null) {
-  if (!lsvc.value || !s || s.input !== 'radio') return null;
-  const cur = lq.value[li.value];
-  return cur && ((cur.stream ? s.radio_now?.url === cur.stream : s.radio_now?.url?.includes('id=' + encodeURIComponent(cur.id))) || (s.station || s.radio_now?.name || '').startsWith(cur.title)) ? cur : null;
-}
-
 export function FullSheet() {
   const s = status.value, t = nowTitle(s), a0 = artFor(s);
   const [dy, setDy] = useState(0);
@@ -224,15 +239,16 @@ export function FullSheet() {
   };
   const move = (e: PointerEvent) => { if (start.current !== null) { cur.current = Math.max(0, e.clientY - start.current); setDy(cur.current); } };
   const up = () => { if (start.current === null) return; start.current = null; if (cur.current > 90) closeFull(); cur.current = 0; setDy(0); };
-  const tick = useTick(s?.playing ? 140 : 0);
   const eq = eqActiveProfile();
-  const nd = ndNow(s);
+  const nd = libNow(s);
   const input = s?.input ?? 'airplay', live = input === 'radio' && !nd, ext = input === 'aux' || input === 'aux2' || input === 'usb';
   const station = s?.radio_now?.name || s?.station || '';
   const big = live ? station || t.title : nd ? nd.title : t.title;
   const kicker = live ? 'RADIO' + (s?.radio_now?.genre ? ' · ' + s.radio_now.genre.toUpperCase() : '') : input === 'aux' || input === 'aux2' ? 'AUX' : input === 'usb' ? 'USB-LYD' : nd ? (nd.artist + ' · ' + nd.album).toUpperCase() : (t.sub || '').toUpperCase();
   const ndImg = nd ? ndCover(nd.coverArt, 600) : '';
   const a = ndImg ? { bg: 'url("' + ndImg.replace(/"/g, '') + '") center / cover no-repeat, ' + art(nd!.album).bg, ink: art(nd!.album).ink, img: ndImg } : a0;
+  // Visualiseringen vises bare uten omslag og med køen lukket: ellers tegnet hele arket (og køen) seg på nytt 7 ganger i sekundet
+  const tick = useTick(s?.playing && !a.img && !queueOpen.value ? 140 : 0);
   const viz = Array.from({ length: 12 }, (_, i) => { const e = eq[Math.min(4, Math.floor(i / 2.4))] ?? 0, v = s?.playing ? 0.35 + 0.55 * Math.abs(Math.sin(tick * 0.45 + i * 0.9) * Math.sin(tick * 0.21 + i)) : 0.06; return { h: Math.max(4, Math.min(100, v * 100 + e * 2.5)), o: s?.playing ? 1 : 0.35 }; });
   const dur = nd ? nd.duration : s?.duration ?? 0, pos = Math.min(s?.position ?? 0, dur || 0);
   const quality = live ? 'DIREKTE' : nd ? [nd.suffix?.toUpperCase(), nd.samplingRate ? (nd.samplingRate / 1000).toString().replace('.', ',') + ' kHz' : nd.bitRate ? nd.bitRate + ' kbps' : ''].filter(Boolean).join(' · ') : input === 'airplay' ? 'ALAC · 44,1 kHz' : input === 'aux' || input === 'aux2' ? 'ANALOG' : input === 'usb' ? 'USB-LYD' : input === 'spotify' ? 'OGG VORBIS' : input === 'plex' ? 'PLEXAMP' : '';
@@ -244,7 +260,7 @@ export function FullSheet() {
   const curName = station.toLowerCase();
   const icon = (d: string, sz = 20, fill = false) => <svg width={sz} height={sz} viewBox="0 0 24 24" fill={fill ? 'currentColor' : 'none'} stroke={fill ? 'none' : 'currentColor'} stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d={d} /></svg>;
   const rnd = 'width:40px;height:40px;border-radius:50%;border:none;background:transparent;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0';
-  const queue = nd ? lq.value.map((x, i) => ({ t: x.title, s: x.artist, bg: art(x.album).bg, img: ndCover(x.coverArt, 120), on: i === li.value, pick: () => { playNd(lq.value, i, lsvc.value ?? 'nd'); queueOpen.value = false; } }))
+  const queue = !queueOpen.value ? [] : nd ? lq.value.map((x, i) => ({ t: x.title, s: x.artist, bg: art(x.album).bg, img: ndCover(x.coverArt, 120), on: i === li.value, pick: () => { playNd(lq.value, i, lsvc.value ?? 'nd'); queueOpen.value = false; } }))
     : [{ t: big, s: live ? (s?.radio_now?.now || t.sub) : t.sub, bg: a.bg, img: '', on: true, pick: () => { queueOpen.value = false; } }];
   return (
     <div data-testid="full" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
@@ -389,8 +405,19 @@ function SongQueueSeg() {
 // ---------- Rom («Ditt system») ----------
 /** Volum på et annet rom (aktivt rom går via setVolume). */
 export async function setVolAt(base: string, v: number): Promise<void> {
-  try { const r = await fetch(base + '/api/volume', { credentials: credFor(base), method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ volume: v }) }); if (!r.ok) throw new Error(); }
-  catch { showToast('Fikk ikke kontakt med ' + base.replace(/^https?:\/\//, '')); }
+  // Vis det nye volumet med en gang (ellers hopper glideren tilbake til neste runde), og gi opp etter 6 s
+  const før = roomOthers.value[base];
+  if (før) roomOthers.value = { ...roomOthers.value, [base]: { ...før, volume: v } };
+  const ctl = new AbortController(), t = window.setTimeout(() => ctl.abort(), 6000);
+  try {
+    const r = await fetch(base + '/api/volume', { credentials: credFor(base), method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ volume: v }), signal: ctl.signal });
+    if (!r.ok) throw new Error();
+    const st = (await r.json().catch(() => null)) as Status | null;
+    if (st && typeof st.volume === 'number') roomOthers.value = { ...roomOthers.value, [base]: st };
+  } catch {
+    if (før) roomOthers.value = { ...roomOthers.value, [base]: før };
+    showToast('Fikk ikke kontakt med ' + base.replace(/^https?:\/\//, ''));
+  } finally { clearTimeout(t); }
 }
 
 export function RoomsPhone({ wide = false }: { wide?: boolean }) {
@@ -420,7 +447,7 @@ export function RoomsPhone({ wide = false }: { wide?: boolean }) {
               {([['sync', 'Samme musikk'], ['surround', 'Surround']] as const).map(([m, label]) => <button key={m} onClick={() => setMode(m)} style={`height:44px;border-radius:8px;border:none;background:${g.mode === m ? '#2a2112' : 'transparent'};color:${g.mode === m ? '#f0c46a' : '#c9c9c4'};font-size:13px;font-weight:600;cursor:pointer`}>{label}</button>)}
             </div>
             <span style="font-size:12px;color:#8b8b86;line-height:1.45;text-wrap:pretty">{surr ? 'Spillerne deler ett lydbilde i samme rom. Velg plassering for hver høyttaler. Tidsforsinkelse justeres automatisk.' : 'Samme musikk i alle rommene, synkronisert ned til millisekunder. Volum styres per rom.'}</span>
-            <span style="font-size:11px;color:#c9b48a;line-height:1.45">Gruppen lagres i appen. Synkronisert avspilling via Lyrion er ikke koblet til forsterkeren ennå.</span>
+            <span style="font-size:11px;color:#c9b48a;line-height:1.45">Rommene synkes av Lyrion via enheten du styrer. Roller og surround-oppsett lagres i appen.</span>
           </div>
         )}
         {rooms.map((r) => {

@@ -91,6 +91,15 @@ class TestPod(unittest.TestCase):
         s = self.p.show("apple:333")
         self.assertEqual((s["title"], s["src"], s["fav"], len(s["episodes"])), ("Lydlab", "apple", False, 2))
 
+    def test_mellomlageret_har_grense(self):
+        self.p._shows.update({f"rss:gammel{i}": (0.0, {"episodes": []}) for i in range(5)})   # utløpt
+        self.p._feed.update({f"apple:9{i:05d}": "x" for i in range(self.p.FEEDS_MAX + 10)})
+        self.p.SHOWS_MAX = 1
+        self.p.show("apple:333")
+        self.p.show("rss:https://egen.no/rss")
+        self.assertEqual(list(self.p._shows), ["rss:https://egen.no/rss"])
+        self.assertLessEqual(len(self.p._feed), self.p.FEEDS_MAX)
+
     def test_show_slaar_opp_strommen(self):
         s = self.p.show("apple:333")   # ikke søkt først: lookup gir feedUrl
         self.assertEqual(s["title"], "Lydlab")

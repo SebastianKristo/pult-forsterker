@@ -59,7 +59,7 @@ export function RadioPage({ wide = false }: { wide?: boolean }) {
   return (
     <div class={'radio' + (wide ? ' wide' : '')}>
       <div class="r-top">
-        <input class="r-q" value={q} placeholder="Søk etter kanal, by eller sjanger" onInput={(e) => { const v = e.currentTarget.value; setQ(v); search(v); }} />
+        <input class="r-q" value={q} maxLength={120} placeholder="Søk etter kanal, by eller sjanger" onInput={(e) => { const v = e.currentTarget.value; setQ(v); search(v); }} />
         <button class="r-fav" onClick={goSet}><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h7M17 14l3 3-3 3" /></svg>{wide ? 'Administrer favoritter' : 'Favoritter'}</button>
       </div>
       {ql ? <>
@@ -215,7 +215,7 @@ function AddChannel({ wide, onBack }: { wide: boolean; onBack?: () => void }) {
       {wide && <span style={{ fontSize: '13px', color: '#8b8b86' }}>Legg til kanal</span>}
       <div class="seg">{([['sok', 'Søk'], ['url', 'Fra URL']] as const).map(([k, n]) => <button key={k} class={mode === k ? 'on' : ''} onClick={() => setMode(k)}>{n}</button>)}</div>
       {mode === 'sok' ? <>
-        <input class="r-q" value={q} placeholder="Søk etter kanal, by eller sjanger" onInput={(e) => { const v = e.currentTarget.value; setQ(v); search(v); }} />
+        <input class="r-q" value={q} maxLength={120} placeholder="Søk etter kanal, by eller sjanger" onInput={(e) => { const v = e.currentTarget.value; setQ(v); search(v); }} />
         {catalog.length > 0 && <><span class="kicker">NORSKE KANALER</span><section class={'add-list' + (wide ? ' scroll' : '')}>{catalog.map((x, i) => addRow(x, i, wide))}</section></>}
         {searchBusy.value && <span class="lbl12">Søker i Radio Browser …</span>}
         {onl.length > 0 && <><span class="kicker">FRA RADIO BROWSER</span><section class="add-list">{onl.map((x, i) => addRow(x, i, false))}</section></>}
@@ -224,7 +224,7 @@ function AddChannel({ wide, onBack }: { wide: boolean; onBack?: () => void }) {
       </> : (
         <div class="col" style={{ gap: '10px' }}>
           <input class="r-q" value={uName} placeholder="Navn, for eksempel Jazzradio" onInput={(e) => { setUName(e.currentTarget.value.slice(0, 40)); setDone(''); }} />
-          <input class="r-q mono" style={{ fontSize: '13px' }} value={uUrl} placeholder="https://… strømadresse" autoCapitalize="off" autoCorrect="off" spellcheck={false} inputMode="url" onInput={(e) => { setUUrl(e.currentTarget.value); setUTest(null); setDone(''); }} />
+          <input class="r-q mono" style={{ fontSize: '13px' }} value={uUrl} placeholder="https://… strømadresse" autoCapitalize="off" autoCorrect="off" spellcheck={false} inputMode="url" maxLength={2000} onInput={(e) => { setUUrl(e.currentTarget.value); setUTest(null); setDone(''); }} />
           <input class="r-q" value={uGenre} placeholder="Sjanger (valgfritt)" onInput={(e) => setUGenre(e.currentTarget.value.slice(0, 30))} />
           <span style={{ fontSize: '12px', color: msg[1], lineHeight: 1.45, textWrap: 'pretty' }}>{msg[0]}</span>
           <div class="row" style={{ gap: '8px' }}>

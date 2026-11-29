@@ -467,14 +467,16 @@ private data class InputDev(val name: String, val sub: String, val badge: String
 @Composable
 private fun InputCard(m: AppModel, n: String) {
     val room = "«Skjold " + m.actRoom.name + "»"
+    // Et rent Lyrion-rom har ingen innganger: ikke vis Skjold-enhetens AirPlay-, Blåtann- eller USB-status her
+    val dv = if (m.actLyrionOnly) null else m.dev
     val r: Triple<String, List<InputDev>, String> = when (n) {
         "AirPlay" -> {
-            val d = m.dev?.airplayDevice ?: ""
+            val d = dv?.airplayDevice ?: ""
             Triple("Velg $room i kontrollsenteret på iPhone, iPad eller Mac. Lyden kommer uten tap i kvalitet.",
                 if (d.isEmpty()) emptyList() else listOf(InputDev(d, "Spiller nå", "TILKOBLET", SourceTok.green)), "Bytt til AirPlay")
         }
         "Blåtann" -> {
-            val d = m.dev?.btDevice ?: ""
+            val d = dv?.btDevice ?: ""
             Triple("Koble til $room fra Blåtann-innstillingene på telefonen. Forsterkeren husker åtte enheter.",
                 if (d.isEmpty()) emptyList() else listOf(InputDev(d, "Tilkoblet", "PARET", SourceTok.green)), "Gjør synlig i 2 minutter")
         }
@@ -482,7 +484,7 @@ private fun InputCard(m: AppModel, n: String) {
         "Spotify" -> Triple("Åpne Spotify, trykk på høyttalerikonet og velg $room. Skjold spiller via Spotify Connect.", emptyList(), "Bruk Spotify")
         "USB" -> {
             // USB-lyd fra PC: med USB-switchen velges PC 1 eller PC 2 (samme som USB-knappen på forsterkeren)
-            val d = m.dev
+            val d = dv
             val cur = d?.input == "usb"
             val names = d?.usbNames.orEmpty()
             val pcs = if (d?.usbsw == true) (1..2).map { pc ->
@@ -494,8 +496,8 @@ private fun InputCard(m: AppModel, n: String) {
         }
         else -> {
             // AUX 1 og AUX 2 (S1 har to analoge innganger; AUX-knappen veksler mellom dem)
-            val cur = m.dev?.input ?: ""
-            val two = m.dev?.inputs?.contains("aux2") == true
+            val cur = dv?.input ?: ""
+            val two = dv?.inputs?.contains("aux2") == true
             val rows = (if (two) listOf("aux" to 1, "aux2" to 2) else listOf("aux" to 1)).map { (key, k) ->
                 val on = cur == key || (!m.live && m.input == 2 && k == 1)
                 val name = m.names["nAux$k"]?.takeIf { it.isNotBlank() } ?: if (two) "AUX $k" else "AUX-inngang"
@@ -525,7 +527,7 @@ private fun InputCard(m: AppModel, n: String) {
                 Haptics.thump()
                 when (n) {
                     "AirPlay" -> m.pickInput(0)
-                    "Blåtann" -> { m.pickInput(1); if (m.live) m.devSend("/api/bt", mapOf("pairing" to true)) }
+                    "Blåtann" -> { m.pickInput(1); if (m.live && !m.actLyrionOnly) m.devSend("/api/bt", mapOf("pairing" to true)) }
                     "UPnP/DLNA" -> m.pickService("upnp")
                     "Spotify" -> m.pickService("spotify")
                     "USB" -> m.pickInputName("usb")
@@ -790,7 +792,7 @@ private fun MoreSheetContent(m: AppModel) {
                         // sovetimeren går på enheten (skrur ned det siste minuttet og slår av), så den virker også når appen lukkes
                         SourceUi.sleep = (SourceUi.sleep + 1) % sleeps.size
                         val mins = sleepMin[SourceUi.sleep]
-                        m.devSend("/api/plugins/sleep", if (mins > 0) mapOf("enabled" to true, "minutes" to mins) else mapOf("enabled" to false))
+                        m.setSleep(mins)
                     }
                     Box(Modifier.padding(horizontal = 4.dp, vertical = 6.dp).fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.1f)))
                     Row(

@@ -304,7 +304,7 @@ private fun MoreSheetBody(m: AppModel) {
             // sovetimeren går på enheten (skrur ned det siste minuttet og slår av), så den virker også når appen lukkes
             SourceUi.sleep = (SourceUi.sleep + 1) % SleepLabels.size
             val mins = SleepMinutes[SourceUi.sleep]
-            m.devSend("/api/plugins/sleep", if (mins > 0) mapOf("enabled" to true, "minutes" to mins) else mapOf("enabled" to false))
+            m.setSleep(mins)
         })
     }
 

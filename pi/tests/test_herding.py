@@ -72,6 +72,30 @@ class Lagring(unittest.TestCase):
             self.assertEqual(os.stat(fil).st_mtime_ns, m)
 
 
+class LagringFraFlereTraader(unittest.TestCase):
+    def test_samtidig_lagring_gir_hel_fil(self):
+        """changed() kalles fra mange tråder. Før delte de .tmp-fila, og en halvskrevet fil kunne byttes inn."""
+        import threading
+        t = tempfile.mkdtemp(prefix="ki-st-")
+        fil = os.path.join(t, "state.json")
+        feil = []
+        with mock.patch.object(d, "STATE_FILE", fil), mock.patch.object(d, "_saved_state", [""]), \
+                mock.patch.object(d, "_state_loaded", [True]), mock.patch.dict(d.state, {"volume": 0}), \
+                mock.patch("builtins.print", side_effect=lambda *a, **k: feil.append(a)):
+            def lagre(n):
+                for i in range(40):
+                    d.state["volume"] = n * 100 + i
+                    d.save_state()
+            tr = [threading.Thread(target=lagre, args=(n,)) for n in range(6)]
+            for x in tr:
+                x.start()
+            for x in tr:
+                x.join()
+            self.assertEqual(feil, [])
+            self.assertIn("volume", json.load(open(fil)))
+            self.assertFalse(os.path.exists(fil + ".tmp"))
+
+
 class LagringForLasting(unittest.TestCase):
     def test_lagrer_ikke_for_fila_er_lest(self):
         t = tempfile.mkdtemp(prefix="ki-st-")
@@ -199,6 +223,14 @@ class Varmevern(unittest.TestCase):
             self.assertEqual(d.volume_cap(), 60)
             with mock.patch.object(d, "settings", return_value={"vmax": 3}):
                 self.assertEqual(d.volume_cap(), 60)          # 70 fra innstillingene, men varmevernet er strengere
+
+    def test_av_paa_pc(self):
+        """PC/Proxmox: thermal_zone0 er vertens CPU – en travel server skal ikke skru ned volumet."""
+        with mock.patch.dict(d.state, {"warm": False, "volume": 85}), mock.patch.object(d, "WARM_GUARD", False), \
+                mock.patch.object(d, "changed"), mock.patch.object(d, "set_volume") as sv, mock.patch.object(d, "cpu_temp", return_value=95.0):
+            d._warm_tick()
+            self.assertFalse(d.state["warm"])
+            sv.assert_not_called()
 
     def test_leser_temperatur(self):
         with tempfile.TemporaryDirectory() as tmp:

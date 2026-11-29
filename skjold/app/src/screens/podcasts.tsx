@@ -4,6 +4,7 @@ import { signal } from '@preact/signals';
 import { useEffect, useState } from 'preact/hooks';
 import { api, type NrkSeries, type PodEpisode, type PodProg, type PodShow } from '../lib/api';
 import { showToast, trackSub } from '../lib/store';
+import { lyMaal, lyPlayer } from '../lib/lytarget';
 import { art } from '../lib/settings';
 import { NrkContinueShelf } from './nrk';
 
@@ -26,10 +27,10 @@ export async function playPodEp(e: PodEpisode | PodProg, show?: { id?: string; t
   try {
     const ep = e as PodEpisode;
     const r = ep.nrk
-      ? await api.nrkPlay({ id: ep.id, title: ep.title, series: ep.show, image: ep.image, duration: ep.duration, podcast: ep.podcast, restart })
+      ? await api.nrkPlay({ id: ep.id, title: ep.title, series: ep.show, image: ep.image, duration: ep.duration, podcast: ep.podcast, restart, player: lyPlayer() })
       : await api.podPlay({ id: e.id, url: e.url ?? '', title: e.title, show: show?.title ?? ep.show ?? (e as PodProg).series, image: e.image || show?.image,
-        duration: 'duration' in e ? ep.duration : (e as PodProg).dur, pid: show?.id ?? e.pid, restart });
-    showToast(r.resume ? 'Fortsetter fra ' + mins(r.resume) : 'Spiller ' + (e.title || ''));
+        duration: 'duration' in e ? ep.duration : (e as PodProg).dur, pid: show?.id ?? e.pid, restart, player: lyPlayer() });
+    showToast((r.resume ? 'Fortsetter fra ' + mins(r.resume) : 'Spiller ' + (e.title || '')) + (lyMaal.value ? ' på ' + lyMaal.value.name : ''));
   } catch (x) { showToast(err2(x)); }
 }
 
@@ -81,7 +82,12 @@ function ShowPage({ s }: { s: PodShow }) {
   const [d, setD] = useState<(PodShow & { description: string; fav: boolean; episodes: PodEpisode[] }) | null>(null);
   const [err, setErr] = useState('');
   const [n, setN] = useState(40);
-  useEffect(() => { setD(null); setErr(''); setN(40); api.podShow(s.id).then(setD).catch((e) => setErr(err2(e))); }, [s.id]);
+  useEffect(() => {
+    let live = true;   // en annen podkast som svarer sent, skal ikke vises her
+    setD(null); setErr(''); setN(40);
+    api.podShow(s.id).then((r) => { if (live) setD(r); }).catch((e) => { if (live) setErr(err2(e)); });
+    return () => { live = false; };
+  }, [s.id]);
   const h = d ?? s;
   const fav = (podFavs.value ?? []).some((x) => x.id === s.id);
   const first = d?.episodes[0];
@@ -131,17 +137,23 @@ export function PodPanel() {
     api.nrkPopular().then((r) => setNrkPop(r.series)).catch(() => {});
   }, []);
   useEffect(() => { if (podFavs.value !== null) api.podNew().then((r) => setNye(r.items)).catch(() => setNye([])); }, [favs.map((f) => f.id).join()]);
-  useEffect(() => { setTop(null); api.podTop(genre.value).then((r) => { setTop(r.shows); setErr(''); }).catch((e) => { setTop([]); setErr(err2(e)); }); }, [genre.value]);
   useEffect(() => {
-    if (!q) { setRes(null); return; }
-    const t = setTimeout(() => { setRes(null); api.podSearch(q).then((r) => { setRes(r.shows); setErr(''); }).catch((e) => { setRes([]); setErr(err2(e)); }); }, 400);
-    return () => clearTimeout(t);
+    let live = true;   // bytter du sjanger raskt, skal ikke en eldre toppliste vinne
+    setTop(null);
+    api.podTop(genre.value).then((r) => { if (live) { setTop(r.shows); setErr(''); } }).catch((e) => { if (live) { setTop([]); setErr(err2(e)); } });
+    return () => { live = false; };
+  }, [genre.value]);
+  useEffect(() => {
+    if (!q) { setRes(null); return undefined; }
+    let live = true;
+    const t = setTimeout(() => { setRes(null); api.podSearch(q).then((r) => { if (live) { setRes(r.shows); setErr(''); } }).catch((e) => { if (live) { setRes([]); setErr(err2(e)); } }); }, 400);
+    return () => { live = false; clearTimeout(t); };
   }, [q]);
   if (podOpen.value) return <ShowPage s={podOpen.value} />;
   const GRID = 'display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:18px 14px';
   return (
     <div class="col gap24">
-      <input value={podQ.value} onInput={(e) => (podQ.value = (e.currentTarget as HTMLInputElement).value)} placeholder="Søk i alle podkaster – eller lim inn en RSS-adresse"
+      <input value={podQ.value} maxLength={500} onInput={(e) => (podQ.value = (e.currentTarget as HTMLInputElement).value)} placeholder="Søk i alle podkaster – eller lim inn en RSS-adresse"
         style="height:42px;max-width:520px;width:100%;padding:0 14px;border-radius:10px;border:1px solid #2e2e30;background:#141415;color:#f2f2ee;font-size:14px;outline:none" />
       {err && <span style="color:#ff8a7a;font-size:13px">{err}</span>}
       {q ? (res ? (res.length ? <div class="col gap10"><H t="Treff" sub={res.length + ' podkaster fra Apple Podcasts-katalogen og NRK'} /><div style={GRID}>{res.map((s) => <Tile key={s.id} s={s} />)}</div></div>

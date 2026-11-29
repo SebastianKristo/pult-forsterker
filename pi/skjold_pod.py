@@ -335,6 +335,7 @@ class Pod:
             if a["feed"]:
                 self._feed[a["id"]] = a["feed"]
             out.append({k: v for k, v in a.items() if k != "feed"})
+        self._prune()
         pm = self.podme()
         if pm:   # Podme (også premium) etter NRK, før Apple-treffene med samme navn
             try:
@@ -393,7 +394,21 @@ class Pod:
         else:
             raise PodError("ukjent podkast")
         self._shows[pid] = (time.time(), show)
+        self._prune()
         return self._decorate(pid, show)
+
+    SHOWS_MAX, FEEDS_MAX = 60, 2000
+
+    def _prune(self):
+        """Mellomlageret skal ikke vokse uten grense (en RSS-strøm kan ha tusenvis av episoder): fjern utløpte
+        podkaster og de eldste over SHOWS_MAX, og de eldste RSS-adressene over FEEDS_MAX."""
+        now = time.time()
+        for k in [k for k, (t, _) in self._shows.items() if now - t >= 900]:
+            self._shows.pop(k, None)
+        while len(self._shows) > self.SHOWS_MAX:
+            self._shows.pop(min(self._shows, key=lambda k: self._shows[k][0]), None)
+        while len(self._feed) > self.FEEDS_MAX:
+            self._feed.pop(next(iter(self._feed)), None)
 
     def _decorate(self, pid, show):
         eps = []
@@ -492,6 +507,12 @@ def routes(ctx):
             raise PodError("episoden mangler lydadresse")
         eid = eid or ep_id(url)
         meta = {"title": b.get("title", ""), "series": b.get("show", ""), "image": b.get("image", ""), "dur": b.get("duration") or 0, "url": src_url, "pid": b.get("pid", "")}
+        if b.get("player") and ctx.get("play_on"):
+            # en annen Lyrion-spiller (Squeezebox …): spill der, fortsett der du slapp, men følg ikke fremdriften
+            start = 0.0 if b.get("restart") else pod.progress.resume_at(eid)
+            ctx["play_on"](str(b["player"]), [{"url": url, "title": (b.get("show") or "") + (" – " if b.get("show") and b.get("title") else "") + (b.get("title") or "")}], start)
+            pod.progress.update(eid, pod.progress.get(eid).get("pos", 0) if not b.get("restart") else 0, float(b.get("duration") or 0), meta)
+            return {"ok": True, "resume": start, "player": str(b["player"])}
         ctx["play_url"](url, b.get("show") or b.get("title") or "Podkast", b.get("image", ""), "Podkast",
                         {"track": b.get("title", ""), "artist": b.get("show", ""), "album": b.get("show", ""),
                          "duration": float(b.get("duration") or 0), "source": "Podkast"})

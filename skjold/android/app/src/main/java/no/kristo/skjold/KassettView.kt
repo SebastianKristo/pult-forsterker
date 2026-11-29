@@ -282,7 +282,7 @@ fun KassettView(m: AppModel) {
                         val d = DeviceLink.get("/api/nfc/sok?q=" + URLEncoder.encode(q, "UTF-8"), on = host, timeout = 12.0)
                         val arr = d?.let { runCatching { JSONObject(String(it)).optJSONArray("treff") }.getOrNull() }
                         listOf(albumPick(q)) + (0 until minOf(10, arr?.length() ?: 0)).mapNotNull { i ->
-                            val o = arr!!.getJSONObject(i)
+                            val o = arr?.optJSONObject(i) ?: return@mapNotNull null   // et treff som ikke er et objekt skal ikke krasje appen
                             val al = o.optString("album")
                             if (al.isEmpty()) null else albumPick(o.optString("artist") + " - " + al, o.optString("kilde"))
                         }
@@ -296,8 +296,8 @@ fun KassettView(m: AppModel) {
                     if (q.length < 2) emptyList() else {
                         val d = DeviceLink.get("/api/nrk/search?q=" + URLEncoder.encode(q, "UTF-8"), on = host, timeout = 12.0)
                         val arr = d?.let { runCatching { JSONObject(String(it)).optJSONArray("series") }.getOrNull() }
-                        (0 until (arr?.length() ?: 0)).map { i ->
-                            val o = arr!!.getJSONObject(i)
+                        (0 until (arr?.length() ?: 0)).mapNotNull { i ->
+                            val o = arr?.optJSONObject(i) ?: return@mapNotNull null
                             KPick(o.optString("title"), o.optString("subtitle", "NRK"), o.optString("image"), "nrk", mapOf("series" to o.optString("id")))
                         }
                     }

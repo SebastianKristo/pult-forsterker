@@ -12,6 +12,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -135,8 +138,16 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var full by mutableStateOf(false)
     var queueOpen by mutableStateOf(false)
     var srcOpen by mutableStateOf(false)
-    var shuffle by mutableStateOf(false)
-    var repeatOn by mutableStateOf(false)
+    /** Tilfeldig og Gjenta. I et rom som er en ren Lyrion-spiller (Squeezebox) settes de også i Lyrion, så spilleren
+     *  stokker og gjentar selv når en låt er ferdig – ikke bare når du trykker neste. */
+    private var shuffleState = mutableStateOf(false)
+    var shuffle: Boolean
+        get() = shuffleState.value
+        set(v) { if (v != shuffleState.value) { shuffleState.value = v; lyrionModes(shuffle = v) } }
+    private var repeatState = mutableStateOf(false)
+    var repeatOn: Boolean
+        get() = repeatState.value
+        set(v) { if (v != repeatState.value) { repeatState.value = v; lyrionModes(repeat = v) } }
     var input by mutableStateOf(0)          // 0 AirPlay, 1 Blåtann, 2 AUX, 3 Radio, 4 USB
     var svc by mutableStateOf<String?>(null) // spotify, upnp, ytm, nd, plex
     var playing by mutableStateOf(true)
@@ -341,14 +352,18 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun pauseLive() {
         if (LocalPlay.on || livePaused) return
         livePaused = true
-        cancel("sse"); cancel("poll")
+        cancel("sse"); cancel("poll"); cancel("lypoll"); cancel("hjem")
+        browser.stop()   // NSD holder en multicast-lås: slipp den i bakgrunnen
     }
 
     /** Appen er synlig igjen: koble til på nytt og hent status med en gang. */
     fun resumeLive() {
         if (!livePaused) return
         livePaused = false
-        if (started) startLive()
+        if (started) {
+            startLive()
+            if (stedId.isNotEmpty()) hjemLoop()
+        }
     }
 
     private fun launch(op: suspend CoroutineScope.() -> Unit) = viewModelScope.launch(block = op)
@@ -675,7 +690,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         Haptics.thump()
         val h = r.host; val pid = r.pid
         if (h != null) devSend("/api/transport", mapOf("action" to "playpause"), on = h)
-        else if (pid != null) lyrionCmd(pid, listOf("pause"))
+        else if (pid != null) lyrionCmd(pid, if (lyStats[pid]?.mode == "stop") listOf("play") else listOf("pause"))
     }
 
     /** Kildeikon-etikett for det som spiller (SourceGlyph). */
@@ -700,7 +715,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     // MARK: - Player
 
-    val curRadio: Station get() = rTmp ?: radio[station.coerceIn(0, maxOf(0, radio.size - 1))]
+    // Tom favorittliste (f.eks. fra lagringen) skal ikke krasje appen
+    val curRadio: Station get() = rTmp ?: radio.getOrNull(station.coerceIn(0, maxOf(0, radio.size - 1))) ?: SK.defaultRadio.first()
     val stIdx: Int get() = station.coerceIn(0, maxOf(0, radio.size - 1))
 
     val libTrack: Track?
@@ -743,7 +759,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     val position: Int get() = minOf(pos ?: if (live) 0 else 45, duration)
     val hasProgress: Boolean get() = input != 3 && input != 2 && input != 4 && (!live || duration > 0)
     /** Kan låten spoles? Bibliotekslåter (Navidrome, YouTube Music, Plex-bibliotek – via Lyrion) og Plex-spilleren. */
-    val canSeek: Boolean get() = hasProgress && duration > 0 && (libTrack != null || dev?.source == "plex" || !live)
+    val canSeek: Boolean get() = hasProgress && duration > 0 && (libTrack != null || actLyrionOnly || dev?.source == "plex" || !live)
 
     /** Spol til [s] sekunder: viser ny posisjon med en gang og sender POST /api/seek (Lyrion «time» for et rent Lyrion-rom). */
     fun seekTo(s: Int) {
@@ -785,6 +801,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         }
 
     fun pickInput(i: Int) {
+        if (actLyrionOnly) { lyrionOnlyInput(i == 3); return }
         input = i; svc = null
         if (live) { liveInput(i); return }
         if (i < 2) post(mapOf("type" to "wl", "v" to if (i == 1) "bt" else "air")) else post(mapOf("type" to "input", "i" to i - 1))
@@ -792,6 +809,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     /** S1: velg inngang med navn (aux/aux2/usb …) – AUX 1 og 2 og USB, som knappene på forsterkeren. */
     fun pickInputName(name: String) {
+        if (actLyrionOnly) { lyrionOnlyInput(name == "radio"); return }
         input = when (name) { "airplay" -> 0; "bt" -> 1; "aux", "aux2" -> 2; "radio" -> 3; "usb" -> 4; else -> input }
         svc = null
         if (live) { hold("input", 2.5); devSend("/api/input", mapOf("input" to name)) }
@@ -799,8 +817,31 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     /** S1: USB-switchen – hvilken PC som er koblet til USB-lydinngangen (1 eller 2). Velger også USB som inngang. */
     fun setUsbPc(pc: Int) {
+        if (actLyrionOnly) { lyrionOnlyInput(false); return }
         if (dev?.input != "usb") pickInputName("usb")
         if (live) devSend("/api/usbsw", mapOf("pc" to pc.coerceIn(1, 2)))
+    }
+
+    /** Et rent Lyrion-rom har ingen innganger: radio spilles i Lyrion, resten går ikke (før byttet det inngang på Skjold-enheten). */
+    private fun lyrionOnlyInput(radio: Boolean) {
+        if (radio) { playStation(stIdx, open = false); return }
+        Haptics.warning()
+        showNotice("${actRoom.name} er en Lyrion-spiller. Den spiller radio og bibliotekene, ikke denne kilden.")
+    }
+
+    /** Sovetimer: på Skjold-enheten, eller Lyrions egen «sleep» for et rent Lyrion-rom. */
+    fun setSleep(mins: Int) {
+        val pid = actRoom.pid
+        if (actLyrionOnly && pid != null) { lyrionCmd(pid, listOf("sleep", "${maxOf(0, mins) * 60}")); return }
+        devSend("/api/plugins/sleep", if (mins > 0) mapOf("enabled" to true, "minutes" to mins) else mapOf("enabled" to false))
+    }
+
+    /** Music Assistant, NRK og «Spill noe til …» spilles av Skjold-enheten. Gir true (og en beskjed) i et rent Lyrion-rom. */
+    fun skjoldOnly(): Boolean {
+        if (!actLyrionOnly) return false
+        Haptics.warning()
+        showNotice("Dette spilles bare på Skjold-enheter. Velg et Skjold-rom først.")
+        return true
     }
 
     fun togglePlay() {
@@ -818,16 +859,18 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun next() {
+        if (lyrionQueueActive) { pos = 0; hold("pos", 1.0); lyrionStep(1); return }
         val l = lq
-        if (l != null && svc != null) { playLib(l, nextIndex(l.size), keepOpen = true); return }
+        if (!l.isNullOrEmpty() && svc != null) { playLib(l, nextIndex(l.size), keepOpen = true); return }
         if (live) { pos = 0; hold("pos", 1.0); liveTransport("next"); return }
         trk = (trk + 1) % 3; pos = 0
         post(mapOf("type" to "next"))
     }
 
     fun prev() {
+        if (lyrionQueueActive) { pos = 0; hold("pos", 1.0); lyrionStep(-1); return }
         val l = lq
-        if (l != null && svc != null) { playLib(l, (li + l.size - 1) % l.size, keepOpen = true); return }
+        if (!l.isNullOrEmpty() && svc != null) { playLib(l, (li + l.size - 1) % l.size, keepOpen = true); return }
         if (live) { pos = 0; hold("pos", 1.0); liveTransport("previous"); return }
         trk = (trk + 2) % 3; pos = 0
     }
@@ -839,7 +882,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun playLib(list: List<Track>, i: Int, keepOpen: Boolean = false) {
-        val tr = list[i]
+        val tr = list.getOrNull(i) ?: return
         val cur = (hist[lib] ?: defaultHist(lib)).filter { it.track.t != tr.t }
         hist = hist + (lib to (listOf(HistEntry(tr, "Nå")) + cur).take(20))
         svc = lib; input = 0; lq = list; li = i; pos = 0; playing = true
@@ -855,29 +898,64 @@ class AppModel(app: Application) : AndroidViewModel(app) {
      */
     fun lyrionPlayQueue(list: List<Track>, i: Int) {
         val pid = actRoom.pid ?: return
-        val srv = lyrionServer ?: return
-        val tr = list[i]
+        val tr = list.getOrNull(i) ?: return
         if (tr.stream.isEmpty()) { Haptics.warning(); return }
         hold("play", 4.0); hold("pos", 2.0)
         libStream = null
         if (tr.cover.isNotEmpty()) { CoverStore.set(tr.t, tr.cover); CoverStore.set(tr.album, tr.cover) }
+        // Låten ligger allerede i Lyrion-køen vi la inn (neste/forrige, trykk i køen): hopp dit i stedet for å legge inn alt på nytt.
+        // Med Tilfeldig på stokker Lyrion selv, og plassene i køen følger ikke lenger lista vår: legg inn på nytt fra låten.
+        val k = if (lyQueuePid == pid && !shuffle) lyQueue.indexOf(tr) else -1
+        if (k >= 0 && lyQueue.all { it in list }) { lyrionCmd(pid, listOf("playlist", "index", "$k")); return }
         fun title(x: Track) = if (x.artist.isEmpty()) x.t else x.t + " – " + x.artist
-        launch {
-            Lyrion.command(srv, pid, listOf("playlist", "play", tr.stream, title(tr)))
-            for (x in list.drop(i + 1).take(100)) if (x.stream.isNotEmpty()) Lyrion.command(srv, pid, listOf("playlist", "add", x.stream, title(x)))
+        val q = list.drop(i).filter { it.stream.isNotEmpty() }.take(100)
+        lyQueue = q; lyQueuePid = pid
+        lyrionPlayItems(pid, q.map { mapOf("url" to it.stream, "title" to title(it)) })
+    }
+
+    /** Køen vi la inn i Lyrion-spilleren [lyQueuePid], i samme rekkefølge som i Lyrion. */
+    private var lyQueue: List<Track> = emptyList()
+    private var lyQueuePid = ""
+    private var lyLoad: Job? = null
+
+    /** Nettradio på en ren Lyrion-spiller (favorittene ligger på Skjold-enheten, adressen spilles på spilleren). */
+    fun lyrionPlayUrl(url: String, title: String) {
+        val pid = actRoom.pid ?: return
+        hold("play", 4.0)
+        libStream = null
+        lyQueue = emptyList()
+        lyrionPlayItems(pid, listOf(mapOf("url" to url, "title" to title)))
+    }
+
+    /**
+     * Spill en kø på en ren Lyrion-spiller. Helst gjennom Skjold (POST /api/lyrion/play): Navidrome-strømmer går da via
+     * Skjold som en ren …/<id>.mp3, slik Lyrion kjenner igjen som lyd (rå Subsonic-adresser med innlogging gjør den ofte
+     * ikke). Uten Skjold, eller med eldre Skjold-programvare (404): rett til Lyrion. En ny kø avbryter den forrige.
+     */
+    private fun lyrionPlayItems(pid: String, items: List<Map<String, String>>) {
+        if (items.isEmpty()) return
+        val h = activeHost
+        val shuf = shuffle; val rep = repeatOn
+        lyLoad?.cancel()
+        lyLoad = launch {
+            if (h != null) {
+                val res = DeviceLink.sendCode("/api/lyrion/play", mapOf("player" to pid, "items" to items, "shuffle" to shuf, "repeat" to rep), on = h)
+                if (res != null && res.second < 300) return@launch
+                if (res != null && res.second != 404) {
+                    showNotice(jsonObject(res.first)?.str("error")?.ifEmpty { null } ?: "Lyrion-spilleren svarte ikke")
+                    Haptics.warning()
+                    return@launch
+                }
+            }
+            val srv = lyrionServer ?: return@launch
+            items.forEachIndexed { n, it -> Lyrion.command(srv, pid, listOf("playlist", if (n == 0) "play" else "add", it["url"] ?: "", it["title"] ?: "")) }
+            Lyrion.command(srv, pid, listOf("playlist", "shuffle", if (shuf) "1" else "0"))
+            Lyrion.command(srv, pid, listOf("playlist", "repeat", if (rep) "2" else "0"))
         }
     }
 
-    /** Nettradio på en ren Lyrion-spiller: adressen spilles direkte i Lyrion (favorittene ligger på Skjold-enheten). */
-    fun lyrionPlayUrl(url: String, title: String) {
-        val pid = actRoom.pid ?: return
-        val srv = lyrionServer ?: return
-        hold("play", 4.0)
-        libStream = null
-        launch { Lyrion.command(srv, pid, listOf("playlist", "play", url, title)) }
-    }
-
     fun addQueue(list: List<Track>) {
+        if (list.isEmpty()) return
         val cur = lq
         if (cur.isNullOrEmpty()) { playLib(list, 0); return }
         lq = cur + list
@@ -898,7 +976,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     fun setRL(l: List<Station>) {
         radio = l
-        station = minOf(station, l.size - 1)
+        station = minOf(station, l.size - 1).coerceAtLeast(0)
         if (live) pushPresets(l)
         LogoStore.fetch(l.map { it.name })
     }
@@ -1172,7 +1250,16 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         if (!routeWatch) {
             routeWatch = true
             // Enhet valgt i systemets «Medieutgang» eller i mediebiblioteket: bytt aktivt rom
-            launch { SkjoldRoutes.selected.collect { h -> if (h != null && h != activeHost) { val r = sys.rooms.firstOrNull { it.host == h }; if (r != null) activate(r) else { activeHost = h; dev = null; startEvents() } } } }
+            // Rommet gjøres aktivt i sys også, ellers ble et aktivt Lyrion-rom stående og fikk kommandoene.
+            launch {
+                SkjoldRoutes.selected.collect { h ->
+                    if (h == null || h == activeHost) return@collect
+                    val r = sys.rooms.firstOrNull { it.host == h }
+                    if (r == null) { activeHost = h; dev = null; startEvents() }
+                    else if (r.id != actRoom.id) v4Activate(r)
+                    else activate(r)
+                }
+            }
         }
         browser.onResolved = { d -> discovered(d) }
         browser.start()
@@ -1186,6 +1273,19 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 if (n % 2 == 0) settingsHost?.let { loadSettings(it) }
                 n++
                 delay(4000)
+            }
+        }
+        // Et rent Lyrion-rom har ingen hendelsesstrøm: følg spilleren hvert 2. sekund, som status fra en Skjold-enhet.
+        run("lypoll") {
+            while (isActive) {
+                delay(2000)
+                val srv = lyrionServer
+                val pid = actRoom.pid
+                if (!actLyrionOnly || srv == null || pid == null) continue
+                val s = Lyrion.status(srv, pid) ?: continue
+                if (!actLyrionOnly || actRoom.pid != pid) continue
+                lyStats = lyStats + (pid to s)
+                applyLyrion(s)
             }
         }
         launch { loadPresets() }
@@ -1341,7 +1441,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         val pid = actRoom.pid
         if (actLyrionOnly && pid != null) {
             when (action) {
-                "play" -> lyrionCmd(pid, listOf("pause", "0"))
+                // «pause 0» gjør ingenting når spilleren har stoppet (slutten av køen): da må det være «play»
+                "play" -> lyrionCmd(pid, if (activeLyrion?.mode == "stop") listOf("play") else listOf("pause", "0"))
                 "pause" -> lyrionCmd(pid, listOf("pause", "1"))
                 "next" -> lyrionCmd(pid, listOf("playlist", "index", "+1"))
                 "previous" -> lyrionCmd(pid, listOf("playlist", "index", "-1"))
@@ -1355,7 +1456,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun liveVolume(v: Int) {
         hold("vol", 1.2)
         val pid = actRoom.pid
-        if (actLyrionOnly && pid != null) { lyrionCmd(pid, listOf("mixer", "volume", "$v")); return }
+        if (actLyrionOnly && pid != null) { lyrionVolume(pid, v); return }
         volWant = v
         pumpVolume()
     }
@@ -1380,9 +1481,29 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     private val roomVolBusy = mutableSetOf<String>()
 
     fun roomVolume(r: Room, v: Int) {
-        if (r.host == null) { r.pid?.let { lyrionCmd(it, listOf("mixer", "volume", "$v")) }; return }
+        if (r.host == null) { r.pid?.let { lyrionVolume(it, v) }; return }
         roomVolWant[r.id] = v to r
         pumpRoomVolume(r.id)
+    }
+
+    // Lyrion-volum med samme pumpe: før gikk en forespørsel per bevegelse, og de kunne komme frem i feil rekkefølge.
+    private val lyVolWant = mutableMapOf<String, Int>()
+    private val lyVolBusy = mutableSetOf<String>()
+
+    private fun lyrionVolume(pid: String, v: Int) {
+        lyVolWant[pid] = v
+        pumpLyrionVolume(pid)
+    }
+
+    private fun pumpLyrionVolume(pid: String) {
+        if (pid in lyVolBusy) return
+        val srv = lyrionServer ?: return
+        val v = lyVolWant.remove(pid) ?: return
+        lyVolBusy.add(pid)
+        launch {
+            try { Lyrion.command(srv, pid, listOf("mixer", "volume", "$v")) } finally { lyVolBusy.remove(pid) }
+            pumpLyrionVolume(pid)
+        }
     }
 
     private fun pumpRoomVolume(id: String) {
@@ -1406,6 +1527,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     /** Spotify Connect / UPnP from Kilder. Spotify is a real input on newer daemons; UPnP has no backend yet. */
     fun pickService(s: String) {
+        if (actLyrionOnly) { lyrionOnlyInput(false); return }
         svc = s; input = 0; full = true
         if (!live || s != "spotify" || dev?.inputs?.contains("spotify") != true) return
         hold("input", 2.5)
@@ -1513,7 +1635,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             val mine = nm[k] ?: ""
             val svcKey = serviceKeys.contains(k)
             if (v != null && !(v.isEmpty() && svcKey && mine.isNotEmpty())) nm[k] = v
-            else if (svcKey && mine.isNotEmpty()) push[k] = mine   // forsterkeren er tom: send det appen har
+            else if (svcKey && mine.isNotEmpty() && pushed.add("$h|$k")) push[k] = mine   // forsterkeren er tom: send det appen har (én gang per økt)
         }
         if (nm != names) {
             // Endret i web-UI-et eller en annen app: last bibliotekene på nytt med de nye innloggingene.
@@ -1523,12 +1645,15 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             if (changed.any { it.startsWith("plex") }) { plexT = null; libs = libs - "plex" }
             if (changed.any { it.startsWith("ytm") }) { ytmT = null; libs = libs - "ytm" }
         }
-        if (push.isNotEmpty()) launch { DeviceLink.send("/api/settings", push, on = h) }
+        if (push.isNotEmpty()) launch { if (DeviceLink.send("/api/settings", push, on = h) == null) pushed.removeAll(push.keys.map { "$h|$it" }.toSet()) }
         s.homeLayout?.let { hl -> if (!held("set-homeLayout") && hl != homeLayout) homeLayout = hl }
         val e = eqP.toMutableMap()
         for ((src, p) in s.eq) if (!held("eq-$src")) e[src] = p
         if (e != eqP) eqP = e
     }
+
+    /** Innlogginger appen har sendt til en enhet som var tom ("host|nøkkel"), så de ikke sendes på nytt hvert 8. sekund. */
+    private val pushed = HashSet<String>()
 
     fun liveSetting(k: String, v: Any) {
         if (localKeys.contains(k)) return
@@ -1603,30 +1728,74 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     // MARK: Rooms (Skjold devices + Lyrion players)
 
     suspend fun pollSystem() {
-        for (k in devices) {
-            if (k.host == activeHost) continue
-            if (stedId.isNotEmpty() && stedEnheter.firstOrNull { it.id == k.id }?.online == false) { devStats[k.host] = null; continue }
-            devStats[k.host] = DeviceLink.status(k.host, if (Hjem.isRelay(k.host)) 5.0 else 2.5)
+        // Alle enhetene og spillerne spørres samtidig: før tok hver frakoblede enhet opptil 2,5 s (relé 5 s) etter hverandre.
+        val ds = devices.filter { it.host != activeHost }
+        val res = coroutineScope {
+            ds.map { k ->
+                async {
+                    if (stedId.isNotEmpty() && stedEnheter.firstOrNull { it.id == k.id }?.online == false) null
+                    else DeviceLink.status(k.host, if (Hjem.isRelay(k.host)) 5.0 else 2.5)
+                }
+            }.awaitAll()
         }
+        ds.forEachIndexed { i, k -> if (k.host != activeHost) devStats[k.host] = res.getOrNull(i) }
         val srv = lyrionServer
         if (srv != null) {
             val ps = Lyrion.players(srv)
             if (ps != null) {
                 lyPlayers = ps
+                val got = coroutineScope { ps.filter { it.connected }.map { p -> async { p.id to Lyrion.status(srv, p.id) } }.awaitAll() }
+                // Et svar som uteblir én gang skal ikke tømme «spiller nå» (det blinket «Ingenting spiller»): behold forrige status.
                 val st = HashMap<String, Lyrion.PStatus>()
-                for (p in ps) if (p.connected) Lyrion.status(srv, p.id)?.let { st[p.id] = it }
+                for ((id, ps1) in got) (ps1 ?: lyStats[id])?.let { st[id] = it }
                 lyStats = st
-                val pid = actRoom.pid
-                val s = pid?.let { st[it] }
-                if (actLyrionOnly && s != null) {
-                    if (!held("vol")) vol = s.volume
-                    if (!held("play")) playing = s.playing
-                    if (!held("pos")) pos = s.time
-                    if (s.cover.isNotEmpty()) CoverStore.set(s.title, s.cover)
-                }
+                val s = actRoom.pid?.let { st[it] }
+                if (actLyrionOnly && s != null) applyLyrion(s)
             }
         }
         rebuildRooms()
+    }
+
+    /** Status fra Lyrion-spilleren i et rent Lyrion-rom → modellen (volum, spill/pause, posisjon og plassen i køen). */
+    private fun applyLyrion(s: Lyrion.PStatus) {
+        if (!held("vol")) vol = s.volume
+        if (!held("play")) playing = s.playing
+        if (!held("pos")) pos = s.time
+        if (s.cover.isNotEmpty()) CoverStore.set(s.title, s.cover)
+        // Lyrion går videre i køen selv når en låt er ferdig: vis låten den faktisk spiller.
+        val l = lq
+        if (svc != null && l != null && lyQueuePid == actRoom.pid && !held("play")) {
+            if (shuffle) {
+                // Lyrions egen stokking: finn låten på tittelen (plassen i køen følger ikke lista vår)
+                val tt = s.title.lowercase()
+                val j = if (tt.isEmpty()) -1 else l.indexOfFirst { x ->
+                    val a = x.t.lowercase()
+                    a.isNotEmpty() && (tt == a || tt.startsWith("$a – ") || tt == "$a – ${x.artist.lowercase()}")
+                }
+                if (j >= 0 && j != li) li = j
+            } else {
+                lyQueue.getOrNull(s.index)?.let { t -> val j = l.indexOf(t); if (j >= 0 && j != li) li = j }
+            }
+        }
+    }
+
+    /** Køen spilles i en ren Lyrion-spiller (Squeezebox): neste/forrige går i Lyrions egen kø (som følger Tilfeldig og Gjenta). */
+    val lyrionQueueActive: Boolean
+        get() = live && actLyrionOnly && lyQueuePid == (actRoom.pid ?: "") && lyQueue.isNotEmpty() && svc != null && lq != null
+
+    fun lyrionStep(d: Int) {
+        val pid = actRoom.pid ?: return
+        hold("play", 2.0)
+        playing = true
+        lyrionCmd(pid, listOf("playlist", "index", if (d > 0) "+1" else "-1"))
+    }
+
+    /** Tilfeldig/Gjenta til Lyrion-spilleren i det aktive rommet (bare rene Lyrion-rom). */
+    fun lyrionModes(shuffle: Boolean? = null, repeat: Boolean? = null) {
+        if (!live || !actLyrionOnly) return
+        val pid = actRoom.pid ?: return
+        shuffle?.let { lyrionCmd(pid, listOf("playlist", "shuffle", if (it) "1" else "0")) }
+        repeat?.let { lyrionCmd(pid, listOf("playlist", "repeat", if (it) "2" else "0")) }
     }
 
     fun rebuildRooms() {
@@ -1678,6 +1847,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     /** Room tile tapped / active room changed. */
     fun activate(r: Room) {
         val h = r.host
+        val pid = r.pid
         if (h != null && h != activeHost) {
             activeHost = h
             dev = null
@@ -1686,13 +1856,27 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             devStats[h]?.let { apply(it, h) }
             startEvents()
             launch { loadPresets() }
+        } else if (h != null) {
+            // Tilbake fra et Lyrion-rom til enheten vi allerede følger: vis statusen dens med en gang (hendelser kommer bare ved endring).
+            dev?.let { apply(it, h) }
+        } else if (pid != null && actRoom.id == r.id) {
+            // Rent Lyrion-rom: «Denne telefonen» speiler Skjold-enheten, og inngangen derfra gjelder ikke her.
+            if (LocalPlay.on) LocalPlay.stop()
+            libStream = null
+            input = 0
+            pos = null
+            if (actLyrionOnly) lyStats[pid]?.let { applyLyrion(it) }
         }
         setDev = r.id
     }
 
     /** setSys() from RoomsView in live mode: volumes per room and Lyrion sync for group changes. */
     fun liveSys(old: SystemState, n: SystemState) {
-        if (n.active != old.active) n.rooms.firstOrNull { it.id == n.active }?.let { activate(it) }
+        if (n.active != old.active) {
+            // Bibliotekskøen hører til rommet den ble startet i: ikke vis den i det nye rommet.
+            lq = null; svc = null
+            n.rooms.firstOrNull { it.id == n.active }?.let { activate(it) }
+        }
         var groupsChanged = false
         for (r in n.rooms) {
             val o = old.rooms.firstOrNull { it.id == r.id } ?: continue
@@ -1823,7 +2007,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     /** «Test innlogging» for YouTube Music: Skjold-enheten svarer med om cookien gir et innlogget bibliotek. */
     fun testYtm() {
         ytmT = System.currentTimeMillis(); ytmStatus = "Tester …"
-        val h = activeHost ?: run { ytmStatus = "Ingen Skjold-enhet"; return }
+        // cookien lagres på enheten valgt i Innstillinger: test den samme enheten
+        val h = settingsHost ?: run { ytmStatus = "Ingen Skjold-enhet"; return }
         launch {
             setLib("ytm", null)
             val st = jsonObject(DeviceLink.get("/api/ytm/status", on = h))

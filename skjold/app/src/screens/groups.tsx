@@ -7,6 +7,8 @@ import { PRODUCT_ICON } from '../components/ui';
 import { PlacementCard, SyncSubCard } from './advaudio';
 import { BassCard } from './lyd';
 import { RostCard, RostRows } from './rost';
+import { LyrionMaalRows } from './lytarget';
+import { lyMaal } from '../lib/lytarget';
 import { activeKey, setVolAt, useRooms, type Room } from './phone';
 import { applyLayout, delayMs, groupAll, groupNone, groups, inGroup, LAYOUTS, loadGroup, members, placeRoom, ROLE_FULL, ROLES, savePreset, setGset, setMembers, setMode, SLOT_POS, toggleMember } from '../lib/groups';
 
@@ -196,6 +198,8 @@ export function GroupsPage() {
 /** «Spill på»-arket over volumet i docken. */
 export function SpeakerButton() {
   const [open, setOpen] = useState(false);
+  // Øverst på siden (Spiller på PC) åpnes arket nedover – oppover ble det kuttet av skjermkanten
+  const [ned, setNed] = useState(false);
   const boks = useRef<HTMLDivElement>(null);
   // Lukk når du går til en annen side, eller trykker utenfor arket
   const side = route.value.page + '/' + (route.value.cat ?? '');
@@ -212,13 +216,13 @@ export function SpeakerButton() {
   const L = has && mode === 'surround' ? (LAYOUTS.find((l) => l[0] === g.gset.layout) ?? LAYOUTS[0]!) : null;
   const miss = L ? L[2].filter((ro) => !mem.some((r) => g.roles[r.key] === ro)).length : 0;
   const hint = !has ? 'Huk av flere rom for å spille samme musikk der, eller for surround.' : mode === 'sync' ? mem.length + ' rom spiller i takt. Volumet styres per rom.' : 'Surround ' + L![1] + (miss ? ' · ' + miss + ' plass' + (miss > 1 ? 'er' : '') + ' mangler' : ' · klar');
-  const label = has ? mem.map((r) => r.name).join(' + ') : rooms[0]?.name ?? '';
+  const label = lyMaal.value ? '▸ ' + lyMaal.value.name : has ? mem.map((r) => r.name).join(' + ') : rooms[0]?.name ?? '';
   const pill = 'height:30px;padding:0 12px;border-radius:999px;border:1px solid #2e2e30;background:#1b1b1c;color:#f2f2ee;font-size:12px;cursor:pointer;white-space:nowrap';
   return (
     <div ref={boks} style="position:relative;display:flex;min-width:0">
-      <button onClick={() => setOpen(!open)} aria-label="Høyttalere" data-testid="spk-btn" style={`height:36px;display:flex;align-items:center;gap:8px;padding:0 12px;border-radius:999px;border:1px solid ${open ? A : '#2e2e30'};background:${open ? '#1c170d' : 'transparent'};color:#f2f2ee;cursor:pointer;flex-shrink:1;min-width:0;max-width:220px`}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0"><path d="M6 3h10a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM11 17.5a2.5 2.5 0 1 0 0-5a2.5 2.5 0 1 0 0 5M11 8.5h.01" /></svg><span style="font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{label}</span></button>
+      <button onClick={() => { if (!open) { const r = boks.current?.getBoundingClientRect(); setNed(!!r && r.top < window.innerHeight / 2); } setOpen(!open); }} aria-label="Høyttalere" data-testid="spk-btn" style={`height:36px;display:flex;align-items:center;gap:8px;padding:0 12px;border-radius:999px;border:1px solid ${open ? A : '#2e2e30'};background:${open ? '#1c170d' : 'transparent'};color:#f2f2ee;cursor:pointer;flex-shrink:1;min-width:0;max-width:220px`}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0"><path d="M6 3h10a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM11 17.5a2.5 2.5 0 1 0 0-5a2.5 2.5 0 1 0 0 5M11 8.5h.01" /></svg><span style="font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{label}</span></button>
       {open && (
-        <div style="position:absolute;right:0;bottom:56px;width:360px;max-width:calc(100vw - 40px);max-height:70vh;overflow:auto;border-radius:16px;background:#18181a;border:1px solid #2e2e30;box-shadow:0 20px 60px rgba(0,0,0,.6);padding:14px;display:flex;flex-direction:column;gap:12px;box-sizing:border-box">
+        <div style={`position:absolute;right:0;${ned ? 'top:44px;max-height:calc(100vh - ' + Math.round((boks.current?.getBoundingClientRect().bottom ?? 0) + 130) + 'px)' : 'bottom:56px;max-height:70vh'};width:360px;max-width:calc(100vw - 40px);overflow:auto;border-radius:16px;background:#18181a;border:1px solid #2e2e30;box-shadow:0 20px 60px rgba(0,0,0,.6);padding:14px;display:flex;flex-direction:column;gap:12px;box-sizing:border-box`}>
           <div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><span style="font-size:16px;font-weight:600">Spill på</span><div style="display:flex;gap:6px"><button onClick={() => groupAll(rooms.map((r) => r.key))} style={pill}>Alle</button><button onClick={groupNone} style={pill}>Bare denne</button></div></div>
           <div style="display:flex;flex-direction:column;gap:6px">
             {rooms.map((r) => { const inG = inGroup(r.key, ak), ro = g.roles[r.key]; const sub = r.active ? 'Denne' : inG ? (has && mode === 'surround' && ro != null && ro > 0 ? ROLE_FULL[ro] : 'Spiller med') : npOf(r.st); return (
@@ -232,6 +236,7 @@ export function SpeakerButton() {
               </div>); })}
           </div>
           <RostRows />
+          <LyrionMaalRows rooms={rooms} />
           <ListenHere />
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:3px;border-radius:10px;background:#0b0b0c;border:1px solid #242426">{([['sync', 'Synkron'], ['surround', 'Surround']] as const).map(([m, n]) => { const on = has && mode === m; return <button key={m} onClick={() => { if (has) setMode(m); }} style={`height:38px;border-radius:8px;border:none;background:${on ? '#2a2112' : 'transparent'};color:${on ? '#f0c46a' : has ? '#c9c9c4' : '#5a5a56'};font-size:13px;font-weight:600;cursor:pointer`}>{n}</button>; })}</div>
           <div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><span style={`font-size:12px;color:${has && mode === 'surround' && miss ? '#f0c46a' : '#8b8b86'};line-height:1.4;min-width:0`}>{hint}</span><button onClick={() => { setOpen(false); go('grp'); }} style="height:32px;padding:0 4px;border:none;background:transparent;color:#f0c46a;font-size:12.5px;cursor:pointer;white-space:nowrap;flex-shrink:0">Gruppeoppsett ›</button></div>

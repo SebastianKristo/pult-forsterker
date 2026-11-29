@@ -231,6 +231,8 @@ struct V4SearchPage: View {
     }
 
     private func playExt(_ h: ExtHit) {
+        // NRK og Music Assistant spilles av Skjold-enheten selv: i et rent Lyrion-rom ville det startet i et annet rom
+        if m.actLyrionOnly { Haptics.warning(); m.showNotice("Velg et rom med Skjold for å spille dette"); return }
         let host = m.activeHost
         let path = h.path
         let data = DeviceLink.json(h.body)
@@ -238,6 +240,7 @@ struct V4SearchPage: View {
     }
 
     private func askPlay(_ text: String) {
+        if m.actLyrionOnly { Haptics.warning(); askMsg = "Velg et rom med Skjold for å spille dette"; return }
         let host = m.activeHost
         let data = DeviceLink.json(["text": text])
         askMsg = "Finner noe …"

@@ -631,7 +631,8 @@ html.kiosk body { overscroll-behavior: none; }
 .dk2 .rc-toggle.on { border-color: var(--accent-line); color: var(--accent-2); background: var(--accent-bg); }
 .dk2 .rcol { position: sticky; top: 0; height: calc(100vh - 104px); overflow-y: auto; border-left: 1px solid var(--line); background: var(--bg-2); padding: 20px 18px; display: flex; flex-direction: column; gap: 14px; }
 .dk2 .rc-x { width: 30px; height: 30px; border-radius: 8px; border: 1px solid var(--line-2); background: transparent; color: var(--muted); display: grid; place-items: center; }
-@media (max-width: 1150px) { .desktop.dk2 { grid-template-columns: 64px minmax(0, 1fr); } .dk2 .rcol { display: none; } }
+/* under 1150 px er det ikke plass til romkolonnen: skjul også knappen som slår den av og på (den gjorde ingenting) */
+@media (max-width: 1150px) { .desktop.dk2 { grid-template-columns: 64px minmax(0, 1fr); } .dk2 .rcol, .dk2 .rc-toggle { display: none; } }
 /* kontrollstripe */
 .dk2 .strip { position: fixed; left: 0; right: 0; bottom: 0; height: 132px; z-index: 30; background: var(--bg-2); border-top: 1px solid var(--line); display: grid; grid-template-columns: minmax(220px, 1.2fr) auto minmax(220px, 1fr) minmax(200px, 0.9fr); gap: 26px; align-items: center; padding: 0 max(24px, env(safe-area-inset-right, 0px)) env(safe-area-inset-bottom, 0px) max(24px, env(safe-area-inset-left, 0px)); }
 .dk2 .strip .np { display: flex; align-items: center; gap: 16px; border: none; background: none; padding: 0; text-align: left; min-width: 0; color: var(--text); }

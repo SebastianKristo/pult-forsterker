@@ -24,7 +24,7 @@ final class LocalPlay {
     /// Kan det som spilles nå spilles på telefonen? (Radio og bibliotekene – ikke AirPlay, Blåtann, Spotify eller AUX.)
     private static let mutedKey = "skjold-local-muted-host"
 
-    func can(_ m: AppModel) -> Bool { m.live && !(m.dev?.listen.isEmpty ?? true) }
+    func can(_ m: AppModel) -> Bool { m.live && !m.actLyrionOnly && !(m.dev?.listen.isEmpty ?? true) }
 
     func start(_ m: AppModel) {
         guard let d = m.dev, !d.listen.isEmpty, let h = m.activeHost else { Haptics.warning(); return }

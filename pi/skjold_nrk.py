@@ -219,7 +219,6 @@ class NRK:
     def __init__(self, progress_path: str, fetch=None):
         self.fetch = fetch
         self.progress = Progress(progress_path)
-        self._series_cache: dict = {}
 
     def search(self, q: str) -> dict:
         res = _get("/radio/search/search?" + urllib.parse.urlencode({"q": q}), self.fetch)
@@ -333,6 +332,11 @@ def routes(ctx):
         url = nrk.stream(eid, b.get("podcast"))
         meta = {"title": b.get("title", ""), "series": b.get("series", ""), "image": b.get("image", ""),
                 "dur": b.get("duration") or 0}
+        if b.get("player") and ctx.get("play_on"):   # en annen Lyrion-spiller (Squeezebox …)
+            start = 0.0 if b.get("restart") else nrk.progress.resume_at(eid)
+            ctx["play_on"](str(b["player"]), [{"url": url, "title": (b.get("series") or "NRK") + " – " + (b.get("title") or "")}], start)
+            nrk.progress.update(eid, nrk.progress.get(eid).get("pos", 0) if not b.get("restart") else 0, float(b.get("duration") or 0), meta)
+            return {"ok": True, "resume": start, "player": str(b["player"])}
         ctx["play_url"](url, b.get("series") or b.get("title") or "NRK", b.get("image", ""), "NRK",
                         {"track": b.get("title", ""), "artist": "NRK", "album": b.get("series", ""),
                          "duration": float(b.get("duration") or 0), "source": "NRK"})

@@ -25,6 +25,7 @@ import AppIntents
                 }
                 .onChange(of: phase) { _, p in
                     if p == .background { QuickAction.update(favourites: model.radio.map(\.name)) }
+                    if p == .active { model.resumeLive() }
                 }
                 .onOpenURL { url in
                     if let k = V4KassettMottaSheet.kode(fra: url) { model.kassettDel = k }

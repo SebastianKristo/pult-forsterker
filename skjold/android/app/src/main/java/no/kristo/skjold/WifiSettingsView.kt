@@ -71,7 +71,7 @@ fun WifiSettingsView(m: AppModel) {
 
     suspend fun scan() {
         loading = true
-        val h = m.activeHost
+        val h = m.settingsHost   // enheten som er valgt i Innstillinger
         val url = if (h != null) Net.url(h, "/api/wifi") else null
         if (url == null) { unavailable = "ingen enhet valgt"; loading = false; return }
         val r = Net.data(url, timeout = 25.0)
@@ -81,7 +81,7 @@ fun WifiSettingsView(m: AppModel) {
         loading = false
     }
 
-    LaunchedEffect(m.activeHost) { scan() }
+    LaunchedEffect(m.settingsHost) { scan() }
 
     val manual = pick == -2
     val picked = nets.getOrNull(pick)
@@ -100,7 +100,7 @@ fun WifiSettingsView(m: AppModel) {
     /** After switching: wait up to 60 s for the device to answer again (same address, else <id>.local). */
     suspend fun waitBack(host: String) {
         phase = "waiting"
-        val id = m.dev?.id ?: ""
+        val id = m.devRoomStatus?.id ?: ""
         val local = if (id.isEmpty()) "" else "$id.local:8765"
         val start = System.currentTimeMillis()
         while (System.currentTimeMillis() - start < 60_000) {
@@ -109,7 +109,7 @@ fun WifiSettingsView(m: AppModel) {
                 phase = "done"; Haptics.success(); scan(); return
             }
             if (local.isNotEmpty() && local != host && DeviceLink.get("/api/status", on = local, timeout = 4.0) != null) {
-                m.activeHost = local
+                if (host == m.activeHost) m.activeHost = local
                 phase = "done"; Haptics.success(); scan(); return
             }
         }
@@ -118,7 +118,7 @@ fun WifiSettingsView(m: AppModel) {
     }
 
     fun join() {
-        val h = m.activeHost ?: return
+        val h = m.settingsHost ?: return
         val url = Net.url(h, "/api/wifi") ?: return
         val name = if (manual) ssid.trim() else picked?.ssid ?: ""
         val body = mutableMapOf<String, Any?>("ssid" to name, "hidden" to manual)
