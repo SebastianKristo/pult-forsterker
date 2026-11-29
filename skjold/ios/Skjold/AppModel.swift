@@ -47,8 +47,10 @@ final class AppModel {
     var full = false
     var queueOpen = false
     var srcOpen = false
-    var shuffle = false
-    var repeatOn = false
+    /// Tilfeldig og Gjenta. I et rom som er en ren Lyrion-spiller (Squeezebox) settes de også i Lyrion, så spilleren
+    /// stokker og gjentar selv når en låt er ferdig – ikke bare når du trykker neste.
+    var shuffle = false { didSet { if shuffle != oldValue { lyrionModes(shuffle: shuffle) } } }
+    var repeatOn = false { didSet { if repeatOn != oldValue { lyrionModes(repeat: repeatOn) } } }
     var input = 0          // 0 AirPlay, 1 Blåtann, 2 AUX, 3 Radio, 4 USB
     var svc: String? = nil // spotify, upnp, ytm, nd
     var playing = true
@@ -632,6 +634,7 @@ final class AppModel {
     }
 
     func next() {
+        if lyrionQueueActive { pos = 0; hold("pos", 1); lyrionStep(+1); return }
         if let lq, svc != nil, !lq.isEmpty { playLib(lq, nextIndex(lq.count), keepOpen: true); return }
         if live { pos = 0; hold("pos", 1); liveTransport("next"); return }
         trk = (trk + 1) % 3; pos = 0
@@ -648,6 +651,7 @@ final class AppModel {
     }
 
     func prev() {
+        if lyrionQueueActive { pos = 0; hold("pos", 1); lyrionStep(-1); return }
         if let lq, svc != nil, !lq.isEmpty { playLib(lq, (li + lq.count - 1) % lq.count, keepOpen: true); return }
         if live { pos = 0; hold("pos", 1); liveTransport("previous"); return }
         trk = (trk + 2) % 3; pos = 0

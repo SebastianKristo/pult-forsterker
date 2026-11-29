@@ -410,7 +410,8 @@ extension AppModel {
         hold("play", 4); hold("pos", 2)
         libStream = nil
         if !tr.cover.isEmpty { CoverStore.shared.set(tr.t, tr.cover); CoverStore.shared.set(tr.album, tr.cover) }
-        if same, lyQueuePid == pid, !held("lyq"), let p = lyQueue.firstIndex(of: tr) {
+        // Med Tilfeldig på stokker Lyrion selv, og plassene i køen følger ikke lenger lista vår: legg inn på nytt fra låten.
+        if same, !shuffle, lyQueuePid == pid, !held("lyq"), let p = lyQueue.firstIndex(of: tr) {
             lyrionCmd(pid, ["playlist", "index", "\(p)"])
             return
         }
@@ -422,11 +423,40 @@ extension AppModel {
     }
 
     /// Lyrion går videre i køen av seg selv: følg med, så «spilles nå» og køen viser riktig låt.
+    /// Med Tilfeldig på er rekkefølgen Lyrions egen, så da finnes låten på tittelen i stedet for plassen.
     func syncLyrionQueue(_ pid: String, _ s: Lyrion.PStatus) {
-        guard lyQueuePid == pid, !lyQueue.isEmpty, let q = lq, svc != nil, !held("lyq"), !held("play"),
-              s.tracks == lyQueue.count, lyQueue.indices.contains(s.index),
-              let n = q.firstIndex(of: lyQueue[s.index]), n != li else { return }
-        li = n
+        guard lyQueuePid == pid, !lyQueue.isEmpty, let q = lq, svc != nil, !held("lyq"), !held("play") else { return }
+        let n: Int?
+        if shuffle {
+            let t = s.title.lowercased()
+            n = t.isEmpty ? nil : q.firstIndex { x in
+                let a = x.t.lowercased()
+                return !a.isEmpty && (t == a || t.hasPrefix(a + " – ") || t == (a + " – " + x.artist.lowercased()))
+            }
+        } else {
+            guard s.tracks == lyQueue.count, lyQueue.indices.contains(s.index) else { return }
+            n = q.firstIndex(of: lyQueue[s.index])
+        }
+        if let n, n != li { li = n }
+    }
+
+    /// Køen spilles i en ren Lyrion-spiller (Squeezebox): neste/forrige går i Lyrions egen kø (som følger Tilfeldig og Gjenta).
+    var lyrionQueueActive: Bool {
+        live && actLyrionOnly && lyQueuePid == (actRoom.pid ?? "") && !lyQueue.isEmpty && svc != nil && lq != nil
+    }
+
+    func lyrionStep(_ d: Int) {
+        guard let pid = actRoom.pid else { return }
+        hold("play", 2)
+        playing = true
+        lyrionCmd(pid, ["playlist", "index", d > 0 ? "+1" : "-1"])
+    }
+
+    /// Tilfeldig/Gjenta til Lyrion-spilleren i det aktive rommet (bare rene Lyrion-rom).
+    func lyrionModes(shuffle s: Bool? = nil, repeat r: Bool? = nil) {
+        guard live, actLyrionOnly, let pid = actRoom.pid else { return }
+        if let s { lyrionCmd(pid, ["playlist", "shuffle", s ? "1" : "0"]) }
+        if let r { lyrionCmd(pid, ["playlist", "repeat", r ? "2" : "0"]) }
     }
 
     /// Nettradio på en ren Lyrion-spiller (favorittene ligger på Skjold-enheten, adressen spilles på spilleren).
@@ -446,11 +476,12 @@ extension AppModel {
         guard !items.isEmpty else { return }
         let h = activeHost
         let srv = lyrionServer
+        let shuf = shuffle, rep = repeatOn
         hold("lyq", 60)
         run("lyq") { [weak self] in
             defer { self?.holds["lyq"] = nil }
             if let h {
-                let r = await DeviceLink.shared.sendCode("/api/lyrion/play", DeviceLink.json(["player": pid, "items": items]), on: h)
+                let r = await DeviceLink.shared.sendCode("/api/lyrion/play", DeviceLink.json(["player": pid, "items": items, "shuffle": shuf, "repeat": rep]), on: h)
                 if let r, r.1 < 300 { return }
                 if let r, r.1 != 404 {
                     let msg = ((try? JSONSerialization.jsonObject(with: r.0)) as? [String: Any])?["error"] as? String
@@ -464,6 +495,8 @@ extension AppModel {
                 if Task.isCancelled { return }
                 await Lyrion.command(srv, pid, ["playlist", n == 0 ? "play" : "add", it["url"] ?? "", it["title"] ?? ""])
             }
+            await Lyrion.command(srv, pid, ["playlist", "shuffle", shuf ? "1" : "0"])
+            await Lyrion.command(srv, pid, ["playlist", "repeat", rep ? "2" : "0"])
         }
     }
 

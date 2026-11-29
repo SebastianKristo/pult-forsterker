@@ -138,8 +138,16 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var full by mutableStateOf(false)
     var queueOpen by mutableStateOf(false)
     var srcOpen by mutableStateOf(false)
-    var shuffle by mutableStateOf(false)
-    var repeatOn by mutableStateOf(false)
+    /** Tilfeldig og Gjenta. I et rom som er en ren Lyrion-spiller (Squeezebox) settes de også i Lyrion, så spilleren
+     *  stokker og gjentar selv når en låt er ferdig – ikke bare når du trykker neste. */
+    private var shuffleState = mutableStateOf(false)
+    var shuffle: Boolean
+        get() = shuffleState.value
+        set(v) { if (v != shuffleState.value) { shuffleState.value = v; lyrionModes(shuffle = v) } }
+    private var repeatState = mutableStateOf(false)
+    var repeatOn: Boolean
+        get() = repeatState.value
+        set(v) { if (v != repeatState.value) { repeatState.value = v; lyrionModes(repeat = v) } }
     var input by mutableStateOf(0)          // 0 AirPlay, 1 Blåtann, 2 AUX, 3 Radio, 4 USB
     var svc by mutableStateOf<String?>(null) // spotify, upnp, ytm, nd, plex
     var playing by mutableStateOf(true)
@@ -851,6 +859,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun next() {
+        if (lyrionQueueActive) { pos = 0; hold("pos", 1.0); lyrionStep(1); return }
         val l = lq
         if (!l.isNullOrEmpty() && svc != null) { playLib(l, nextIndex(l.size), keepOpen = true); return }
         if (live) { pos = 0; hold("pos", 1.0); liveTransport("next"); return }
@@ -859,6 +868,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun prev() {
+        if (lyrionQueueActive) { pos = 0; hold("pos", 1.0); lyrionStep(-1); return }
         val l = lq
         if (!l.isNullOrEmpty() && svc != null) { playLib(l, (li + l.size - 1) % l.size, keepOpen = true); return }
         if (live) { pos = 0; hold("pos", 1.0); liveTransport("previous"); return }
@@ -894,7 +904,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         libStream = null
         if (tr.cover.isNotEmpty()) { CoverStore.set(tr.t, tr.cover); CoverStore.set(tr.album, tr.cover) }
         // Låten ligger allerede i Lyrion-køen vi la inn (neste/forrige, trykk i køen): hopp dit i stedet for å legge inn alt på nytt.
-        val k = if (lyQueuePid == pid) lyQueue.indexOf(tr) else -1
+        // Med Tilfeldig på stokker Lyrion selv, og plassene i køen følger ikke lenger lista vår: legg inn på nytt fra låten.
+        val k = if (lyQueuePid == pid && !shuffle) lyQueue.indexOf(tr) else -1
         if (k >= 0 && lyQueue.all { it in list }) { lyrionCmd(pid, listOf("playlist", "index", "$k")); return }
         fun title(x: Track) = if (x.artist.isEmpty()) x.t else x.t + " – " + x.artist
         val q = list.drop(i).filter { it.stream.isNotEmpty() }.take(100)
@@ -924,10 +935,11 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     private fun lyrionPlayItems(pid: String, items: List<Map<String, String>>) {
         if (items.isEmpty()) return
         val h = activeHost
+        val shuf = shuffle; val rep = repeatOn
         lyLoad?.cancel()
         lyLoad = launch {
             if (h != null) {
-                val res = DeviceLink.sendCode("/api/lyrion/play", mapOf("player" to pid, "items" to items), on = h)
+                val res = DeviceLink.sendCode("/api/lyrion/play", mapOf("player" to pid, "items" to items, "shuffle" to shuf, "repeat" to rep), on = h)
                 if (res != null && res.second < 300) return@launch
                 if (res != null && res.second != 404) {
                     showNotice(jsonObject(res.first)?.str("error")?.ifEmpty { null } ?: "Lyrion-spilleren svarte ikke")
@@ -937,6 +949,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             }
             val srv = lyrionServer ?: return@launch
             items.forEachIndexed { n, it -> Lyrion.command(srv, pid, listOf("playlist", if (n == 0) "play" else "add", it["url"] ?: "", it["title"] ?: "")) }
+            Lyrion.command(srv, pid, listOf("playlist", "shuffle", if (shuf) "1" else "0"))
+            Lyrion.command(srv, pid, listOf("playlist", "repeat", if (rep) "2" else "0"))
         }
     }
 
@@ -1751,8 +1765,37 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         // Lyrion går videre i køen selv når en låt er ferdig: vis låten den faktisk spiller.
         val l = lq
         if (svc != null && l != null && lyQueuePid == actRoom.pid && !held("play")) {
-            lyQueue.getOrNull(s.index)?.let { t -> val j = l.indexOf(t); if (j >= 0 && j != li) li = j }
+            if (shuffle) {
+                // Lyrions egen stokking: finn låten på tittelen (plassen i køen følger ikke lista vår)
+                val tt = s.title.lowercase()
+                val j = if (tt.isEmpty()) -1 else l.indexOfFirst { x ->
+                    val a = x.t.lowercase()
+                    a.isNotEmpty() && (tt == a || tt.startsWith("$a – ") || tt == "$a – ${x.artist.lowercase()}")
+                }
+                if (j >= 0 && j != li) li = j
+            } else {
+                lyQueue.getOrNull(s.index)?.let { t -> val j = l.indexOf(t); if (j >= 0 && j != li) li = j }
+            }
         }
+    }
+
+    /** Køen spilles i en ren Lyrion-spiller (Squeezebox): neste/forrige går i Lyrions egen kø (som følger Tilfeldig og Gjenta). */
+    val lyrionQueueActive: Boolean
+        get() = live && actLyrionOnly && lyQueuePid == (actRoom.pid ?: "") && lyQueue.isNotEmpty() && svc != null && lq != null
+
+    fun lyrionStep(d: Int) {
+        val pid = actRoom.pid ?: return
+        hold("play", 2.0)
+        playing = true
+        lyrionCmd(pid, listOf("playlist", "index", if (d > 0) "+1" else "-1"))
+    }
+
+    /** Tilfeldig/Gjenta til Lyrion-spilleren i det aktive rommet (bare rene Lyrion-rom). */
+    fun lyrionModes(shuffle: Boolean? = null, repeat: Boolean? = null) {
+        if (!live || !actLyrionOnly) return
+        val pid = actRoom.pid ?: return
+        shuffle?.let { lyrionCmd(pid, listOf("playlist", "shuffle", if (it) "1" else "0")) }
+        repeat?.let { lyrionCmd(pid, listOf("playlist", "repeat", if (it) "2" else "0")) }
     }
 
     fun rebuildRooms() {

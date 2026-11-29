@@ -4583,7 +4583,7 @@ def play_url(url, title="", image="", genre="", meta=None):
     apply_input(); changed()
 
 
-def play_on(player, items, start=0.0):
+def play_on(player, items, start=0.0, shuffle=None, repeat=None):
     """Spill en kø på en annen Lyrion-spiller (Squeezebox, piCorePlayer, en annen Skjold …) via samme Lyrion-server.
     items: [{url, title}]. Navidrome-strømmer går via Skjold (proxied_url), som for egen spiller: rå Subsonic-adresser
     med innlogging kjenner Lyrion ikke igjen som lyd. start > 0: spol dit når spilleren har begynt å spille."""
@@ -4600,6 +4600,11 @@ def play_on(player, items, start=0.0):
         first = False
     if first:
         raise ValueError("ingen spillbare adresser")
+    # tilfeldig rekkefølge og gjenta som i appen (Lyrion stokker resten og beholder låten som spiller)
+    if shuffle is not None:
+        lyr.rpc_as(player, ["playlist", "shuffle", 1 if shuffle else 0])
+    if repeat is not None:
+        lyr.rpc_as(player, ["playlist", "repeat", 2 if repeat else 0])
     print(f"Spiller {len(items)} på Lyrion-spiller {player}", flush=True)
     if start and start > 1:
         def seek():
@@ -4618,11 +4623,13 @@ def play_on(player, items, start=0.0):
 
 
 async def h_lyrion_play(r):
-    """POST /api/lyrion/play {player: MAC, items: [{url, title}], start?} – appene spiller bibliotek, radio og podkaster
+    """POST /api/lyrion/play {player: MAC, items: [{url, title}], start?, shuffle?, repeat?} – appene spiller bibliotek, radio og podkaster
     på en ren Lyrion-spiller (f.eks. Squeezebox) gjennom Skjold."""
     b = await _obj(r)
     try:
-        await asyncio.to_thread(play_on, b.get("player"), b.get("items") or [], float(b.get("start") or 0))
+        await asyncio.to_thread(play_on, b.get("player"), b.get("items") or [], float(b.get("start") or 0),
+                                None if b.get("shuffle") is None else bool(b.get("shuffle")),
+                                None if b.get("repeat") is None else bool(b.get("repeat")))
     except ValueError as e:
         return web.json_response({"error": str(e)}, status=400)
     except Exception as e:
