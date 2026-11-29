@@ -4583,6 +4583,53 @@ def play_url(url, title="", image="", genre="", meta=None):
     apply_input(); changed()
 
 
+def play_on(player, items, start=0.0):
+    """Spill en kø på en annen Lyrion-spiller (Squeezebox, piCorePlayer, en annen Skjold …) via samme Lyrion-server.
+    items: [{url, title}]. Navidrome-strømmer går via Skjold (proxied_url), som for egen spiller: rå Subsonic-adresser
+    med innlogging kjenner Lyrion ikke igjen som lyd. start > 0: spol dit når spilleren har begynt å spille."""
+    player = str(player or "").strip()
+    if not re.match(r"^[0-9a-fA-F:.-]{8,40}$", player):
+        raise ValueError("ugyldig spiller")
+    first = True
+    for it in list(items or [])[:100]:
+        url = str((it or {}).get("url") or "")
+        if not url.startswith(("http://", "https://")):
+            continue
+        u = proxied_url(url) if "/rest/stream" in url else url
+        lyr.rpc_as(player, ["playlist", "play" if first else "add", u, str(it.get("title") or "")])
+        first = False
+    if first:
+        raise ValueError("ingen spillbare adresser")
+    print(f"Spiller {len(items)} på Lyrion-spiller {player}", flush=True)
+    if start and start > 1:
+        def seek():
+            for _ in range(10):
+                time.sleep(1.5)
+                try:
+                    if (lyr.rpc_as(player, ["status", "-", 1]) or {}).get("mode") == "play":
+                        break
+                except Exception:
+                    pass
+            try:
+                lyr.rpc_as(player, ["time", round(start)])
+            except Exception as e:
+                print("Lyrion (spoling):", e, flush=True)
+        threading.Thread(target=seek, daemon=True).start()
+
+
+async def h_lyrion_play(r):
+    """POST /api/lyrion/play {player: MAC, items: [{url, title}], start?} – appene spiller bibliotek, radio og podkaster
+    på en ren Lyrion-spiller (f.eks. Squeezebox) gjennom Skjold."""
+    b = await _obj(r)
+    try:
+        await asyncio.to_thread(play_on, b.get("player"), b.get("items") or [], float(b.get("start") or 0))
+    except ValueError as e:
+        return web.json_response({"error": str(e)}, status=400)
+    except Exception as e:
+        return web.json_response({"error": f"Lyrion: {e}"}, status=502)
+    return web.json_response({"ok": True})
+
+
 def play_preset(n, announce=True):
     p = state["presets"][n - 1] if 1 <= n <= len(state["presets"]) else None
     if not p:
@@ -10822,7 +10869,7 @@ def main():
                     web.get("/api/presets", h_presets), web.post("/api/preset", h_preset), web.post("/api/presets", h_presets_set),
                     web.put("/api/presets/order", h_presets_order), web.post("/api/presets/order", h_presets_order),
                     web.delete("/api/presets/{n}", h_preset_delete), web.post("/api/presets/{n}/play", h_preset_play),
-                    web.get("/api/radio/search", h_radio_search), web.get("/api/radio/browse", h_radio_browse), web.post("/api/radio/play", h_radio_play), web.post("/api/lms/rpc", h_lms_rpc), web.get("/api/lms/img", h_lms_img), web.post("/api/menu", h_menu), web.post("/api/auto_input", h_auto_input), web.post("/api/mix", h_mix), web.post("/api/usbsw", h_usbsw), web.post("/api/headphones", h_headphones), web.post("/api/level", h_level), web.post("/api/hp_automute", h_hp_automute), web.post("/api/speaker_relay", h_speaker_relay),
+                    web.get("/api/radio/search", h_radio_search), web.get("/api/radio/browse", h_radio_browse), web.post("/api/radio/play", h_radio_play), web.post("/api/lyrion/play", h_lyrion_play), web.post("/api/lms/rpc", h_lms_rpc), web.get("/api/lms/img", h_lms_img), web.post("/api/menu", h_menu), web.post("/api/auto_input", h_auto_input), web.post("/api/mix", h_mix), web.post("/api/usbsw", h_usbsw), web.post("/api/headphones", h_headphones), web.post("/api/level", h_level), web.post("/api/hp_automute", h_hp_automute), web.post("/api/speaker_relay", h_speaker_relay),
                     web.get("/api/settings", h_settings_get), web.post("/api/settings", h_settings_post), web.get("/api/s1f/pins", h_s1f_pins), web.post("/api/s1f/pins", h_s1f_pins), web.post("/api/s1f/pins/reset", h_s1f_pins_reset), web.get("/api/delt", h_delt), web.post("/api/delt", h_delt),
                     web.post("/api/spotify", h_spotify), web.get("/api/spotify", h_spotify_get), web.get("/api/plex", h_plex_get), web.post("/api/reboot", h_reboot),
                     web.get("/api/wifi", h_wifi_get), web.post("/api/wifi", h_wifi_post), web.post("/api/test", h_test),
@@ -10832,7 +10879,7 @@ def main():
         import skjold_ma as _ma, skjold_nrk as _nrk
         _ma_ctx = {"settings": settings, "name": lambda: NAME, "mac": lambda: lyr.player}
         app.add_routes(_ma.routes(_ma_ctx)); _HX["ma"] = _ma_ctx.get("ma")
-        _nrk_ctx = {"play_url": play_url, "lyr_cmd": lyr.cmd, "lyr_info": lambda: lyr.info,
+        _nrk_ctx = {"play_url": play_url, "lyr_cmd": lyr.cmd, "lyr_info": lambda: lyr.info, "play_on": play_on,
                     "data_dir": os.path.dirname(STATE_FILE) or "/var/lib/ki-amp"}
         app.add_routes(_nrk.routes(_nrk_ctx))
     except Exception as e:
@@ -10841,7 +10888,7 @@ def main():
     # Podkaster: Apple Podcasts-katalogen, NRK og egne RSS-adresser, med favoritter (pi/skjold_pod.py)
     try:
         import skjold_pod as _pod
-        app.add_routes(_pod.routes({"play_url": play_url, "lyr_cmd": lyr.cmd, "lyr_info": lambda: lyr.info, "nrk": _nrk_ctx.get("nrk"), "settings": settings,
+        app.add_routes(_pod.routes({"play_url": play_url, "lyr_cmd": lyr.cmd, "lyr_info": lambda: lyr.info, "nrk": _nrk_ctx.get("nrk"), "settings": settings, "play_on": play_on,
                                     "data_dir": os.path.dirname(STATE_FILE) or "/var/lib/ki-amp"}))
     except Exception as e:
         print("Podkaster ikke tilgjengelig:", e, flush=True)

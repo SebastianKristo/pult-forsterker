@@ -378,27 +378,48 @@ extension AppModel {
     /// (strømmeadressen fra Navidrome/Plex hentes av spilleren selv), så neste/forrige og slutten av låten går i Lyrion.
     /// Før gikk låten til Skjold-enheten, og Lyrion-spilleren fikk aldri noe å spille.
     func lyrionPlayQueue(_ list: [Track], _ i: Int) {
-        guard let pid = actRoom.pid, let srv = lyrionServer else { return }
+        guard let pid = actRoom.pid else { return }
         let tr = list[i]
         guard !tr.stream.isEmpty else { Haptics.warning(); return }
         hold("play", 4); hold("pos", 2)
         libStream = nil
         if !tr.cover.isEmpty { CoverStore.shared.set(tr.t, tr.cover); CoverStore.shared.set(tr.album, tr.cover) }
         func title(_ x: Track) -> String { x.artist.isEmpty ? x.t : x.t + " – " + x.artist }
-        let rest = Array(list.dropFirst(i + 1).prefix(100)).filter { !$0.stream.isEmpty }.map { ($0.stream, title($0)) }
-        let first = (tr.stream, title(tr))
-        Task {
-            await Lyrion.command(srv, pid, ["playlist", "play", first.0, first.1])
-            for (u, t) in rest { await Lyrion.command(srv, pid, ["playlist", "add", u, t]) }
-        }
+        let items = ([tr] + Array(list.dropFirst(i + 1).prefix(99))).filter { !$0.stream.isEmpty }.map { ["url": $0.stream, "title": title($0)] }
+        lyrionPlayItems(pid, items)
     }
 
-    /// Nettradio på en ren Lyrion-spiller: adressen spilles direkte i Lyrion (favorittene ligger på Skjold-enheten).
+    /// Nettradio på en ren Lyrion-spiller (favorittene ligger på Skjold-enheten, adressen spilles på spilleren).
     func lyrionPlayURL(_ url: String, title: String) {
-        guard let pid = actRoom.pid, let srv = lyrionServer else { return }
+        guard let pid = actRoom.pid else { return }
         hold("play", 4)
         libStream = nil
-        Task { await Lyrion.command(srv, pid, ["playlist", "play", url, title]) }
+        lyrionPlayItems(pid, [["url": url, "title": title]])
+    }
+
+    /// Spill en kø på en ren Lyrion-spiller. Helst gjennom Skjold (POST /api/lyrion/play): Navidrome-strømmer går da via
+    /// Skjold som en ren …/<id>.mp3, slik Lyrion kjenner igjen som lyd (rå Subsonic-adresser med innlogging gjør den ofte
+    /// ikke). Uten Skjold, eller med eldre Skjold-programvare (404): rett til Lyrion.
+    private func lyrionPlayItems(_ pid: String, _ items: [[String: String]]) {
+        guard !items.isEmpty else { return }
+        let h = activeHost
+        let srv = lyrionServer
+        Task { [weak self] in
+            if let h {
+                let r = await DeviceLink.shared.sendCode("/api/lyrion/play", DeviceLink.json(["player": pid, "items": items]), on: h)
+                if let r, r.1 < 300 { return }
+                if let r, r.1 != 404 {
+                    let msg = ((try? JSONSerialization.jsonObject(with: r.0)) as? [String: Any])?["error"] as? String
+                    Haptics.warning()
+                    self?.showNotice(msg ?? "Lyrion-spilleren svarte ikke")
+                    return
+                }
+            }
+            guard let srv else { return }
+            for (n, it) in items.enumerated() {
+                await Lyrion.command(srv, pid, ["playlist", n == 0 ? "play" : "add", it["url"] ?? "", it["title"] ?? ""])
+            }
+        }
     }
 
     func livePlayTrack(_ tr: Track) {

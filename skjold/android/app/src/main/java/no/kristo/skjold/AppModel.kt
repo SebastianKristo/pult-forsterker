@@ -855,26 +855,45 @@ class AppModel(app: Application) : AndroidViewModel(app) {
      */
     fun lyrionPlayQueue(list: List<Track>, i: Int) {
         val pid = actRoom.pid ?: return
-        val srv = lyrionServer ?: return
         val tr = list[i]
         if (tr.stream.isEmpty()) { Haptics.warning(); return }
         hold("play", 4.0); hold("pos", 2.0)
         libStream = null
         if (tr.cover.isNotEmpty()) { CoverStore.set(tr.t, tr.cover); CoverStore.set(tr.album, tr.cover) }
         fun title(x: Track) = if (x.artist.isEmpty()) x.t else x.t + " – " + x.artist
-        launch {
-            Lyrion.command(srv, pid, listOf("playlist", "play", tr.stream, title(tr)))
-            for (x in list.drop(i + 1).take(100)) if (x.stream.isNotEmpty()) Lyrion.command(srv, pid, listOf("playlist", "add", x.stream, title(x)))
-        }
+        val items = (listOf(tr) + list.drop(i + 1).take(99)).filter { it.stream.isNotEmpty() }.map { mapOf("url" to it.stream, "title" to title(it)) }
+        lyrionPlayItems(pid, items)
     }
 
-    /** Nettradio på en ren Lyrion-spiller: adressen spilles direkte i Lyrion (favorittene ligger på Skjold-enheten). */
+    /** Nettradio på en ren Lyrion-spiller (favorittene ligger på Skjold-enheten, adressen spilles på spilleren). */
     fun lyrionPlayUrl(url: String, title: String) {
         val pid = actRoom.pid ?: return
-        val srv = lyrionServer ?: return
         hold("play", 4.0)
         libStream = null
-        launch { Lyrion.command(srv, pid, listOf("playlist", "play", url, title)) }
+        lyrionPlayItems(pid, listOf(mapOf("url" to url, "title" to title)))
+    }
+
+    /**
+     * Spill en kø på en ren Lyrion-spiller. Helst gjennom Skjold (POST /api/lyrion/play): Navidrome-strømmer går da via
+     * Skjold som en ren …/<id>.mp3, slik Lyrion kjenner igjen som lyd (rå Subsonic-adresser med innlogging gjør den ofte
+     * ikke). Uten Skjold, eller med eldre Skjold-programvare (404): rett til Lyrion.
+     */
+    private fun lyrionPlayItems(pid: String, items: List<Map<String, String>>) {
+        if (items.isEmpty()) return
+        val h = activeHost
+        launch {
+            if (h != null) {
+                val res = DeviceLink.sendCode("/api/lyrion/play", mapOf("player" to pid, "items" to items), on = h)
+                if (res != null && res.second < 300) return@launch
+                if (res != null && res.second != 404) {
+                    showNotice(jsonObject(res.first)?.str("error")?.ifEmpty { null } ?: "Lyrion-spilleren svarte ikke")
+                    Haptics.warning()
+                    return@launch
+                }
+            }
+            val srv = lyrionServer ?: return@launch
+            items.forEachIndexed { n, it -> Lyrion.command(srv, pid, listOf("playlist", if (n == 0) "play" else "add", it["url"] ?: "", it["title"] ?: "")) }
+        }
     }
 
     fun addQueue(list: List<Track>) {

@@ -84,5 +84,30 @@ class PodmeTest(unittest.TestCase):
             pod.resolve("podme:1")
 
 
+
+class PlayOnTest(unittest.TestCase):
+    """Podkast til en Squeezebox (player): play_on med ekte lydadresse, også for Podme."""
+    def test_play_on(self):
+        import asyncio
+        import json
+        d = tempfile.mkdtemp()
+        played, on = [], []
+        ctx = {"play_url": lambda *a: played.append(a), "lyr_cmd": lambda c: None, "lyr_info": lambda: {}, "data_dir": d,
+               "fetch": lambda u: b"{}", "settings": lambda: {"podmeEmail": "a@b.no", "podmePass": "x"},
+               "play_on": lambda player, items, start=0: on.append((player, items, start))}
+        routes = P.routes(ctx)
+        ctx["pod"]._podme = ("a@b.no", "x", FalskPodme())
+        handler = [r for r in routes if r.path == "/api/pod/play"][0].handler
+
+        class Req:
+            async def json(self):
+                return {"id": "podme-70", "url": "podme:70", "title": "Ep 1", "show": "Premium-podden", "player": "aa:bb:cc:dd:ee:ff"}
+
+        body = json.loads(asyncio.run(handler(Req())).body)
+        self.assertEqual(body["player"], "aa:bb:cc:dd:ee:ff")
+        self.assertFalse(played)
+        self.assertEqual(on[0][1], [{"url": "https://cdn.podme/70.mp4", "title": "Premium-podden – Ep 1"}])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -492,6 +492,12 @@ def routes(ctx):
             raise PodError("episoden mangler lydadresse")
         eid = eid or ep_id(url)
         meta = {"title": b.get("title", ""), "series": b.get("show", ""), "image": b.get("image", ""), "dur": b.get("duration") or 0, "url": src_url, "pid": b.get("pid", "")}
+        if b.get("player") and ctx.get("play_on"):
+            # en annen Lyrion-spiller (Squeezebox …): spill der, fortsett der du slapp, men følg ikke fremdriften
+            start = 0.0 if b.get("restart") else pod.progress.resume_at(eid)
+            ctx["play_on"](str(b["player"]), [{"url": url, "title": (b.get("show") or "") + (" – " if b.get("show") and b.get("title") else "") + (b.get("title") or "")}], start)
+            pod.progress.update(eid, pod.progress.get(eid).get("pos", 0) if not b.get("restart") else 0, float(b.get("duration") or 0), meta)
+            return {"ok": True, "resume": start, "player": str(b["player"])}
         ctx["play_url"](url, b.get("show") or b.get("title") or "Podkast", b.get("image", ""), "Podkast",
                         {"track": b.get("title", ""), "artist": b.get("show", ""), "album": b.get("show", ""),
                          "duration": float(b.get("duration") or 0), "source": "Podkast"})

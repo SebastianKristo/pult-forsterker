@@ -173,3 +173,25 @@ def test_play_resumes_with_lyrion_seek(tmp_path, monkeypatch):
             break
         time.sleep(0.01)
     assert calls == [["time", 595]]
+
+
+def test_play_on_other_lyrion_player(tmp_path, monkeypatch):
+    """NRK-episode til en Squeezebox (player): spilles der via play_on, ikke på Skjolds egen spiller."""
+    played, on = [], []
+    fetch = lambda url: MANIFEST if "/playback/manifest/podcast/" in url else None
+    ctx = {"play_url": lambda *a: played.append(a), "lyr_cmd": lambda c: None, "lyr_info": lambda: {}, "data_dir": str(tmp_path),
+           "fetch": fetch, "play_on": lambda player, items, start=0: on.append((player, items, start))}
+    monkeypatch.setattr(nrk.time, "sleep", lambda s: None)
+    routes = nrk.routes(ctx)
+    ctx["nrk"].progress.update("l_1", 600, 1800)
+    handler = [r for r in routes if r.path == "/api/nrk/play"][0].handler
+
+    class Req:
+        async def json(self):
+            return {"id": "l_1", "title": "Ep 1", "series": "Abels tårn", "duration": 1800, "podcast": True, "player": "00:04:20:aa:bb:cc"}
+
+    import asyncio
+    body = json.loads(asyncio.run(handler(Req())).body)
+    assert body["player"] == "00:04:20:aa:bb:cc" and body["resume"] == 595
+    assert not played
+    assert on == [("00:04:20:aa:bb:cc", [{"url": "https://cdn/x.mp3", "title": "Abels tårn – Ep 1"}], 595)]

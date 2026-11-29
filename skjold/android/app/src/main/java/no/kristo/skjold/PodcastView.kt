@@ -186,8 +186,8 @@ object PodApi {
     suspend fun resume(host: String?): List<PodProg>? =
         obj("/api/pod/continue", host, 8.0)?.let { PodProg.list(it.opt("items")) }
 
-    /** Spiller en episode på Skjold. Gir teksten som skal vises etterpå. */
-    suspend fun play(host: String?, e: PodEpisode, show: PodShow?, restart: Boolean): String {
+    /** Spiller en episode på Skjold, eller på en ren Lyrion-spiller (Squeezebox) når `player` er satt. Gir teksten som skal vises etterpå. */
+    suspend fun play(host: String?, e: PodEpisode, show: PodShow?, restart: Boolean, player: String? = null): String {
         val path: String
         val body = HashMap<String, Any?>()
         if (e.nrk) {
@@ -204,6 +204,7 @@ object PodApi {
             body["pid"] = show?.id ?: e.pid
         }
         if (restart) body["restart"] = true
+        if (player != null) body["player"] = player
         val (d, code) = DeviceLink.sendCode(path, body, on = host, timeout = 15.0) ?: return "Fikk ikke svar fra Skjold"
         val o = jsonObject(d)
         if (code >= 400 || o == null || (o.has("ok") && !o.bool("ok"))) {
@@ -238,7 +239,8 @@ private suspend fun AppModel.playPod(e: PodEpisode, show: PodShow?, restart: Boo
     if (demo) { showNotice("Koble til en Skjold-enhet for å spille podkaster"); return }
     livePlayPodcast()
     Haptics.thump()
-    showNotice(PodApi.play(activeHost, e, show, restart))
+    // Rommet er en ren Lyrion-spiller (Squeezebox): Skjold spiller episoden der i stedet for på seg selv
+    showNotice(PodApi.play(activeHost, e, show, restart, if (actLyrionOnly) actRoom.pid else null))
 }
 
 private suspend fun AppModel.togglePodFav(s: PodShow, on: Boolean) {
