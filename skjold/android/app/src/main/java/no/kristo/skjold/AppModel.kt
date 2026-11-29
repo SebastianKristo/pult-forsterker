@@ -1945,7 +1945,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     /** «Test innlogging» for YouTube Music: Skjold-enheten svarer med om cookien gir et innlogget bibliotek. */
     fun testYtm() {
         ytmT = System.currentTimeMillis(); ytmStatus = "Tester …"
-        val h = activeHost ?: run { ytmStatus = "Ingen Skjold-enhet"; return }
+        // cookien lagres på enheten valgt i Innstillinger: test den samme enheten
+        val h = settingsHost ?: run { ytmStatus = "Ingen Skjold-enhet"; return }
         launch {
             setLib("ytm", null)
             val st = jsonObject(DeviceLink.get("/api/ytm/status", on = h))
