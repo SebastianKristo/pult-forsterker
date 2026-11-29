@@ -11,14 +11,15 @@ import { Boundary } from '../components/boundary';
 import { localOn, localVol, setLocalVol } from '../lib/localplay';
 import { api, PRODUCT_LABEL, type Fav, type InputId, type Station } from '../lib/api';
 import { KontoKort } from './kontokort';
-import { act, deviceName, eqActiveSource, go, inputLabel, playRecentServer, recent, setVolume, settings, status } from '../lib/store';
+import { act, deviceName, eqActiveSource, go, inputLabel, playRecentServer, recent, settings, status } from '../lib/store';
 import { art, EQ } from '../lib/settings';
 import { vises } from '../lib/meny';
 import { Icon, PRODUCT_ICON, Slider, SrcCircle } from '../components/ui';
 import { browseState, currentStation, favOf, favs, favsLoaded, loadBrowse, loadFavs, norm, playFav, playStation, search, searchBusy, searchRes, shelves, toggleFav } from '../lib/radio';
 import { ndAlbumList, ndArtist, ndArtistInfo, ndTopSongs, ndConf, ndConfigured, ndCover, ndPlaylists, ndSearch, ndSearchAll, type NdAlbum, type NdPlaylist, type NdSong } from '../lib/navidrome';
 import { addToQueue, clearHist, fmtDur, hist, li, LIB_NAME, libNow, lq, lsvc, playNd, whenText, type LibId } from '../lib/library';
-import { InputChips, SeekBar, Transport, artFor, canSeek, nowTitle, seekTo, sourceLine, subLine } from './player';
+import { InputChips, SeekBar, Transport, artFor, canSeek, nowTitle, sourceLine, spol, subLine, visStatus, volum } from './player';
+import { lyAktiv } from '../lib/lytarget';
 import { useRooms } from './phone';
 import { SpeakerButton } from './groups';
 import { ArtistLenker, artistView, collSongs, libUi, openAlbumAv, openArtist } from './library';
@@ -204,7 +205,7 @@ export function DeskHome() {
 
 // ---------- Spiller ----------
 export function DeskPlayer() {
-  const s = status.value, t = nowTitle(s), a = artFor(s);
+  const s = visStatus.value, t = nowTitle(s), a = artFor(s);
   const [tab, setTab] = useState<'song' | 'queue' | 'lyrics' | 'booth'>('song');
   const dur = s?.duration ?? 0, pos = s?.position ?? 0;
   const live = s?.input === 'radio' && !s.source_label;
@@ -226,12 +227,12 @@ export function DeskPlayer() {
             {s?.input === 'airplay' && s.airplay_device && <span class="muted" style={{ fontSize: '12px' }}>Fra {s.airplay_device}</span>}
           </div>
           {dur > 0 ? (
-            <SeekBar pos={pos} dur={dur} seek={canSeek(s) ? seekTo : null} />
+            <SeekBar pos={pos} dur={dur} seek={canSeek(s) ? spol : null} />
           ) : live ? <div class="bar live"><i /></div> : null}
           <div class="ctl"><Transport s={s} /></div>
-          <div class="vol"><Icon d="M4 9h3l5-4v14l-5-4H4zM16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12" size={20} sw={1.6} /><Slider value={localOn.value ? localVol.value : s?.volume ?? 0} label={localOn.value ? 'Volum på denne enheten' : 'Volum'} onCommit={localOn.value ? setLocalVol : setVolume} /><span class="num">{localOn.value ? localVol.value : s?.volume ?? 0}</span></div>
+          <div class="vol"><Icon d="M4 9h3l5-4v14l-5-4H4zM16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12" size={20} sw={1.6} /><Slider value={localOn.value ? localVol.value : s?.volume ?? 0} label={localOn.value ? 'Volum på denne enheten' : 'Volum'} onCommit={localOn.value ? setLocalVol : volum} /><span class="num">{localOn.value ? localVol.value : s?.volume ?? 0}</span></div>
           <div class="row gap10" style={{ flexWrap: 'wrap' }}><span class="kicker">SPILL PÅ</span><SpeakerButton /></div>
-          <div class="col gap8"><span class="kicker">KILDE</span><InputChips s={s} /></div>
+          {!lyAktiv() && <div class="col gap8"><span class="kicker">KILDE</span><InputChips s={s} /></div>}
         </> : tab === 'lyrics' ? <LyricsPane pos={pos} /> : tab === 'booth' ? <SubwavePane mode="booth" /> : s?.subwave ? <SubwavePane mode="queue" /> : (
           <div class="dkx-queue">
             {libQ ? lq.value.map((x, i) => (
