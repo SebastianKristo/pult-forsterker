@@ -7,8 +7,8 @@ import { useEffect, useState } from 'preact/hooks';
 import { App as CapApp } from '@capacitor/app';
 import { isNative, isRelayBase, hostLabel, PRODUCT_HW, PRODUCT_LABEL } from './lib/api';
 import { visSted } from './lib/hjem';
+import { lyMaal } from './lib/lytarget';
 import { StedPicker } from './screens/hjem';
-import { setVolume } from './lib/store';
 import { atRoot, closeFull, deviceName, fullPlayer, go, lastError, mode, online, product, queueOpen, route, srcOpen, status, toast, type Page } from './lib/store';
 import { Welcome } from './screens/welcome';
 import { HomePhone, MiniPhone, FullSheet, RoomsPhone, useRooms, switchRoom } from './screens/phone';
@@ -33,7 +33,7 @@ import { MaPage } from './screens/ma';
 import { PodPanel } from './screens/podcasts';
 import { SettingsPage, CategoryDetail } from './screens/settings';
 import { DoorbellOverlay, TalkButton } from './screens/features';
-import { Transport, artFor, nowTitle, subLine } from './screens/player';
+import { Transport, artFor, nowTitle, subLine, visStatus, volum } from './screens/player';
 import { openFull } from './lib/store';
 import { FindDevice, Setup } from './screens/onboard';
 import { RostSetup, rostBack } from './screens/rostsetup';
@@ -218,7 +218,7 @@ function TilpassMeny({ vis }: { vis: boolean }) {
 /** PC-skall: ikonskinne (64 px) · innhold · romkolonne som kan skjules · kontrollstripe nederst. */
 function Desktop() {
   const s = status.value, r = route.value, p = product.value;
-  const t = nowTitle(s);
+  const vs = visStatus.value, t = nowTitle(vs);
   const cat = r.page === 'settings' ? cats.value.find((c) => c.id === (r.cat ? CAT_ALIAS[r.cat] ?? r.cat : r.cat)) : undefined;
   const title = cat ? cat.n : r.page === 'lib' ? libTitle() : tr(TITLES[r.page]);
   const st0 = settings.value;
@@ -303,9 +303,9 @@ function Desktop() {
         {s?.overtemp && <div class="banner bad"><span>Forsterkeren er for varm</span></div>}
       </aside>}
       <div class="strip">
-        <button class="np" onClick={() => go('play')}><div class="cover" style={{ background: artFor(s).bg }} /><div class="col" style={{ minWidth: 0, gap: '2px' }}><span class="mono ellip" style={{ fontSize: '10px', color: '#8b8b86', letterSpacing: '.12em' }}>{deviceName.value.toUpperCase()}</span><span class="ellip" style={{ fontSize: '15px', fontWeight: 600 }}>{t.title}</span><span class="ellip muted" style={{ fontSize: '12.5px' }}>{air || subLine(t)}</span></div></button>
-        <Transport s={s} />
-        <div class="sr"><SpeakerButton /><div class="vol"><Icon d="M4 9h3l5-4v14l-5-4H4zM16 9a4 4 0 0 1 0 6" size={18} sw={1.7} /><Slider value={s?.volume ?? 0} label="Volum" onCommit={setVolume} /><span class="num">{s?.volume ?? 0}</span></div></div>
+        <button class="np" onClick={() => go('play')}><div class="cover" style={{ background: artFor(vs).bg }} /><div class="col" style={{ minWidth: 0, gap: '2px' }}><span class="mono ellip" style={{ fontSize: '10px', color: '#8b8b86', letterSpacing: '.12em' }}>{(lyMaal.value?.name || deviceName.value).toUpperCase()}</span><span class="ellip" style={{ fontSize: '15px', fontWeight: 600 }}>{t.title}</span><span class="ellip muted" style={{ fontSize: '12.5px' }}>{air || subLine(t)}</span></div></button>
+        <Transport s={vs} />
+        <div class="sr"><SpeakerButton /><div class="vol"><Icon d="M4 9h3l5-4v14l-5-4H4zM16 9a4 4 0 0 1 0 6" size={18} sw={1.7} /><Slider value={vs?.volume ?? 0} label="Volum" onCommit={volum} /><span class="num">{vs?.volume ?? 0}</span></div></div>
       </div>
     </div>
   );

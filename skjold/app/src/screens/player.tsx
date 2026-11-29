@@ -1,10 +1,21 @@
 // Felles avspillingsdeler: omslag, transport, volum, kildevalg, radiofavoritter.
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, coverUrl, type InputId, type Status } from '../lib/api';
-import { act, hold, inputLabel, showToast, status, playPause, setVolume } from '../lib/store';
+import { act, hold, inputLabel, showToast, playPause, setVolume } from '../lib/store';
 import { art } from '../lib/settings';
 import { openArtist } from './library';
 import { libNext } from '../lib/library';
+import { lyAktiv, lyMute, lyPlayPause, lySeek, lyStep, lyVolume, visStatus } from '../lib/lytarget';
+
+/** Spill/pause, neste/forrige, volum og spoling – til den valgte Lyrion-spilleren, ellers til Skjold-enheten. */
+export function spillPause(): void { if (lyAktiv()) lyPlayPause(); else playPause(); }
+export function nesteForrige(d: 1 | -1): void {
+  if (lyAktiv()) { lyStep(d); return; }
+  if (!libNext(d)) void act(() => api.transport(d > 0 ? 'next' : 'previous'));
+}
+export function volum(v: number): void { if (lyAktiv()) lyVolume(v); else setVolume(v); }
+export function spol(p: number): void { if (lyAktiv()) lySeek(p); else void seekTo(p); }
+export { visStatus };
 import { Chip, MuteIcon, NextIcon, PlayPauseIcon, PowerIcon, PrevIcon, Slider } from '../components/ui';
 
 export const SRC_COLOR: Record<string, string> = {
@@ -51,10 +62,10 @@ export function Transport({ s }: { s: Status | null }) {
   const off = !s || !s.power || s.input === 'aux' || s.input === 'aux2';
   return (
     <div class="transport">
-      <button class="tbtn" aria-label="Forrige" disabled={off} onClick={() => { if (!libNext(-1)) void act(() => api.transport('previous')); }}><PrevIcon /></button>
+      <button class="tbtn" aria-label="Forrige" disabled={off} onClick={() => nesteForrige(-1)}><PrevIcon /></button>
       <button class="tbtn main" aria-label={s?.playing ? 'Pause' : 'Spill'} disabled={off}
-        onClick={playPause} data-testid="playpause"><PlayPauseIcon playing={!!s?.playing} /></button>
-      <button class="tbtn" aria-label="Neste" disabled={off} onClick={() => { if (!libNext(1)) void act(() => api.transport('next')); }}><NextIcon /></button>
+        onClick={spillPause} data-testid="playpause"><PlayPauseIcon playing={!!s?.playing} /></button>
+      <button class="tbtn" aria-label="Neste" disabled={off} onClick={() => nesteForrige(1)}><NextIcon /></button>
     </div>
   );
 }
@@ -63,8 +74,8 @@ export function VolumeRow({ s }: { s: Status | null }) {
   const v = s?.volume ?? 0;
   return (
     <div class="volrow">
-      <button class={'btn square' + (s?.mute ? ' danger' : '')} aria-label={s?.mute ? 'Slå på lyd' : 'Demp'} onClick={() => act(() => api.mute(!s?.mute), { mute: !s?.mute })}><MuteIcon muted={!!s?.mute} /></button>
-      <Slider value={v} label="Volum" onCommit={setVolume} />
+      <button class={'btn square' + (s?.mute ? ' danger' : '')} aria-label={s?.mute ? 'Slå på lyd' : 'Demp'} onClick={() => { if (lyAktiv()) lyMute(!s?.mute); else void act(() => api.mute(!s?.mute), { mute: !s?.mute }); }}><MuteIcon muted={!!s?.mute} /></button>
+      <Slider value={v} label="Volum" onCommit={volum} />
       <span class="v" data-testid="vol">{v}</span>
       <span class="lbl">VOL</span>
     </div>
@@ -104,6 +115,7 @@ export function artFor(s: Status | null): { bg: string; ink: string; img: string
 /** Linje over tittelen i spilleren: kilde · enhet. */
 export function sourceLine(s: Status | null): string {
   if (!s) return '';
+  if (s.source === 'lyrion' && s.source_label) return 'Lyrion · ' + s.source_label;
   const src = inputLabel(s.input);
   if (s.input === 'airplay' && s.airplay_device) return src + ' · ' + s.airplay_device;
   if (s.input === 'bt' && s.bt_device) return src + ' · ' + s.bt_device;
@@ -113,7 +125,7 @@ export function sourceLine(s: Status | null): string {
 
 /** Spiller-kort med alt: brukes i fullskjermspilleren (telefon) og på «Spiller nå» (PC). */
 export function PlayerBody() {
-  const s = status.value;
+  const s = visStatus.value;
   const t = nowTitle(s);
   const arLink = (s?.artist || '').trim() && t.sub === (s?.artist || '').trim() ? (s?.artist || '').trim() : '';
   const dur = s?.duration ?? 0, pos = s?.position ?? 0;
@@ -127,18 +139,18 @@ export function PlayerBody() {
         {s?.input === 'airplay' && s.airplay_device && <span class="ellip muted" style={{ fontSize: '11px' }}>Fra {s.airplay_device}</span>}
       </div>
       {dur > 0 && (
-        <SeekBar pos={pos} dur={dur} seek={canSeek(s) ? seekTo : null} />
+        <SeekBar pos={pos} dur={dur} seek={canSeek(s) ? spol : null} />
       )}
       <Transport s={s} />
       <VolumeRow s={s} />
-      <InputChips s={s} />
+      {!lyAktiv() && <InputChips s={s} />}
     </div>
   );
 }
 
 /** Kan låten som spilles spoles? Lyrion-strømmer med varighet (Navidrome, YouTube Music, bibliotek) og Plex. */
 export function canSeek(s: Status | null): boolean {
-  return !!s && (s.duration ?? 0) > 0 && (s.source === 'plex' || s.input === 'radio');
+  return !!s && (s.duration ?? 0) > 0 && (s.source === 'plex' || s.source === 'lyrion' || s.input === 'radio');
 }
 /** Spol: viser ny posisjon med en gang (hold), og sier fra hvis kilden ikke kan spoles. */
 export async function seekTo(pos: number): Promise<void> {

@@ -7,7 +7,7 @@ import { type ComponentChildren } from 'preact';
 import { homeOrder, orderSources } from '../lib/homelayout';
 import { Boundary } from '../components/boundary';
 import { api, credFor, getBase, PRODUCT_HW, PRODUCT_LABEL, productOf, setBase, type InputId, type Product, type Status } from '../lib/api';
-import { act, deviceName, eqActiveProfile, go, inputLabel, loadSettings, mode, online, openFull, closeFull, playPause, playRecentServer, product, queueOpen, reconnect, recent, setVolume, showToast, srcOpen, status, everyVisible } from '../lib/store';
+import { act, deviceName, eqActiveProfile, go, inputLabel, loadSettings, mode, online, openFull, closeFull, playRecentServer, product, queueOpen, reconnect, recent, setVolume, showToast, srcOpen, status, everyVisible } from '../lib/store';
 import { knownDevices, remember } from '../lib/discover';
 import { aktivEnhet, enheter, relayBase, stedId, velgEnhet, visSted, type Enhet } from '../lib/hjem';
 import { RolleMerker, StedPicker } from './hjem';
@@ -16,9 +16,9 @@ import { vises } from '../lib/meny';
 import { PRODUCT_ICON, SrcCircle, Slider } from '../components/ui';
 import { favs, favsLoaded, loadFavs, playFav } from '../lib/radio';
 import { groups, groupAll, groupCount, groupNone, inGroup, ROLES, setMode, setRole, toggleMember } from '../lib/groups';
-import { fmtDur, libNext, libNow, li, LIB_NAME, lq, lsvc, playNd } from '../lib/library';
+import { fmtDur, libNow, li, LIB_NAME, lq, lsvc, playNd } from '../lib/library';
 import { ndCover } from '../lib/navidrome';
-import { artFor, canSeek, nowTitle, SeekBar, seekTo } from './player';
+import { artFor, canSeek, nesteForrige, nowTitle, SeekBar, spillPause, spol, visStatus, volum } from './player';
 import { useTick, nbHw } from './pages';
 import { tick } from '../lib/haptics';
 import { localOn, localVol, setLocalVol } from '../lib/localplay';
@@ -27,6 +27,7 @@ import { openRostSetup } from './rostsetup';
 import { RostRows } from './rost';
 import { KontoAvatar } from './kontokort';
 import { LyrionRom } from './lyrion';
+import { lyMaal } from '../lib/lytarget';
 
 const A = '#d9a441';
 const sel = (b: boolean) => ({ bd: b ? A : '#2e2e30', bg: b ? '#1c170d' : '#141415', fg: b ? '#f0c46a' : '#f2f2ee' });
@@ -207,16 +208,16 @@ export function HomePhone() {
 
 // ---------- minispiller ----------
 export function MiniPhone() {
-  const s = status.value, t = nowTitle(s), a = artFor(s);
+  const s = visStatus.value, t = nowTitle(s), a = artFor(s);
   return (
     <div style="margin:0 10px 8px;border-radius:14px;background:#1b1b1d;border:1px solid #2a2a2c;display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:10px;align-items:center;padding:8px;flex-shrink:0">
       <button onClick={openFull} aria-label="Åpne spilleren" style={`width:44px;height:44px;border-radius:8px;border:none;background:${a.bg};cursor:pointer;padding:0`} />
       <button onClick={openFull} data-testid="mini" style="border:none;background:none;cursor:pointer;text-align:left;padding:0;display:flex;flex-direction:column;gap:1px;min-width:0">
-        <span style="font-family:'IBM Plex Mono',monospace;font-size:9.5px;color:#8b8b86;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{groupLabel()} · {PRODUCT_LABEL[product.value]}</span>
+        <span style="font-family:'IBM Plex Mono',monospace;font-size:9.5px;color:#8b8b86;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{lyMaal.value ? '▸ ' + lyMaal.value.name + ' · Lyrion' : groupLabel() + ' · ' + PRODUCT_LABEL[product.value]}</span>
         <span style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{t.title}</span>
         <span style="font-size:11px;color:#8b8b86;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{t.album ? [t.sub, t.album].filter(Boolean).join(' · ') : t.sub}</span>
       </button>
-      <button onClick={playPause} aria-label="Spill/pause" data-testid="mini-pp" style="width:40px;height:40px;border-radius:50%;border:none;background:transparent;color:#f2f2ee;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0"><PP playing={!!s?.playing} size={22} /></button>
+      <button onClick={spillPause} aria-label="Spill/pause" data-testid="mini-pp" style="width:40px;height:40px;border-radius:50%;border:none;background:transparent;color:#f2f2ee;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0"><PP playing={!!s?.playing} size={22} /></button>
     </div>
   );
 }
@@ -229,7 +230,7 @@ function PP({ playing, size }: { playing: boolean; size: number }) {
 const ALL_INPUTS: InputId[] = ['airplay', 'bt', 'aux', 'radio', 'usb', 'spotify'];
 const SRC_NAME: Record<InputId, string> = { airplay: 'AirPlay', bt: 'Blåtann', aux: 'AUX', aux2: 'AUX 2', radio: 'Radio', usb: 'USB-lyd', spotify: 'Spotify', plex: 'Plex', roon: 'Roon' };
 export function FullSheet() {
-  const s = status.value, t = nowTitle(s), a0 = artFor(s);
+  const s = visStatus.value, t = nowTitle(s), a0 = artFor(s);
   const [dy, setDy] = useState(0);
   const start = useRef<number | null>(null), body = useRef<HTMLDivElement>(null), cur = useRef(0);
   const down = (e: PointerEvent) => {
@@ -241,7 +242,7 @@ export function FullSheet() {
   const up = () => { if (start.current === null) return; start.current = null; if (cur.current > 90) closeFull(); cur.current = 0; setDy(0); };
   const eq = eqActiveProfile();
   const nd = libNow(s);
-  const input = s?.input ?? 'airplay', live = input === 'radio' && !nd, ext = input === 'aux' || input === 'aux2' || input === 'usb';
+  const input = s?.input ?? 'airplay', ly = s?.source === 'lyrion' && !!s.source_label, live = input === 'radio' && !nd && !ly, ext = input === 'aux' || input === 'aux2' || input === 'usb';
   const station = s?.radio_now?.name || s?.station || '';
   const big = live ? station || t.title : nd ? nd.title : t.title;
   const kicker = live ? 'RADIO' + (s?.radio_now?.genre ? ' · ' + s.radio_now.genre.toUpperCase() : '') : input === 'aux' || input === 'aux2' ? 'AUX' : input === 'usb' ? 'USB-LYD' : nd ? (nd.artist + ' · ' + nd.album).toUpperCase() : (t.sub || '').toUpperCase();
@@ -251,12 +252,12 @@ export function FullSheet() {
   const tick = useTick(s?.playing && !a.img && !queueOpen.value ? 140 : 0);
   const viz = Array.from({ length: 12 }, (_, i) => { const e = eq[Math.min(4, Math.floor(i / 2.4))] ?? 0, v = s?.playing ? 0.35 + 0.55 * Math.abs(Math.sin(tick * 0.45 + i * 0.9) * Math.sin(tick * 0.21 + i)) : 0.06; return { h: Math.max(4, Math.min(100, v * 100 + e * 2.5)), o: s?.playing ? 1 : 0.35 }; });
   const dur = nd ? nd.duration : s?.duration ?? 0, pos = Math.min(s?.position ?? 0, dur || 0);
-  const quality = live ? 'DIREKTE' : nd ? [nd.suffix?.toUpperCase(), nd.samplingRate ? (nd.samplingRate / 1000).toString().replace('.', ',') + ' kHz' : nd.bitRate ? nd.bitRate + ' kbps' : ''].filter(Boolean).join(' · ') : input === 'airplay' ? 'ALAC · 44,1 kHz' : input === 'aux' || input === 'aux2' ? 'ANALOG' : input === 'usb' ? 'USB-LYD' : input === 'spotify' ? 'OGG VORBIS' : input === 'plex' ? 'PLEXAMP' : '';
-  const srcName = nd ? LIB_NAME[lsvc.value ?? 'nd'] : SRC_NAME[input] ?? 'AirPlay';
+  const quality = ly ? 'LYRION' : live ? 'DIREKTE' : nd ? [nd.suffix?.toUpperCase(), nd.samplingRate ? (nd.samplingRate / 1000).toString().replace('.', ',') + ' kHz' : nd.bitRate ? nd.bitRate + ' kbps' : ''].filter(Boolean).join(' · ') : input === 'airplay' ? 'ALAC · 44,1 kHz' : input === 'aux' || input === 'aux2' ? 'ANALOG' : input === 'usb' ? 'USB-LYD' : input === 'spotify' ? 'OGG VORBIS' : input === 'plex' ? 'PLEXAMP' : '';
+  const srcName = nd ? LIB_NAME[lsvc.value ?? 'nd'] : ly ? s!.source_label! : SRC_NAME[input] ?? 'AirPlay';
   const list = s?.inputs?.length ? s.inputs : ALL_INPUTS;
   const off = !s || !s.power || ext;
-  const prev = () => { if (!libNext(-1)) void act(() => api.transport('previous')); };
-  const next = () => { if (!libNext(1)) void act(() => api.transport('next')); };
+  const prev = () => nesteForrige(-1);
+  const next = () => nesteForrige(1);
   const curName = station.toLowerCase();
   const icon = (d: string, sz = 20, fill = false) => <svg width={sz} height={sz} viewBox="0 0 24 24" fill={fill ? 'currentColor' : 'none'} stroke={fill ? 'none' : 'currentColor'} stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d={d} /></svg>;
   const rnd = 'width:40px;height:40px;border-radius:50%;border:none;background:transparent;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0';
@@ -315,18 +316,18 @@ export function FullSheet() {
           <span style="font-family:'IBM Plex Mono',monospace;font-size:10px;letter-spacing:0.06em;color:rgba(242,242,238,.7)">{quality}</span>
         </div>
         {!live && !ext && dur > 0 && (
-          <SeekBar pos={pos} dur={dur} seek={nd || canSeek(s) ? seekTo : null} variant="phone" />
+          <SeekBar pos={pos} dur={dur} seek={nd || canSeek(s) ? spol : null} variant="phone" />
         )}
         <div style="display:flex;align-items:center;justify-content:space-between;padding:0 2px">
           <button aria-label="Tilfeldig" disabled={!nd} title={nd ? 'Bland køen' : 'Ikke støttet av kilden'} onClick={() => { if (!nd) return; const rest = lq.value.filter((_, i) => i !== li.value).sort(() => Math.random() - 0.5); lq.value = [nd, ...rest]; li.value = 0; showToast('Køen er blandet'); }} style={rnd + `;color:rgba(242,242,238,.75);opacity:${nd ? 1 : 0.35}`}>{icon('M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5')}</button>
           <button aria-label="Forrige" disabled={off} onClick={prev} style="width:52px;height:52px;border-radius:50%;border:none;background:transparent;cursor:pointer;display:flex;align-items:center;justify-content:center;color:#f2f2ee;padding:0"><svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="5" width="2.4" height="14" rx="1" /><path d="M20 5.8v12.4a1 1 0 0 1-1.55.83L9.3 12.83a1 1 0 0 1 0-1.66l9.15-6.2A1 1 0 0 1 20 5.8z" /></svg></button>
-          <button aria-label={s?.playing ? 'Pause' : 'Spill'} data-testid="playpause" disabled={off} onClick={playPause} style="width:72px;height:72px;border-radius:50%;border:none;background:rgba(242,242,238,.14);color:#f2f2ee;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0"><PP playing={!!s?.playing} size={30} /></button>
+          <button aria-label={s?.playing ? 'Pause' : 'Spill'} data-testid="playpause" disabled={off} onClick={spillPause} style="width:72px;height:72px;border-radius:50%;border:none;background:rgba(242,242,238,.14);color:#f2f2ee;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0"><PP playing={!!s?.playing} size={30} /></button>
           <button aria-label="Neste" disabled={off} onClick={next} style="width:52px;height:52px;border-radius:50%;border:none;background:transparent;cursor:pointer;display:flex;align-items:center;justify-content:center;color:#f2f2ee;padding:0"><svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor"><rect x="17.6" y="5" width="2.4" height="14" rx="1" /><path d="M4 5.8v12.4a1 1 0 0 0 1.55.83l9.15-6.2a1 1 0 0 0 0-1.66l-9.15-6.2A1 1 0 0 0 4 5.8z" /></svg></button>
           <button aria-label="Gjenta" disabled title="Ikke støttet av kilden" style={rnd + ';color:rgba(242,242,238,.75);opacity:.35'}>{icon('M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4M21 13v2a3 3 0 0 1-3 3H3')}</button>
         </div>
         <div style="display:grid;grid-template-columns:auto minmax(0,1fr) 2.5ch;gap:12px;align-items:center">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#f2f2ee" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h3l5-4v14l-5-4H4zM16 9a4 4 0 0 1 0 6" /></svg>
-          <Slider value={localOn.value ? localVol.value : s?.volume ?? 0} label={localOn.value ? 'Volum på denne enheten' : 'Volum'} onCommit={localOn.value ? setLocalVol : setVolume} className="range white" />
+          <Slider value={localOn.value ? localVol.value : s?.volume ?? 0} label={localOn.value ? 'Volum på denne enheten' : 'Volum'} onCommit={localOn.value ? setLocalVol : volum} className="range white" />
           <span data-testid="vol" style="font-family:'IBM Plex Mono',monospace;font-size:12px;text-align:right;color:rgba(242,242,238,.7)">{localOn.value ? localVol.value : s?.volume ?? 0}</span>
         </div>
         <ListenHere compact />

@@ -9,7 +9,7 @@ import { vises } from '../lib/meny';
 import { Chip, PRODUCT_ICON, Slider, SrcCircle, Toggle } from '../components/ui';
 import { favs, favsLoaded, loadFavs, playFav } from '../lib/radio';
 import { ndConfigured } from '../lib/navidrome';
-import { Transport, artFor, nowTitle, sourceLine, subLine } from './player';
+import { Transport, artFor, nowTitle, sourceLine, subLine, visStatus } from './player';
 import { useRooms } from './phone';
 import { SpatialCard } from './advaudio';
 import { SpeakerCard } from './speakers';
@@ -123,7 +123,7 @@ function HomeBody({ wide = false }: { wide?: boolean }) {
 
 /** PC-hjem som dashbord: fliser i ulike størrelser (Nå spilles, Ditt system, Radiofavoritter, Lyd nå, Kilder, Nylig spilt). */
 function HomeWide() {
-  const s = status.value, t = nowTitle(s), a = artFor(s);
+  const s = status.value, vs = visStatus.value, t = nowTitle(vs), a = artFor(vs);
   const rooms = useRooms();
   const inputs = s?.inputs?.length ? s.inputs : ['airplay', 'bt', 'spotify', 'radio', 'aux', 'aux2', 'usb'];
   const services = SRC_ORDER.filter(([id]) => inputs.includes(id));
@@ -131,7 +131,7 @@ function HomeWide() {
   const libs: [string, string][] = [...(st0.ytmEn ? [['ytm', 'YouTube Music'] as [string, string]] : []), ...(st0.ndEn || ndConfigured() ? [['nd', 'Navidrome'] as [string, string]] : []), ...swLibs()].filter(([id]) => vises(id));
   const pickSrc = (id: InputId) => { if (id === 'radio') { go('radio'); return; } void act(() => api.input(id), { input: id }); openFull(); };
   const eqSrc = eqActiveSource.value, eq = st0.eq[eqSrc]?.eq ?? [0, 0, 0, 0, 0];
-  const live = s?.input === 'radio' && !s.source_label && s.playing;
+  const live = vs?.input === 'radio' && !vs.source_label && vs.playing;
   const rc = recent.value.slice(0, 8);
   const online2 = rooms.filter((x) => x.st).length;
   return (
@@ -140,11 +140,11 @@ function HomeWide() {
         <button class="now-cover" style={{ background: a.bg, color: a.ink }} onClick={() => go('play')} aria-label="Åpne spilleren">{!a.img && <span class="big">{t.title}</span>}</button>
         <div class="now-txt">
           <div class="col" style={{ gap: '8px', minWidth: 0 }}>
-            <span class="lbl">{live ? <span class="live">DIREKTE</span> : sourceLine(s).toUpperCase()}</span>
+            <span class="lbl">{live ? <span class="live">DIREKTE</span> : sourceLine(vs).toUpperCase()}</span>
             <h2 class="now-t">{t.title}</h2>
-            <span class="muted ellip2">{subLine(t) || sourceLine(s)}</span>
+            <span class="muted ellip2">{subLine(t) || sourceLine(vs)}</span>
           </div>
-          <Transport s={s} />
+          <Transport s={vs} />
         </div>
       </section>
       <section class="card t" style={{ gridColumn: 'span 2', gridRow: 'span 3' }}>
