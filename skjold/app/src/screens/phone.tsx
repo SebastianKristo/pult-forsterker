@@ -2,6 +2,7 @@
 // designfilen (samme mål, farger og tekster); dataene kommer fra forsterkeren (/api/status, /api/presets).
 import { swLibs } from '../lib/subwave';
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { signal } from '@preact/signals';
 import { type ComponentChildren } from 'preact';
 import { homeOrder, orderSources } from '../lib/homelayout';
 import { Boundary } from '../components/boundary';
@@ -33,19 +34,37 @@ const sel = (b: boolean) => ({ bd: b ? A : '#2e2e30', bg: b ? '#1c170d' : '#1414
 // ---------- rom (denne forsterkeren + andre appen kjenner) ----------
 export interface Room { key: string; base: string; name: string; product: Product; st: Status | null; active: boolean; enhet?: Enhet }
 export const activeKey = (): string => getBase() || location.origin;
+// Felles polling for alle som bruker useRooms (spillervelgeren, romkolonnen, Hjem, høyttalerknappen …): én runde per
+// intervall uansett hvor mange som viser rommene, og svarene deles – så et nytt panel ikke blinker «Ikke tilkoblet».
+const roomPeers = signal<{ base: string; name: string }[]>([]);
+const roomOthers = signal<Record<string, Status | null>>({});
+const polls = new Map<string, { n: number; t: number; fn: () => void }>();
+function useSharedPoll(key: string | null, fn: () => void, ms: number): void {
+  const p = key ? polls.get(key) : undefined;
+  if (p) p.fn = fn;   // siste versjon (samme nøkkel = samme liste)
+  useEffect(() => {
+    if (!key) return undefined;
+    let q = polls.get(key);
+    if (!q) {
+      const ny = { n: 0, t: 0, fn };
+      ny.t = everyVisible(() => ny.fn(), ms);
+      polls.set(key, ny); q = ny;
+      fn();
+    }
+    q.n++;
+    return () => { const x = polls.get(key); if (x && --x.n <= 0) { clearInterval(x.t); polls.delete(key); } };
+  }, [key]);
+}
 export function useRooms(): Room[] {
   const s = status.value, cur = getBase(), sid = stedId.value, ens = enheter.value, akt = aktivEnhet.value;
-  const [others, setOthers] = useState<Record<string, Status | null>>({});
+  const others = roomOthers.value;
   // Valgt sted: stedets enheter (status via relé, bare de som er online). Ellers: kjente enheter på LAN.
-  const [peers, setPeers] = useState<{ base: string; name: string }[]>([]);
   // Enhetene Skjold selv ser på nettet (mDNS), så S1/Touch/Node dukker opp uten at nettleseren har vært innom dem
-  useEffect(() => {
-    if (sid) return undefined;
-    let stop = false;
-    const hent = () => api.peers().then((r) => { if (!stop) setPeers((r.peers || []).map((p) => ({ base: p.base, name: p.navn || '' }))); }).catch(() => {});
-    void hent(); const t = everyVisible(hent, 20000);
-    return () => { stop = true; clearInterval(t); };
-  }, [sid, cur]);
+  const peerKey = sid ? null : 'peers|' + cur;
+  useSharedPoll(peerKey, () => {
+    api.peers().then((r) => { if (peerKey && polls.has(peerKey)) roomPeers.value = (r.peers || []).map((p) => ({ base: p.base, name: p.navn || '' })); }).catch(() => {});
+  }, 20000);
+  const peers = sid ? [] : roomPeers.value;
   const lan = (() => {
     const her = (b: string) => b === cur || b === location.origin || b.replace(/^https?:\/\//, '') === location.host;
     const out = peers.filter((p) => !her(p.base));
@@ -57,18 +76,15 @@ export function useRooms(): Room[] {
   const known: { base: string; name: string; product?: string; enhet?: Enhet; skip?: boolean }[] = sid
     ? ens.filter((e) => e.id !== akt).map((e) => ({ base: relayBase(sid, e.id), name: e.navn, product: e.produkt, enhet: e, skip: !e.online }))
     : lan;
-  const knownKey = known.map((d) => d.base + (d.skip ? '-' : '')).join(',');
-  useEffect(() => {
-    if (!known.length) return undefined;
-    let stop = false;
-    const poll = async () => {
+  const knownKey = known.length ? 'st|' + (sid ? 'r' : 'l') + '|' + known.map((d) => d.base + (d.skip ? '-' : '')).sort().join(',') : null;
+  useSharedPoll(knownKey, () => {
+    const key = knownKey;
+    void (async () => {
       const res: Record<string, Status | null> = {};
-      await Promise.all(known.map(async (d) => { if (d.skip) { res[d.base] = null; return; } try { res[d.base] = await api.statusAt(d.base, sid ? 5000 : 2500); if (!sid && res[d.base]) remember(d.base, res[d.base]!); } catch { res[d.base] = null; } }));
-      if (!stop) setOthers(res);
-    };
-    void poll(); const t = everyVisible(poll, sid ? 8000 : 5000);
-    return () => { stop = true; clearInterval(t); };
-  }, [knownKey]);
+      await Promise.all(known.map(async (d) => { if (d.skip) { res[d.base] = null; return; } try { res[d.base] = await api.statusAt(d.base, sid ? 5000 : 2500); if (!sid && res[d.base]) remember(d.base, res[d.base]!, false); } catch { res[d.base] = null; } }));
+      if (key && polls.has(key)) roomOthers.value = { ...roomOthers.value, ...res };
+    })();
+  }, sid ? 8000 : 5000);
   const me = sid ? ens.find((e) => e.id === akt) : undefined;
   return [
     { key: activeKey(), base: cur, name: deviceName.value, product: product.value, st: s, active: true, ...(me ? { enhet: me } : {}) },
@@ -382,8 +398,19 @@ function SongQueueSeg() {
 // ---------- Rom («Ditt system») ----------
 /** Volum på et annet rom (aktivt rom går via setVolume). */
 export async function setVolAt(base: string, v: number): Promise<void> {
-  try { const r = await fetch(base + '/api/volume', { credentials: credFor(base), method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ volume: v }) }); if (!r.ok) throw new Error(); }
-  catch { showToast('Fikk ikke kontakt med ' + base.replace(/^https?:\/\//, '')); }
+  // Vis det nye volumet med en gang (ellers hopper glideren tilbake til neste runde), og gi opp etter 6 s
+  const før = roomOthers.value[base];
+  if (før) roomOthers.value = { ...roomOthers.value, [base]: { ...før, volume: v } };
+  const ctl = new AbortController(), t = window.setTimeout(() => ctl.abort(), 6000);
+  try {
+    const r = await fetch(base + '/api/volume', { credentials: credFor(base), method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ volume: v }), signal: ctl.signal });
+    if (!r.ok) throw new Error();
+    const st = (await r.json().catch(() => null)) as Status | null;
+    if (st && typeof st.volume === 'number') roomOthers.value = { ...roomOthers.value, [base]: st };
+  } catch {
+    if (før) roomOthers.value = { ...roomOthers.value, [base]: før };
+    showToast('Fikk ikke kontakt med ' + base.replace(/^https?:\/\//, ''));
+  } finally { clearTimeout(t); }
 }
 
 export function RoomsPhone({ wide = false }: { wide?: boolean }) {
@@ -413,7 +440,7 @@ export function RoomsPhone({ wide = false }: { wide?: boolean }) {
               {([['sync', 'Samme musikk'], ['surround', 'Surround']] as const).map(([m, label]) => <button key={m} onClick={() => setMode(m)} style={`height:44px;border-radius:8px;border:none;background:${g.mode === m ? '#2a2112' : 'transparent'};color:${g.mode === m ? '#f0c46a' : '#c9c9c4'};font-size:13px;font-weight:600;cursor:pointer`}>{label}</button>)}
             </div>
             <span style="font-size:12px;color:#8b8b86;line-height:1.45;text-wrap:pretty">{surr ? 'Spillerne deler ett lydbilde i samme rom. Velg plassering for hver høyttaler. Tidsforsinkelse justeres automatisk.' : 'Samme musikk i alle rommene, synkronisert ned til millisekunder. Volum styres per rom.'}</span>
-            <span style="font-size:11px;color:#c9b48a;line-height:1.45">Gruppen lagres i appen. Synkronisert avspilling via Lyrion er ikke koblet til forsterkeren ennå.</span>
+            <span style="font-size:11px;color:#c9b48a;line-height:1.45">Rommene synkes av Lyrion via enheten du styrer. Roller og surround-oppsett lagres i appen.</span>
           </div>
         )}
         {rooms.map((r) => {

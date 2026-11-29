@@ -13,9 +13,20 @@ const KNOWN_KEY = 'skjold-known';
 export function knownDevices(): { base: string; name: string; product?: string }[] {
   try { return JSON.parse(localStorage.getItem(KNOWN_KEY) || '[]') as { base: string; name: string; product?: string }[]; } catch { return []; }
 }
-export function remember(base: string, st: Status): void {
-  const list = knownDevices().filter((d) => d.base !== base);
-  list.unshift({ base, name: st.name, ...(st.product ? { product: st.product } : {}) });
+/** Husk enheten. first = flytt den øverst (valgt nå); ellers oppdateres den der den står, og ingenting skrives
+ *  når den er uendret – romlista spør hvert 5. sekund, og rekkefølgen skal ikke hoppe for det. */
+export function remember(base: string, st: Status, first = true): void {
+  const all = knownDevices(), i = all.findIndex((d) => d.base === base);
+  const e = { base, name: st.name, ...(st.product ? { product: st.product } : {}) };
+  if (!first && i >= 0) {
+    const o = all[i]!;
+    if (o.name === e.name && (o.product ?? '') === (e.product ?? '')) return;
+    all[i] = e;
+    try { localStorage.setItem(KNOWN_KEY, JSON.stringify(all)); } catch { /* ignore */ }
+    return;
+  }
+  const list = all.filter((d) => d.base !== base);
+  list.unshift(e);
   try { localStorage.setItem(KNOWN_KEY, JSON.stringify(list.slice(0, 12))); } catch { /* ignore */ }
 }
 export function forget(base: string): void {

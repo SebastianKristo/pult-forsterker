@@ -368,7 +368,7 @@ export const EN_AUTO: Record<string, string> = {
   'Godfølelse': 'Feel-good',
   'Gratis nøkkel fra acoustid.org (AcoustID) eller audd.io (AudD, bedre for radio/live).': 'Free key from acoustid.org (AcoustID) or audd.io (AudD, better for radio/live).',
   'Gruppen lagres i appen. Synk-motoren under spiller i takt uten Lyrion.': 'The group is saved in the app. The sync engine underneath plays in time without Lyrion.',
-  'Gruppen lagres i appen. Synkronisert avspilling via Lyrion er ikke koblet til forsterkeren ennå.': 'The group is saved in the app. Synchronised playback via Lyrion isn\'t connected to the amplifier yet.',
+  'Rommene synkes av Lyrion via enheten du styrer. Roller og surround-oppsett lagres i appen.': 'Lyrion syncs the rooms via the device you control. Roles and surround setup are saved in the app.',
   'Gruppeoppsett ›': 'Group setup ›',
   'Grupper og surround ›': 'Groups and surround ›',
   'Grå: målt · gull: med korreksjon': 'Grey: measured · gold: with correction',
