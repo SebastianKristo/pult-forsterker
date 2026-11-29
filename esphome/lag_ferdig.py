@@ -51,7 +51,7 @@ KILDE = {"skjold-sensor": f"{NETT}/sensor/manifest.json", "skjold-sensor-lys": f
 def med_oppdatering(s: str, navn: str, versjon: str) -> str:
     """Legger til OTA fra nettsiden (http_request) og en «Fastvare»-oppdatering som sjekker manifestet hver 6. time.
     Prosjektversjonen settes til utgivelsen (skjold-v…), så oppdateringen vet hva som er installert."""
-    kilde = KILDE[max((k for k in KILDE if navn.startswith(k + "-") or navn.startswith(k + ".")), key=len)]   # mest presise (sensor-lys før sensor)
+    kilde = KILDE[max((k for k in KILDE if navn == k or navn.startswith(k + "-") or navn.startswith(k + ".")), key=len)]   # mest presise (sensor-lys før sensor)
     tls = "false" if re.search(r"^esp8266:", s, flags=re.M) else "true"   # ESP8266 kan ikke sjekke sertifikatet
     s, n = re.subn(r"^substitutions:\n", f'substitutions:\n  fastvare_kilde: {kilde}\n  fastvare_tls: "{tls}"\n', s, count=1, flags=re.M)
     if n != 1:
