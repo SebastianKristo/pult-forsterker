@@ -682,7 +682,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         Haptics.thump()
         val h = r.host; val pid = r.pid
         if (h != null) devSend("/api/transport", mapOf("action" to "playpause"), on = h)
-        else if (pid != null) lyrionCmd(pid, listOf("pause"))
+        else if (pid != null) lyrionCmd(pid, if (lyStats[pid]?.mode == "stop") listOf("play") else listOf("pause"))
     }
 
     /** Kildeikon-etikett for det som spiller (SourceGlyph). */
@@ -1409,7 +1409,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         val pid = actRoom.pid
         if (actLyrionOnly && pid != null) {
             when (action) {
-                "play" -> lyrionCmd(pid, listOf("pause", "0"))
+                // «pause 0» gjør ingenting når spilleren har stoppet (slutten av køen): da må det være «play»
+                "play" -> lyrionCmd(pid, if (activeLyrion?.mode == "stop") listOf("play") else listOf("pause", "0"))
                 "pause" -> lyrionCmd(pid, listOf("pause", "1"))
                 "next" -> lyrionCmd(pid, listOf("playlist", "index", "+1"))
                 "previous" -> lyrionCmd(pid, listOf("playlist", "index", "-1"))
