@@ -57,6 +57,8 @@ nonisolated enum Lyrion {
     struct PStatus: Sendable, Equatable {
         var mode = "", title = "", artist = "", album = "", cover = ""
         var volume = 0, duration = 0, time = 0
+        /// Plassen i spillerens kø (playlist_cur_index, -1 = ukjent) og antall låter i køen.
+        var index = -1, tracks = 0
         var syncMaster = ""
         var syncSlaves: [String] = []
         var playing: Bool { mode == "play" }
@@ -86,6 +88,8 @@ nonisolated enum Lyrion {
         s.volume = abs(num(r, "mixer volume"))
         s.time = Int((r["time"] as? NSNumber)?.doubleValue ?? 0)
         s.duration = Int((r["duration"] as? NSNumber)?.doubleValue ?? 0)
+        if r["playlist_cur_index"] != nil { s.index = num(r, "playlist_cur_index") }
+        s.tracks = num(r, "playlist_tracks")
         s.syncMaster = str(r, "sync_master")
         s.syncSlaves = str(r, "sync_slaves").split(separator: ",").map(String.init)
         if let t = list(r["playlist_loop"]).first {

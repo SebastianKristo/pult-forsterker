@@ -146,6 +146,14 @@ extension AppModel {
         }
     }
 
+    /// Tilbake i forgrunnen: hendelsesforbindelsen kan ha dødd i bakgrunnen uten feil (og hengt til tidsavbruddet
+    /// på 40 s). Koble til på nytt med en gang, og hent rommene.
+    func resumeLive() {
+        guard live, tasks["sse"] != nil else { return }
+        startEvents()
+        Task { [weak self] in await self?.pollSystem() }
+    }
+
     // MARK: Status → model
 
     func apply(_ st: DevStatus, host h: String) {
@@ -282,7 +290,8 @@ extension AppModel {
     func liveTransport(_ action: String) {
         if actLyrionOnly, let pid = actRoom.pid {
             switch action {
-            case "play": lyrionCmd(pid, ["pause", "0"])
+            // «pause 0» starter ikke en stoppet spiller (køen er ferdig eller stoppet fra Lyrion): da trengs «play»
+            case "play": lyrionCmd(pid, activeLyrion?.mode == "stop" ? ["play"] : ["pause", "0"])
             case "pause": lyrionCmd(pid, ["pause", "1"])
             case "next": lyrionCmd(pid, ["playlist", "index", "+1"])
             case "previous": lyrionCmd(pid, ["playlist", "index", "-1"])
@@ -296,17 +305,23 @@ extension AppModel {
     /// Volume with at most one request in flight; the newest value is sent when the previous answer arrives.
     func liveVolume(_ v: Int) {
         hold("vol", 1.2)
-        if actLyrionOnly, let pid = actRoom.pid { lyrionCmd(pid, ["mixer", "volume", "\(v)"]); return }
         volWant = v
         pumpVolume()
     }
 
+    /// Også et rent Lyrion-rom får bare én forespørsel om gangen: før gikk én JSON-RPC per dragbevegelse,
+    /// og en eldre verdi kunne komme fram sist.
     private func pumpVolume() {
-        guard !volBusy, let v = volWant, let h = activeHost else { return }
+        guard !volBusy, let v = volWant else { return }
+        var ly: (srv: String, pid: String)? = nil
+        if actLyrionOnly, let p = actRoom.pid, let srv = lyrionServer { ly = (srv: srv, pid: p) }
+        let h = activeHost
+        guard ly != nil || h != nil else { return }
         volWant = nil
         volBusy = true
-        Task { [weak self] in
-            _ = await DeviceLink.shared.send("/api/volume", ["volume": v], on: h)
+        Task { [weak self, ly] in
+            if let ly { await Lyrion.command(ly.srv, ly.pid, ["mixer", "volume", "\(v)"]) }
+            else if let h { _ = await DeviceLink.shared.send("/api/volume", ["volume": v], on: h) }
             guard let self else { return }
             self.volBusy = false
             self.hold("vol", 0.8)
@@ -317,18 +332,20 @@ extension AppModel {
     /// Same pump per room: while a room's bar is dragged the newest value follows as soon as the previous answer is in,
     /// so the volume changes in real time and an older value can never arrive last.
     func roomVolume(_ r: Room, _ v: Int) {
-        guard r.host != nil else { if let pid = r.pid { lyrionCmd(pid, ["mixer", "volume", "\(v)"]) }; return }
+        guard r.host != nil || r.pid != nil else { return }
         roomVolWant[r.id] = (v, r)
         pumpRoomVolume(r.id)
     }
 
     private func pumpRoomVolume(_ id: String) {
-        guard !roomVolBusy.contains(id), let w = roomVolWant[id], let h = w.1.host else { return }
-        let v = w.0
+        guard !roomVolBusy.contains(id), let w = roomVolWant[id] else { return }
+        let v = w.0, h = w.1.host, pid = w.1.pid, srv = lyrionServer
         roomVolWant[id] = nil
+        guard h != nil || (pid != nil && srv != nil) else { return }
         roomVolBusy.insert(id)
         Task { [weak self] in
-            _ = await DeviceLink.shared.send("/api/volume", ["volume": v], on: h)
+            if let h { _ = await DeviceLink.shared.send("/api/volume", ["volume": v], on: h) }
+            else if let pid, let srv { await Lyrion.command(srv, pid, ["mixer", "volume", "\(v)"]) }
             guard let self else { return }
             self.roomVolBusy.remove(id)
             self.pumpRoomVolume(id)
@@ -336,6 +353,12 @@ extension AppModel {
     }
 
     static let inputNames = ["airplay", "bt", "aux", "radio", "usb"]
+
+    /// Et rent Lyrion-rom (Squeezebox o.l.) har ingen innganger å bytte til.
+    func lyrionNoInputs() {
+        Haptics.warning()
+        showNotice(actRoom.name + " er en Lyrion-spiller uten innganger")
+    }
 
     func liveInput(_ i: Int) {
         hold("input", 2.5)
@@ -345,6 +368,7 @@ extension AppModel {
 
     /// Spotify Connect / UPnP from Kilder. Spotify is a real input on newer daemons; UPnP has no backend yet.
     func pickService(_ s: String) {
+        if actLyrionOnly && s == "spotify" { lyrionNoInputs(); return }   // dev er Skjold-enheten i et annet rom
         svc = s; input = 0; full = true
         guard live, s == "spotify", dev?.inputs.contains("spotify") == true else { return }
         hold("input", 2.5)
@@ -377,20 +401,41 @@ extension AppModel {
     /// Rommet er en ren Lyrion-spiller (Squeezebox, piCorePlayer …): låtene legges i spillerens egen kø i Lyrion
     /// (strømmeadressen fra Navidrome/Plex hentes av spilleren selv), så neste/forrige og slutten av låten går i Lyrion.
     /// Før gikk låten til Skjold-enheten, og Lyrion-spilleren fikk aldri noe å spille.
-    func lyrionPlayQueue(_ list: [Track], _ i: Int) {
-        guard let pid = actRoom.pid, let srv = lyrionServer else { return }
+    /// `same`: samme kø som sist (neste/forrige, trykk i køen). Ligger låten allerede i Lyrion-køen, hoppes det dit
+    /// med én kommando – før ble hele køen (opptil 100 låter) sendt på nytt for hvert trykk.
+    func lyrionPlayQueue(_ list: [Track], _ i: Int, same: Bool = false) {
+        guard let pid = actRoom.pid, let srv = lyrionServer, list.indices.contains(i) else { return }
         let tr = list[i]
         guard !tr.stream.isEmpty else { Haptics.warning(); return }
         hold("play", 4); hold("pos", 2)
         libStream = nil
         if !tr.cover.isEmpty { CoverStore.shared.set(tr.t, tr.cover); CoverStore.shared.set(tr.album, tr.cover) }
-        func title(_ x: Track) -> String { x.artist.isEmpty ? x.t : x.t + " – " + x.artist }
-        let rest = Array(list.dropFirst(i + 1).prefix(100)).filter { !$0.stream.isEmpty }.map { ($0.stream, title($0)) }
-        let first = (tr.stream, title(tr))
-        Task {
-            await Lyrion.command(srv, pid, ["playlist", "play", first.0, first.1])
-            for (u, t) in rest { await Lyrion.command(srv, pid, ["playlist", "add", u, t]) }
+        if same, lyQueuePid == pid, !held("lyq"), let p = lyQueue.firstIndex(of: tr) {
+            lyrionCmd(pid, ["playlist", "index", "\(p)"])
+            return
         }
+        func title(_ x: Track) -> String { x.artist.isEmpty ? x.t : x.t + " – " + x.artist }
+        let rest = Array(list.dropFirst(i + 1).filter { !$0.stream.isEmpty }.prefix(100))
+        lyQueue = [tr] + rest
+        lyQueuePid = pid
+        let items = lyQueue.map { ($0.stream, title($0)) }
+        // Én kø om gangen: et nytt trykk avbryter den forrige, så låter fra to køer ikke blandes i Lyrion
+        hold("lyq", 60)
+        run("lyq") { [weak self] in
+            for (n, it) in items.enumerated() {
+                if Task.isCancelled { return }
+                await Lyrion.command(srv, pid, ["playlist", n == 0 ? "play" : "add", it.0, it.1])
+            }
+            self?.holds["lyq"] = nil
+        }
+    }
+
+    /// Lyrion går videre i køen av seg selv: følg med, så «spilles nå» og køen viser riktig låt.
+    func syncLyrionQueue(_ pid: String, _ s: Lyrion.PStatus) {
+        guard lyQueuePid == pid, !lyQueue.isEmpty, let q = lq, svc != nil, !held("lyq"), !held("play"),
+              s.tracks == lyQueue.count, lyQueue.indices.contains(s.index),
+              let n = q.firstIndex(of: lyQueue[s.index]), n != li else { return }
+        li = n
     }
 
     /// Nettradio på en ren Lyrion-spiller: adressen spilles direkte i Lyrion (favorittene ligger på Skjold-enheten).
@@ -507,6 +552,16 @@ extension AppModel {
         var patch: [String: Any] = [k: val]
         if k == "name" { patch["nameCustom"] = ""; names["nameCustom"] = "" }
         let data = DeviceLink.json(patch)
+        if v is String {
+            // Tekstfelt: send når skrivingen stopper, ikke for hvert tegn (innlogginger deles også videre med de andre enhetene)
+            run("set-" + k) { [weak self] in
+                try? await Task.sleep(for: .milliseconds(700))
+                guard !Task.isCancelled else { return }
+                self?.hold("set-" + k, 3)
+                await DeviceLink.shared.sendRaw("/api/settings", data, on: h)
+            }
+            return
+        }
         Task { await DeviceLink.shared.sendRaw("/api/settings", data, on: h) }
     }
 
@@ -574,21 +629,46 @@ extension AppModel {
 
     // MARK: Rooms (Skjold devices + Lyrion players)
 
+    /// Enhetene og Lyrion-spillerne spørres samtidig: før ventet hver på den forrige, så én enhet som var av
+    /// (2,5 s tidsavbrudd hver) gjorde rommene trege å oppdatere.
     func pollSystem() async {
+        var probe: [(host: String, timeout: TimeInterval)] = []
         for k in devices where k.host != activeHost {
             if !stedId.isEmpty, stedEnheter.first(where: { $0.id == k.id })?.online == false { devStats[k.host] = nil; continue }
-            devStats[k.host] = await DeviceLink.status(at: k.host, timeout: HjemAPI.isRelay(k.host) ? 5 : 2.5)
+            probe.append((host: k.host, timeout: HjemAPI.isRelay(k.host) ? 5 : 2.5))
         }
+        var found: [(String, DevStatus?)] = []
+        await withTaskGroup(of: (String, DevStatus?).self) { g in
+            for p in probe {
+                g.addTask {
+                    let st = await DeviceLink.status(at: p.host, timeout: p.timeout)
+                    return (p.host, st)
+                }
+            }
+            for await r in g { found.append(r) }
+        }
+        for (h, st) in found where h != activeHost { devStats[h] = st }
         if let srv = lyrionServer, let ps = await Lyrion.players(srv) {
-            lyPlayers = ps
+            let ids = ps.filter(\.connected).map(\.id)
             var st: [String: Lyrion.PStatus] = [:]
-            for p in ps where p.connected { st[p.id] = await Lyrion.status(srv, p.id) }
+            await withTaskGroup(of: (String, Lyrion.PStatus?).self) { g in
+                for id in ids {
+                    g.addTask {
+                        let s = await Lyrion.status(srv, id)
+                        return (id, s)
+                    }
+                }
+                for await (id, s) in g { if let s { st[id] = s } }
+            }
+            guard lyrionServer == srv else { rebuildRooms(); return }   // byttet sted/enhet mens vi ventet
+            lyPlayers = ps
             lyStats = st
             if actLyrionOnly, let pid = actRoom.pid, let s = st[pid] {
                 if !held("vol") { vol = s.volume }
                 if !held("play") { playing = s.playing }
                 if !held("pos") { pos = s.time }
                 if !s.cover.isEmpty { CoverStore.shared.set(s.title, s.cover) }
+                syncLyrionQueue(pid, s)
             }
         }
         rebuildRooms()
@@ -651,14 +731,23 @@ extension AppModel {
 
     /// Room tile tapped / active room changed.
     func activate(_ r: Room) {
+        // Køen og kilden hører til rommet vi forlot: ellers ble låten derfra vist som «spilles nå» i et Lyrion-rom
+        lq = nil; svc = nil; libStream = nil
         if let h = r.host, h != activeHost {
             activeHost = h
             dev = nil
             link = .connecting
-            libStream = nil
             if let st = devStats[h] { apply(st, host: h) }
             startEvents()
             Task { [weak self] in await self?.loadPresets() }
+        } else if let h = r.host, let st = dev ?? devStats[h] {
+            // tilbake fra et Lyrion-rom til samme Skjold-enhet: vis enhetens status straks, ikke først ved neste endring
+            apply(st, host: h)
+        } else if r.host == nil, let pid = r.pid {
+            // rent Lyrion-rom: ingen inngang, og volum/spill fra Lyrion med en gang i stedet for verdiene fra forrige rom
+            input = 0; rTmp = nil
+            if LocalPlay.shared.on { LocalPlay.shared.stop() }
+            if let s = lyStats[pid] { vol = s.volume; playing = s.playing; pos = s.time }
         }
         setDev = r.id
     }

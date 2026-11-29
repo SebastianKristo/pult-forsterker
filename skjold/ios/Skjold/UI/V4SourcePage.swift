@@ -168,7 +168,7 @@ struct V4SourcePage: View {
         Haptics.thump()
         switch n {
         case "AirPlay": m.pickInput(0)
-        case "Blåtann": m.pickInput(1); if m.live { m.devSend("/api/bt", ["pairing": true]) }
+        case "Blåtann": m.pickInput(1); if m.live && !m.actLyrionOnly { m.devSend("/api/bt", ["pairing": true]) }
         case "UPnP/DLNA": m.pickService("upnp")
         case "Spotify": m.pickService("spotify")
         case "USB": m.pickInputName("usb")

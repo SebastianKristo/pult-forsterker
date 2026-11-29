@@ -279,6 +279,8 @@ extension AppModel {
         devStats = [:]
         link = h == nil ? .none : .connecting
         libStream = nil
+        // Lyrion-serveren hører til stedet vi forlot: ny adresse kommer i statusen fra den nye enheten
+        lyrionServer = nil; lyPlayers = []; lyStats = [:]
         rebuildRooms()
         if h != nil {
             startEvents()
