@@ -14,7 +14,10 @@ import urllib.parse
 
 from aiohttp import web
 
-SERVICES = ["ki-amp", "camilladsp", "shairport-sync", "squeezelite", "lyrion", "nqptp", "skjold-ui", "raspotify"]
+# Enhetsnavnene i systemd. Radiospilleren er ki-squeezelite (Debians egen squeezelite.service er maskert, og ble før
+# meldt som «Kjører ikke» på alle enheter), og Lyrion-serveren heter lyrionmusicserver.
+SERVICES = ["ki-amp", "camilladsp", "shairport-sync", "ki-squeezelite", "lyrionmusicserver", "nqptp", "skjold-ui", "raspotify"]
+OPTIONAL_SERVICES = ("raspotify", "lyrionmusicserver", "skjold-ui")   # finnes ikke på alle enheter
 ISSUE_URL = "https://github.com/SebastianKristo/pult-forsterker/issues/new"
 RANK = {"ok": 0, "advarsel": 1, "feil": 2}
 
@@ -89,7 +92,7 @@ def assess_pct(key, navn, used_pct, warn, err, hva):
 def assess_service(name, st):
     if st == "active":
         return item("svc:" + name, name, st, "ok", "Kjører.")
-    if st in ("", "unknown", "inactive") and name in ("raspotify", "lyrion", "skjold-ui"):
+    if st in ("", "unknown", "inactive") and name in OPTIONAL_SERVICES:
         return item("svc:" + name, name, st or "ikke installert", "ok", "Ikke i bruk på denne enheten.")
     if st == "failed":
         return item("svc:" + name, name, st, "feil", f"Tjenesten har krasjet. Se loggen: journalctl -u {name}")
