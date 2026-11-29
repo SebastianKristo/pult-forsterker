@@ -13,7 +13,7 @@ struct V4NowPlaying: View {
 
     private var info: ArtInfo { art(m.playerArt.key) }
     private var cover: CGFloat {
-        let base: CGFloat = wide ? 300 : 322
+        let base: CGFloat = wide ? 352 : 322   // iPad: omslaget fyller panelet (400 − 2 × 24)
         return ui.fm == "rooms" ? (base * 0.62).rounded() : base
     }
 
@@ -25,6 +25,11 @@ struct V4NowPlaying: View {
                 titleRow
                 if ui.fm == "rooms" { roomsPanel } else if ui.fm == "ctrl" { controls }
                 if ui.fm == "queue" { Spacer(minLength: 0) }
+                // iPad: køen under kontrollene når det er plass (panelet er høyt nok i stående format)
+                if wide && ui.fm == "ctrl" && m.v4Queue.count > 1 {
+                    ViewThatFits(in: .vertical) { queue; Color.clear.frame(height: 0) }
+                        .padding(.top, 8)
+                }
             }
             .padding(.horizontal, 24).padding(.top, 4)
             .frame(maxHeight: .infinity, alignment: .top)
