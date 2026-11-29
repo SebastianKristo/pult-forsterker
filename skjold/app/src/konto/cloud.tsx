@@ -3,6 +3,7 @@
 // på alle enheter du logger inn på.
 import { useEffect, useState } from 'preact/hooks';
 import { kall, S, visMelding, tid } from './felles';
+import { Avatar } from './nye';
 
 export interface Tjeneste { id: string; navn: string; url: string; type: string; notat: string; sted: string }
 interface Klient { id: string; navn: string; redirects: string[]; opprettet: number }
@@ -203,5 +204,164 @@ export function Apper() {
           <button onClick={() => void lag()} disabled={!navn.trim() || !redir.trim()} style={S.gull + ';align-self:flex-start'}>Lag app</button>
         </div>
       </div>
+    </div>);
+}
+
+// ---------- Skjold Cloud-dashbordet (hele siden, som iCloud og Google: fliser for konto, hjem, apper og tjenester) ----------
+
+export interface CloudKonto { epost: string; navn: string; bilde: string; tofa: { aktiv: boolean; passkeys: unknown[] } }
+
+/** En flis: tittel med ikon, valgfri lenke øverst til høyre og innhold. */
+function Widget({ tittel, under, ik, farge = '#f0c46a', lenke, children, kl = '' }: { tittel: string; under?: string; ik: string; farge?: string; lenke?: [string, string | (() => void)]; children: preact.ComponentChildren; kl?: string }) {
+  return (
+    <section class={'cw ' + kl}>
+      <header class="cw-h">
+        <span class="cw-ik" style={`background:${farge}22;border-color:${farge}55;color:${farge}`}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d={ik} /></svg></span>
+        <span style="flex:1;min-width:0"><b style="font-size:15.5px">{tittel}</b>{under && <><br /><span style={S.liten}>{under}</span></>}</span>
+        {lenke && (typeof lenke[1] === 'string' ? <a href={lenke[1]} class="cw-l">{lenke[0]}</a> : <button onClick={lenke[1]} class="cw-l">{lenke[0]}</button>)}
+      </header>
+      <div class="cw-b">{children}</div>
+    </section>);
+}
+
+/** En app i rutenettet (rund flis med etikett, som i Google sin appvelger). */
+function App({ navn, href, farge, ik, ny = false }: { navn: string; href: string; farge: string; ik: string; ny?: boolean }) {
+  return (
+    <a href={href} target={ny ? '_blank' : undefined} rel={ny ? 'noopener noreferrer' : undefined} class="ca">
+      <span class="ca-ik" style={`background:linear-gradient(145deg,${farge},${farge}aa)`}><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#0b0b0c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d={ik} /></svg></span>
+      <span class="ca-n">{navn}</span>
+    </a>);
+}
+
+function StatusRad({ t, skjold }: { t: Tjeneste; skjold: boolean }) {
+  const st = useStatus(t.url);
+  const farge = { sjekker: '#6b6b70', oppe: '#6fcf7f', nede: '#e8564a', lokal: '#8b8b86' }[st];
+  return (
+    <a href={t.url} target="_blank" rel="noopener noreferrer" class="cr">
+      <Ikon type={t.type} px={34} />
+      <span style="flex:1;min-width:0;display:flex;flex-direction:column"><b style="font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{t.navn}</b>
+        <span style={S.liten + ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis'}>{[t.sted, t.notat || vert(t.url)].filter(Boolean).join(' · ')}</span></span>
+      {skjold && <span class="mono" style="font-size:9.5px;letter-spacing:.08em;color:var(--gull)">SKJOLD-ID</span>}
+      <i title={{ sjekker: 'Sjekker', oppe: 'På nett', nede: 'Svarer ikke', lokal: 'Hjemmenettet' }[st]} style={`width:8px;height:8px;border-radius:4px;flex-shrink:0;background:${farge}`} />
+    </a>);
+}
+
+export function CloudDashbord({ konto, steder, admin, tilKonto }: { konto: CloudKonto; steder: StedKort[]; admin: boolean; tilKonto: (side: string) => void }) {
+  const [liste, setListe] = useState<Tjeneste[] | null>(null), [apper, setApper] = useState<Klient[]>([]);
+  const [skjema, setSkjema] = useState<Tjeneste | null>(null), [sok, setSok] = useState(''), [alle, setAlle] = useState(false), [rediger, setRediger] = useState(false);
+  const last = async () => {
+    try {
+      const [t, a] = await Promise.all([kall<{ tjenester: Tjeneste[] }>('GET', '/api/hjem/konto/tjenester'), kall<{ klienter: Klient[] }>('GET', '/api/hjem/konto/apper')]);
+      setListe(t.tjenester); setApper(a.klienter);
+    } catch (e) { visMelding((e as Error).message); setListe([]); }
+  };
+  useEffect(() => { void last(); }, []);
+  const lagreAlle = async (ny: Tjeneste[]) => {
+    try { const r = await kall<{ tjenester: Tjeneste[] }>('PUT', '/api/hjem/konto/tjenester', { tjenester: ny }); setListe(r.tjenester); setSkjema(null); visMelding('Lagret'); }
+    catch (e) { visMelding((e as Error).message); }
+  };
+  const tj = liste || [];
+  const skjoldOpphav = new Set(apper.flatMap((a) => a.redirects.map(opphav)));
+  const forst = (type: string) => tj.find((t) => t.type === type);
+  const musikk = forst('musikk'), media = forst('medier');
+  const navn = konto.navn || konto.epost.split('@')[0] || '';
+  const enheter = steder.reduce((a, x) => a + (x.enheter || 0), 0), paNett = steder.reduce((a, x) => a + (x.online || 0), 0);
+  const IK = {
+    hjem: 'M3 11l9-7 9 7M5 10v10h14V10M10 20v-5h4v5', konto: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',
+    sikker: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z', apper: 'M14 10a4 4 0 1 0-3.9 4.9L8 17v3h3v-2h2l1.2-1.2A4 4 0 0 0 14 10z',
+    valhalla: 'M4 20h16M6 20V9l6-5 6 5v11M10 20v-5h4v5', koble: 'M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1',
+    grid: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z', cloud: 'M7 18h10a4 4 0 0 0 .5-7.97A6 6 0 0 0 6 9.5 4.25 4.25 0 0 0 7 18z',
+  };
+  const appListe: { navn: string; href: string; farge: string; ik: string; ny?: boolean }[] = [
+    { navn: 'Skjold-hjem', href: '/', farge: '#f0c46a', ik: IK.hjem },
+    ...(musikk ? [{ navn: 'Musikk', href: musikk.url, farge: '#d9a441', ik: TYPER.musikk!.ik, ny: true }] : []),
+    ...(media ? [{ navn: 'Media', href: media.url, farge: '#b04a9a', ik: TYPER.medier!.ik, ny: true }] : []),
+    { navn: 'Konto', href: '/konto/?side=info', farge: '#3b6fd8', ik: IK.konto },
+    { navn: 'Sikkerhet', href: '/konto/?side=sikkerhet', farge: '#2f9e6e', ik: IK.sikker },
+    { navn: 'Apper', href: '/konto/?side=apper', farge: '#2fa39a', ik: IK.apper },
+    { navn: 'Koble til', href: '/koble', farge: '#e0952a', ik: IK.koble },
+    ...(admin ? [{ navn: 'Valhalla', href: '/valhalla/', farge: '#e8564a', ik: IK.valhalla }] : []),
+    ...tj.filter((t) => t !== musikk && t !== media).map((t) => ({ navn: t.navn, href: t.url, farge: (TYPER[t.type] ?? TYPER.annet!).farge, ik: (TYPER[t.type] ?? TYPER.annet!).ik, ny: true })),
+  ];
+  const treff = sok.trim() ? appListe.filter((a) => a.navn.toLowerCase().includes(sok.trim().toLowerCase())) : null;
+  const ny = (): Tjeneste => ({ id: '', navn: '', url: '', type: 'homelab', notat: '', sted: '' });
+  return (
+    <div class="cloud">
+      <header class="cloud-top">
+        <a href="/cloud" style="display:flex;align-items:center;gap:12px;text-decoration:none;color:var(--tekst)">
+          <span style="display:flex;gap:3px;align-items:flex-start;height:24px">{[12.6, 18.9, 24, 18.9, 12.6].map((h, i) => <i key={i} style={`width:4px;height:${h}px;border-radius:2px;background:${i === 2 ? 'var(--gull2)' : 'var(--tekst)'}`} />)}</span>
+          <span style="font-size:18px;font-weight:600;letter-spacing:.02em">Skjold <span style="font-weight:300;color:var(--gull)">Cloud</span></span></a>
+        <label class="cloud-sok"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4" /></svg>
+          <input value={sok} onInput={(e) => setSok(e.currentTarget.value)} placeholder="Finn en tjeneste" /></label>
+        <button class="cloud-rund" title="Alle apper" onClick={() => setAlle(!alle)}><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="5" r="2" /><circle cx="12" cy="5" r="2" /><circle cx="19" cy="5" r="2" /><circle cx="5" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="19" cy="12" r="2" /><circle cx="5" cy="19" r="2" /><circle cx="12" cy="19" r="2" /><circle cx="19" cy="19" r="2" /></svg></button>
+        <button onClick={() => tilKonto('hjem')} style="border:none;background:none;padding:0;cursor:pointer" title="Skjold-konto"><Avatar bilde={konto.bilde} navn={navn || konto.epost} px={38} /></button>
+      </header>
+
+      {treff || alle ? (
+        <div class="inn cloud-alle">
+          <h1 style="text-align:center;margin:10px 0 24px;font-size:30px">{treff ? 'Treff' : 'Alle apper og tjenester'}</h1>
+          <div class="ca-grid">{(treff || appListe).map((a) => <App key={a.navn + a.href} {...a} />)}</div>
+          {treff && !treff.length && <p style={S.liten + ';text-align:center'}>Ingen treff for «{sok}».</p>}
+        </div>
+      ) : (
+        <div class="inn cloud-grid">
+          <section class="cw cw-konto" style="grid-column:span 4">
+            <Avatar bilde={konto.bilde} navn={navn || konto.epost} px={92} />
+            <b style="font-size:22px;margin-top:10px">{navn}</b>
+            <span style={S.liten + ';font-size:13px'}>{konto.epost}</span>
+            <span class="mono" style="font-size:10.5px;letter-spacing:.16em;color:var(--gull);margin-top:6px">SKJOLD-KONTO</span>
+            <span style={`font-size:12.5px;margin-top:10px;color:${konto.tofa.aktiv ? 'var(--gronn)' : 'var(--gull)'}`}>{konto.tofa.aktiv ? '✓ Totrinnsbekreftelse er på' : 'Slå på totrinnsbekreftelse ›'}</span>
+            <button onClick={() => tilKonto(konto.tofa.aktiv ? 'hjem' : 'sikkerhet')} class="cw-l" style="margin-top:12px">Administrer konto</button>
+          </section>
+
+          <Widget kl="span8" tittel="Skjold-hjem" under={`${steder.length} hjem · ${enheter} enheter · ${paNett} på nett`} ik={IK.hjem} lenke={['Åpne', '/']}>
+            <div class="cw-hjem">
+              {steder.map((s) => (
+                <a key={s.id} href="/" class="cw-sted">
+                  <span style="display:flex;align-items:center;gap:8px"><i style={`width:8px;height:8px;border-radius:4px;background:${s.online ? 'var(--gronn)' : '#6b6b70'}`} /><b>{s.navn}</b></span>
+                  <span style={S.liten}>{s.rolle === 'eier' ? 'Du eier' : 'Delt med deg'}</span>
+                  <span style="font-size:26px;font-weight:600;margin-top:auto">{s.online}<span style="font-size:14px;color:var(--demp);font-weight:400"> / {s.enheter} enheter</span></span>
+                </a>))}
+              {!steder.length && <span style={S.liten}>Ingen hjem ennå. <a href="/konto/?side=deling">Lag et hjem</a></span>}
+            </div>
+          </Widget>
+
+          <Widget kl="span4" tittel="Apper" ik={IK.grid} lenke={['Alle', () => setAlle(true)]}>
+            <div class="ca-grid liten">{appListe.slice(0, 9).map((a) => <App key={a.navn + a.href} {...a} />)}</div>
+          </Widget>
+
+          <Widget kl="span8" tittel="Tjenester" under={liste ? `${tj.length} tjenester · homelab, backup, musikk og medier` : 'Henter …'} ik={IK.cloud} lenke={['Legg til', () => setSkjema(ny())]}>
+            {liste && !tj.length ? (
+              <div style="display:flex;flex-direction:column;gap:10px;align-items:flex-start">
+                <span style={S.liten + ';font-size:13.5px'}>Legg inn Proxmox, backupen på hytta, Skjold Musikk, Skjold Media og resten – du ser alt her, og om det svarer.</span>
+                <span style="display:flex;gap:8px;flex-wrap:wrap"><button onClick={() => setSkjema(ny())} style={S.gull}>Legg til en tjeneste</button><a href="/koble" style={S.knapp + ';display:inline-flex;align-items:center;text-decoration:none;color:var(--tekst)'}>Koble til en server med kode</a></span>
+              </div>
+            ) : (
+              <div class="cr-liste">{tj.map((t) => rediger
+                ? <button key={t.id} class="cr" style="border:1px dashed rgba(240,196,106,.4);background:none;cursor:pointer;font:inherit;text-align:left" onClick={() => setSkjema(t)}><Ikon type={t.type} px={34} /><span style="flex:1;min-width:0"><b style="font-size:14px">{t.navn}</b><br /><span style={S.liten}>Trykk for å endre eller fjerne</span></span></button>
+                : <StatusRad key={t.id} t={t} skjold={skjoldOpphav.has(opphav(t.url))} />)}</div>
+            )}
+          </Widget>
+
+          <Widget kl="span12" tittel="Administrasjon" under="Brukere, tilgang og innstillinger for Skjold Cloud, Skjold Musikk og Skjold Media" ik={IK.sikker} farge="#e8564a">
+            <div class="cw-admin">
+              {admin && <a href="/valhalla/" class="cw-adm"><b>Skjold Cloud</b><span style={S.liten}>Valhalla: alle kontoer, hjem, enheter, logg og vedlikehold</span></a>}
+              <a href="/konto/?side=apper" class="cw-adm"><b>Tilkoblede apper</b><span style={S.liten}>«Logg inn med Skjold»: apper du har godkjent og egne apper ({apper.length})</span></a>
+              <a href="/konto/?side=sikkerhet" class="cw-adm"><b>Sikkerhet</b><span style={S.liten}>Passkeys, kodeapp, påloggede enheter og aktivitet</span></a>
+              {musikk ? <a href={musikk.url} target="_blank" rel="noopener noreferrer" class="cw-adm"><b>Skjold Musikk</b><span style={S.liten}>Brukere, kilder (Navidrome, Jellyfin, Plex) og Yubal – i Musikk under Innstillinger</span></a>
+                : <button onClick={() => setSkjema({ ...ny(), navn: 'Skjold Musikk', type: 'musikk', url: 'https://' })} class="cw-adm"><b>Skjold Musikk</b><span style={S.liten}>Legg til serveren for å administrere den herfra</span></button>}
+              {media ? <a href={media.url} target="_blank" rel="noopener noreferrer" class="cw-adm"><b>Skjold Media</b><span style={S.liten}>Brukere, bibliotek og Skjold-ID – i Media under Innstillinger</span></a>
+                : <a href="/koble" class="cw-adm"><b>Skjold Media</b><span style={S.liten}>Koble til serveren med koden som vises i Media</span></a>}
+            </div>
+          </Widget>
+        </div>
+      )}
+      <div style="display:flex;justify-content:center;gap:10px;padding:8px 0 40px">
+        <button onClick={() => setSkjema(ny())} class="cloud-pille">+ Legg til tjeneste</button>
+        <button onClick={() => { setAlle(false); setSok(''); setRediger(!rediger); }} class="cloud-pille" style={rediger ? 'background:var(--gull);color:#0b0b0c;border-color:var(--gull)' : ''}>{rediger ? 'Ferdig' : 'Tilpass'}</button>
+      </div>
+      {skjema && <Skjema t={skjema} avbryt={() => setSkjema(null)}
+        lagre={(t) => void lagreAlle(t.id ? tj.map((x) => (x.id === t.id ? t : x)) : [...tj, t])}
+        slett={skjema.id ? () => void lagreAlle(tj.filter((x) => x.id !== skjema.id)) : undefined} />}
     </div>);
 }

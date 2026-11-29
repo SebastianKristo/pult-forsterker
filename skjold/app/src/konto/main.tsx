@@ -8,7 +8,7 @@ import './konto.css';
 import { kall, S, melding, visMelding } from './felles';
 import { Aktivitet, Avatar, BildeKutt, GodkjennHer, GodkjennVarsel, Nokler, Okter, harWebauthn, loggInnMedNokkel, type Nokkel } from './nye';
 import { VedlikeholdBanner, type Vedlikehold } from '../lib/vedlikehold';
-import { Apper, Cloud } from './cloud';
+import { Apper, CloudDashbord } from './cloud';
 
 interface Meg { epost: string; valhalla: boolean; eier: boolean; tofa: boolean; tofaOk: boolean; vedlikehold?: Vedlikehold | null; som?: { admin: string; utloper: number } }
 interface Sted { id: string; navn: string; rolle: 'eier' | 'medlem'; enheter: number; online: number; medlemmer?: string[] }
@@ -126,7 +126,7 @@ function App() {
       if (m.tofa && !m.tofaOk) return;
       // «Logg inn med Skjold»: tilbake til appen som ba om innlogging når økten er bekreftet
       const neste = qs.get('neste');
-      if (neste && neste.startsWith('/oauth/authorize?')) { location.href = neste; return; }
+      if (neste && (neste.startsWith('/oauth/authorize?') || neste.startsWith('/koble'))) { location.href = neste; return; }
       const [kk, ss] = await Promise.all([kall<Konto>('GET', '/api/hjem/konto'), kall<Sted[]>('GET', '/api/hjem/steder')]);
       setK(kk); setSteder(ss); setNavn(kk.navn);
     } catch (e) { const d = (e as { data?: { vedlikehold?: Vedlikehold } }).data; if (d?.vedlikehold) setVh(d.vedlikehold); else setFeil((e as Error).message); }
@@ -139,6 +139,10 @@ function App() {
   if (meg?.tofa && !meg.tofaOk) return <Bekreft ferdig={() => void last()} v={vh} />;
   if (vh?.aktiv && !k) return <div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:20px"><Logo k={1.3} /><div style="max-width:560px;width:100%"><VedlikeholdBanner v={vh} /></div></div>;
   if (!meg || !k) return <div style="min-height:100vh;display:flex;align-items:center;justify-content:center"><Logo k={1.3} /></div>;
+  // Skjold Cloud: egen side med fliser (konto, hjem, apper, tjenester, administrasjon)
+  if (side === 'cloud') return (<>
+    <CloudDashbord konto={k} steder={steder} admin={meg.valhalla} tilKonto={(s) => setSide(s)} />
+    <GodkjennVarsel /><Melding t={msg} /></>);
   const fornavn = (k.navn || k.epost.split('@')[0] || '').split(' ')[0];
   const MENY: [string, string, string][] = [['hjem', 'Oversikt', 'M3 11l9-7 9 7M5 10v10h14V10'], ['info', 'Personlig info', 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0'], ['sikkerhet', 'Sikkerhet', 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z'], ['deling', 'Hjem og deling', 'M4 10l8-6 8 6v10H4zM9 20v-6h6v6'], ['cloud', 'Skjold Cloud', 'M7 18h10a4 4 0 0 0 .5-7.97A6 6 0 0 0 6 9.5 4.25 4.25 0 0 0 7 18z'], ['apper', 'Tilkoblede apper', 'M14 10a4 4 0 1 0-3.9 4.9L8 17v3h3v-2h2l1.2-1.2A4 4 0 0 0 14 10zM15.5 8.5h.01'], ['data', 'Data og personvern', 'M4 6h16v12H4zM4 10h16']];
   const lagHjem = async () => { try { await kall('POST', '/api/hjem/steder', { navn: nyttHjem.trim() || 'Hjem' }); setNyttHjem(''); visMelding('Hjemmet er laget'); await last(); } catch (e) { visMelding((e as Error).message); } };
@@ -172,7 +176,6 @@ function App() {
       </div>
     </div>);
   else if (side === 'sikkerhet') innhold = <Sikkerhet k={k} last={() => void last()} />;
-  else if (side === 'cloud') innhold = <Cloud steder={steder} />;
   else if (side === 'apper') innhold = <Apper />;
   else if (side === 'deling') innhold = (
     <div class="inn" style="display:flex;flex-direction:column;gap:18px">

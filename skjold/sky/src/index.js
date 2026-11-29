@@ -272,6 +272,9 @@ export default {
     if (p.startsWith("/.well-known/") || p.startsWith("/oauth/")) return oidc(req, env, url);
     // --- Skjold Cloud-dashbordet ligger på kontosiden ---
     if (p === "/cloud" || p === "/cloud/") return new Response(null, { status: 302, headers: { location: "/konto/?side=cloud" } });
+    // --- Skjold Cloud: koble en server med kode (/api/cloud/* uten Access, /koble bak Access) ---
+    if (p.startsWith("/api/cloud/")) return cloudApi(req, env, url);
+    if (p === "/koble" || p === "/koble/") return kobleSide(req, env, url);
 
     // --- brukere (bak Access) ---
     if (p === "/api/hjem" || p.startsWith("/api/hjem/") || p === "/api/valhalla" || p.startsWith("/api/valhalla/")) {
@@ -2069,6 +2072,7 @@ export class Register extends DurableObject {
     const b = await lesJson(req);
     const st = this.ctx.storage, naa = Math.floor(Date.now() / 1000);
     if (sti.startsWith("/oidc/")) { const r = await oidcRegister(st, sti, b); if (r) return r; }
+    if (sti.startsWith("/cloud/")) { const r = await cloudRegister(st, sti, b); if (r) return r; }
     if (sti === "/bruker") {
       const e = String(b.epost || "").toLowerCase();
       const k = (await st.get("k:" + e)) || { forst: naa, sist: 0, sperret: false, admin: false };
@@ -2494,5 +2498,199 @@ async function oidcRegister(st, sti, b) {
   }
   if (sti === "/oidc/sub-sett") { await st.put("oidc-sub:" + b.sub, b.epost); return json({ ok: true }); }
   if (sti === "/oidc/sub-hent") return json({ epost: (await st.get("oidc-sub:" + String(b.sub || ""))) || "" });
+  return null;
+}
+
+// ---------- Skjold Cloud: koble en server med kode (som innlogging på TV, RFC 8628-stil) ----------
+// Serveren (f.eks. Skjold Media) ber om en kode (/api/cloud/pair/start) og viser den med QR. Brukeren godkjenner på
+// /koble. Da lages innloggingsappen (OIDC-klient), flisen i Skjold Cloud og serverens egen nøkkel, og serveren henter
+// alt med /api/cloud/pair/poll – ingen kopiering. Etterpå holder serveren adressene oppdatert (PUT /api/cloud/servers/<id>).
+// /api/cloud/* kalles uten nettleser og må slippes forbi Access; /koble ligger bak Access som resten.
+const KOBLE_SEK = 600, KOBLE_INTERVALL = 3, KOBLE_MAKS_PER_TIME = 20;
+const SERVERTYPER = { "skjold-media": { navn: "Skjold Media", type: "medier" }, "skjold-musikk": { navn: "Skjold Musikk", type: "musikk" } };
+const gyldigUrl = (u) => { try { const x = new URL(String(u)); return /^https?:$/.test(x.protocol) && !x.username && !x.password; } catch { return false; } };
+
+/** Rens det serveren melder om seg selv (start og oppdatering). Gir feiltekst eller verdiene. */
+function serverInfo(b) {
+  const kind = String(b.kind || "").toLowerCase();
+  if (!/^[a-z0-9-]{2,30}$/.test(kind)) return { feil: "kind mangler eller er ugyldig" };
+  const name = String(b.name || SERVERTYPER[kind]?.navn || kind).trim().slice(0, 60);
+  const version = String(b.version || "").slice(0, 30);
+  const urls = b.urls || {};
+  const remote = urls.remote ? String(urls.remote) : "";
+  if (remote && !gyldigUrl(remote)) return { feil: "ugyldig urls.remote" };
+  const local = (Array.isArray(urls.local) ? urls.local : []).map(String).slice(0, 5);
+  if (local.some((u) => !gyldigUrl(u))) return { feil: "ugyldig adresse i urls.local" };
+  const redirects = (Array.isArray(b.redirect_uris) ? b.redirect_uris : []).map(String).slice(0, 10);
+  const ugyldig = redirects.find((r) => !gyldigRedirect(r));
+  if (ugyldig) return { feil: "ugyldig redirect_uri: " + ugyldig };
+  return { kind, name, version, urls: { remote, local }, redirect_uris: redirects };
+}
+
+/** Flisen i Skjold Cloud for en koblet server (id = server_id). Legg til/oppdater, eller fjern med fjern=true. */
+async function cloudFlis(env, epost, srv, fjern = false) {
+  const k = kontoStub(env, epost);
+  const liste = (await (await intern(k, "/konto/tjenester", {})).json()).tjenester || [];
+  const uten = liste.filter((t) => t.id !== srv.id);
+  if (!fjern) {
+    const gml = liste.find((t) => t.id === srv.id);
+    const url = srv.urls.remote || srv.urls.local[0] || "";
+    if (url) uten.splice(gml ? liste.indexOf(gml) : uten.length, 0, { id: srv.id, navn: srv.name, url, type: SERVERTYPER[srv.kind]?.type || "annet",
+      notat: [SERVERTYPER[srv.kind]?.navn || srv.kind, srv.version].filter(Boolean).join(" ") + (srv.urls.remote && srv.urls.local[0] ? " · hjemme: " + new URL(srv.urls.local[0]).host : ""),
+      sted: gml ? gml.sted : "", server: true });
+  }
+  await intern(k, "/konto/tjenester-sett", { tjenester: uten.slice(0, 80) });
+}
+
+async function cloudApi(req, env, url) {
+  const p = url.pathname, reg = registerStub(env), iss = utsteder(env, url);
+  const svar = (data, status = 200) => json(data, status, { "cache-control": "no-store" });
+  if (p === "/api/cloud/pair/start" && req.method === "POST") {
+    const ip = await sha256hex("skjold-ip:" + (req.headers.get("cf-connecting-ip") || "lokal"));
+    const rl = await (await intern(reg, "/cloud/tell", { nokkel: "kp|" + ip, maks: KOBLE_MAKS_PER_TIME })).json();
+    if (!rl.ok) return svar({ error: "slow_down", error_description: "for mange forsøk – prøv igjen om en time" }, 429);
+    const info = serverInfo(await lesJson(req));
+    if (info.feil) return svar({ error: "invalid_request", error_description: info.feil }, 400);
+    const device_code = tilfeldig(40, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
+    const kode = tilfeldig(4, KODE_TEGN) + "-" + tilfeldig(4, KODE_TEGN);
+    const naa = Math.floor(Date.now() / 1000);
+    await intern(reg, "/cloud/kobling-ny", { device_code, kode, data: { ...info, status: "venter", exp: naa + KOBLE_SEK, laget: naa, poll: 0,
+      ip: req.headers.get("cf-connecting-ip") || "", land: (req.cf && req.cf.country) || "", by: (req.cf && req.cf.city) || "" } });
+    return svar({ device_code, user_code: kode, verification_uri: iss + "/koble", verification_uri_complete: iss + "/koble?kode=" + kode, expires_in: KOBLE_SEK, interval: KOBLE_INTERVALL });
+  }
+  if (p === "/api/cloud/pair/poll" && req.method === "POST") {
+    const b = await lesJson(req);
+    const r = await (await intern(reg, "/cloud/kobling-poll", { device_code: String(b.device_code || ""), intervall: KOBLE_INTERVALL })).json();
+    if (r.svar) return svar(r.svar, 200);
+    const status = r.error === "authorization_pending" ? 428 : r.error === "slow_down" ? 429 : 400;
+    return svar({ error: r.error }, status);
+  }
+  const m = /^\/api\/cloud\/servers\/(srv_[a-z0-9]+)$/.exec(p);
+  if (m) {
+    const basic = /^Basic\s+(.+)$/i.exec(req.headers.get("authorization") || "");
+    let id = "", hemmelighet = "";
+    try { [id, hemmelighet] = basic ? atob(basic[1].trim()).split(":") : []; } catch { /* ugyldig */ }
+    const srv = (await (await intern(reg, "/cloud/server-hent", { id: m[1] })).json()).server;
+    if (!srv || id !== m[1] || !hemmelighet || !likTid(await sha256hex(hemmelighet), srv.hemmelighet)) {
+      return new Response(JSON.stringify({ error: "invalid_client" }), { status: 401, headers: { "content-type": "application/json", "www-authenticate": 'Basic realm="Skjold Cloud"' } });
+    }
+    if (req.method === "PUT") {
+      const info = serverInfo({ kind: srv.kind, ...(await lesJson(req)) });
+      if (info.feil) return svar({ error: "invalid_request", error_description: info.feil }, 400);
+      const ny = { ...srv, name: info.name, version: info.version, urls: info.urls, sist: Math.floor(Date.now() / 1000) };
+      await intern(reg, "/cloud/server-lagre", { server: ny });
+      const k = (await (await intern(reg, "/oidc/klient-hent", { id: srv.client_id })).json()).klient;
+      if (k && info.redirect_uris.length) await intern(reg, "/oidc/klient-lagre", { klient: { ...k, navn: info.name, redirects: info.redirect_uris } });
+      await cloudFlis(env, srv.eier, ny);
+      return svar({ ok: true, server_id: srv.id });
+    }
+    if (req.method === "DELETE") {
+      await intern(reg, "/cloud/server-slett", { id: srv.id });
+      if (srv.client_id) await intern(reg, "/oidc/klient-slett", { id: srv.client_id });
+      await cloudFlis(env, srv.eier, srv, true);
+      await logg(env, "cloud_server_fjernet", srv.eier, { tekst: srv.name });
+      return svar({ ok: true });
+    }
+    return svar({ error: "method_not_allowed" }, 405);
+  }
+  return feil(404, "finnes ikke");
+}
+
+/** /koble: skriv inn eller bekreft koden fra serveren, og koble den til kontoen. */
+async function kobleSide(req, env, url) {
+  const reg = registerStub(env), iss = utsteder(env, url);
+  const q = req.method === "POST" ? new URLSearchParams(await req.text()) : url.searchParams;
+  const epost = await bruker(req, env);
+  if (!epost) return feilside("Logg inn på Skjold-hjem først, og prøv igjen.", 401);
+  const rolle = await kontoRolle(env, epost);
+  if (rolle.sperret) return feilside("Skjold-kontoen er sperret. Kontakt Skjold Lab.", 403);
+  const okt = await hentOkt(req, env, epost, rolle);
+  const medOkt = (r) => { if (okt.cookie) r.headers.append("set-cookie", okt.cookie); return r; };
+  const kode = String(q.get("kode") || "").toUpperCase().replace(/[^A-Z0-9]/g, "").replace(/^(.{4})(.{4})$/, "$1-$2");
+  if (!okt.bekreftet) {
+    const neste = "/koble" + (kode ? "?kode=" + encodeURIComponent(kode) : "");
+    return medOkt(html(side("Bekreft at det er deg", `<span class="m">SKJOLD CLOUD</span><h1>Bekreft at det er deg</h1><p>Kontoen din har totrinnsbekreftelse. Bekreft først, så kobler du til serveren.</p><a class="b" href="/konto/?neste=${encodeURIComponent(neste)}">Bekreft</a>`)));
+  }
+  const skjemaKode = (melding = "") => medOkt(html(side("Koble til Skjold Cloud", `<span class="m">SKJOLD CLOUD</span><h1>Koble til en server</h1>
+<p>Skriv inn koden som vises på serveren (for eksempel i Skjold Media under Innstillinger).</p>${melding ? `<p style="color:#e8564a">${esc(melding)}</p>` : ""}
+<form method="get" action="/koble" class="r" style="flex-direction:column"><input name="kode" autocomplete="off" autocapitalize="characters" placeholder="XXXX-XXXX" maxlength="9" style="height:52px;border-radius:14px;border:1px solid #2e2e30;background:#101011;color:#f2f2ee;font:600 22px 'IBM Plex Mono',monospace;letter-spacing:.16em;text-align:center"><button class="g">Fortsett</button></form>`)));
+  if (!/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(kode)) return skjemaKode(q.get("kode") ? "Koden har åtte tegn, for eksempel ABCD-EFGH." : "");
+  const k = (await (await intern(reg, "/cloud/kobling-kode", { kode })).json());
+  const naa = Math.floor(Date.now() / 1000);
+  if (!k.data || k.data.exp < naa) return skjemaKode("Koden er ukjent eller utløpt. Be serveren om en ny kode.");
+  if (k.data.status !== "venter") return skjemaKode("Denne koden er allerede brukt.");
+  const d = k.data, csrf = await oktSign(env, "koble|" + epost + "|" + kode + "|" + okt.sid);
+  if (req.method === "POST") {
+    const opphav = req.headers.get("origin");
+    if ((opphav && opphav !== url.origin) || !likTid(q.get("csrf") || "", csrf)) return feilside("Skjemaet var utløpt. Prøv igjen.", 403);
+    if (q.get("svar") !== "ja") {
+      await intern(reg, "/cloud/kobling-sett", { device_code: k.device_code, data: { ...d, status: "avvist" } });
+      await logg(env, "cloud_kobling_avvist", epost, { tekst: d.name });
+      return medOkt(html(side("Avvist", `<span class="m">SKJOLD CLOUD</span><h1>Avvist</h1><p>«${esc(d.name)}» ble ikke koblet til kontoen din.</p><a class="b" href="/cloud">Til Skjold Cloud</a>`)));
+    }
+    // Godkjent: serverens nøkkel, innloggingsappen og flisen i Skjold Cloud
+    const server_secret = "sks_" + tilfeldig(40, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
+    const srv = { id: "srv_" + tilfeldig(16, "abcdefghijklmnopqrstuvwxyz0123456789"), eier: epost, kind: d.kind, name: d.name, version: d.version, urls: d.urls,
+      hemmelighet: await sha256hex(server_secret), laget: naa, sist: naa, client_id: "" };
+    let oidcSvar = null;
+    if (d.redirect_uris.length) {
+      const client_secret = "skh_" + tilfeldig(40, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
+      const klient = { id: "skjold_" + tilfeldig(16, "abcdefghijklmnopqrstuvwxyz0123456789"), navn: d.name, eier: epost, redirects: d.redirect_uris,
+        hemmelighet: await sha256hex(client_secret), opprettet: naa, server: srv.id };
+      await intern(reg, "/oidc/klient-lagre", { klient });
+      await intern(reg, "/oidc/samtykke-sett", { epost, klient: klient.id, ja: true, scopes: ["openid", "profile", "email"] });
+      srv.client_id = klient.id;
+      oidcSvar = { issuer: iss, client_id: klient.id, client_secret };
+    }
+    await intern(reg, "/cloud/server-lagre", { server: srv });
+    await cloudFlis(env, epost, srv);
+    const sub = await oidcSub(env, epost);
+    await intern(reg, "/oidc/sub-sett", { sub, epost });
+    const konto = await oidcClaims(env, epost, sub, iss, ["profile", "email"]);
+    await intern(reg, "/cloud/kobling-sett", { device_code: k.device_code, data: { ...d, status: "godkjent",
+      svar: { server_id: srv.id, server_secret, oidc: oidcSvar, account: { sub, email: konto.email, name: konto.name, picture: konto.picture || null } } } });
+    await logg(env, "cloud_server_koblet", epost, { ...kilde(req), tekst: d.name });
+    return medOkt(html(side("Koblet til", `<span class="m">SKJOLD CLOUD</span><h1>«${esc(d.name)}» er koblet til</h1><p>Serveren fyller inn resten selv om noen sekunder.${oidcSvar ? " Du kan logge inn på den med Skjold-kontoen." : ""}</p><a class="b" href="/cloud">Til Skjold Cloud</a>`)));
+  }
+  const adr = [d.urls.remote, ...d.urls.local].filter(Boolean).map((u) => `<li>${esc(u)}</li>`).join("");
+  const fra = [d.by, d.land].filter(Boolean).join(", ") || d.ip;
+  return medOkt(html(side("Koble til Skjold Cloud", `<span class="m">SKJOLD CLOUD · ${esc(kode)}</span><h1>Koble «${esc(d.name)}» til kontoen din?</h1>
+<p>${esc(SERVERTYPER[d.kind]?.navn || d.kind)}${d.version ? " " + esc(d.version) : ""}${fra ? " · ba om koden fra " + esc(fra) : ""}</p>${adr ? `<ul>${adr}</ul>` : ""}
+<small>Serveren får en egen nøkkel${d.redirect_uris.length ? ", du kan logge inn på den med Skjold-kontoen," : ""} og vises i Skjold Cloud. Den får ikke tilgang til hjemmene eller enhetene dine. Koble bare til servere du kjenner.</small>
+<form method="post" action="/koble" class="r"><input type="hidden" name="kode" value="${esc(kode)}"><input type="hidden" name="csrf" value="${esc(csrf)}"><button name="svar" value="nei">Avvis</button><button class="g" name="svar" value="ja">Koble til</button></form>`)));
+}
+
+/** Registeret: koblingene (kode ↔ device_code), serverne og tellere. */
+async function cloudRegister(st, sti, b) {
+  const naa = Math.floor(Date.now() / 1000);
+  if (sti === "/cloud/tell") {
+    const k = "rl:" + b.nokkel + "|" + Math.floor(naa / 3600), n = ((await st.get(k)) || 0) + 1;
+    await st.put(k, n);
+    return json({ ok: n <= b.maks });
+  }
+  if (sti === "/cloud/kobling-ny") {
+    await st.put("cp:" + b.device_code, { ...b.data, kode: b.kode });
+    await st.put("cu:" + b.kode, b.device_code);
+    for (const [k, v] of await st.list({ prefix: "cp:", limit: 200 })) if (v.exp < naa - 600) { await st.delete(k); await st.delete("cu:" + v.kode); }
+    return json({ ok: true });
+  }
+  if (sti === "/cloud/kobling-kode") {
+    const device_code = await st.get("cu:" + String(b.kode || ""));
+    return json({ device_code: device_code || null, data: device_code ? (await st.get("cp:" + device_code)) || null : null });
+  }
+  if (sti === "/cloud/kobling-sett") { await st.put("cp:" + b.device_code, b.data); return json({ ok: true }); }
+  if (sti === "/cloud/kobling-poll") {
+    const k = "cp:" + String(b.device_code || ""), d = await st.get(k);
+    if (!d) return json({ error: "expired_token" });
+    if (d.exp < naa && d.status !== "godkjent") { await st.delete(k); await st.delete("cu:" + d.kode); return json({ error: "expired_token" }); }
+    if (d.status === "avvist") { await st.delete(k); await st.delete("cu:" + d.kode); return json({ error: "access_denied" }); }
+    if (d.status === "godkjent") { await st.delete(k); await st.delete("cu:" + d.kode); return json({ svar: d.svar }); }   // én gang
+    const sen = Date.now() - (d.poll || 0) < (b.intervall - 0.5) * 1000;
+    await st.put(k, { ...d, poll: Date.now() });
+    return json({ error: sen ? "slow_down" : "authorization_pending" });
+  }
+  if (sti === "/cloud/server-hent") return json({ server: (await st.get("sv:" + String(b.id || ""))) || null });
+  if (sti === "/cloud/server-lagre") { await st.put("sv:" + b.server.id, b.server); return json({ ok: true }); }
+  if (sti === "/cloud/server-slett") { await st.delete("sv:" + b.id); return json({ ok: true }); }
   return null;
 }
