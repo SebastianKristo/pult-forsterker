@@ -2627,7 +2627,12 @@ async function cloudApi(req, env, url) {
       if (b.enabled) {
         if (!tunnelPa(env)) return svar({ error: "unavailable", error_description: "fjerntilgang er ikke satt opp i Skjold Cloud" }, 503);
         if (!(await kontoRolle(env, srv.eier)).valhalla) return svar({ error: "forbidden", error_description: "fjerntilgang er bare for administratorer" }, 403);
-        const navn = String(b.name || srv.remote?.navn || navnForslag(srv.name)).toLowerCase();
+        const navn = tunnelNavnInn(srv.kind, b.name || srv.remote?.navn || tunnelnavnForslag(srv.kind, srv.name));
+        if (srv.remote && srv.remote.enabled && srv.remote.navn !== navn) {   // nytt navn, samme tunnel og token
+          try { await fjerntilgangNyttNavn(env, reg, srv, navn); } catch (e) { return svar({ error: "remote_failed", error_description: String(e.message || e) }, 400); }
+          await intern(reg, "/cloud/server-lagre", { server: srv });
+          await alleFliser(env, srv);
+        }
         if (srv.remote && srv.remote.enabled && srv.remote.navn === navn) {
           const token = await cf(env, "GET", "/accounts/" + env.CF_ACCOUNT_ID + "/cfd_tunnel/" + srv.remote.tunnel_id + "/token");
           return svar(remoteSvar(srv.remote, token));
@@ -2743,9 +2748,14 @@ async function kobleServer(env, reg, iss, epost, d, valg = {}, tidligere = null)
   if (valg.fjern) {
     // Automatisk kobling: prøv navnet, og så navn-2, navn-3 … hvis det er opptatt.
     const grunn = String(valg.navn || tunnelnavnForslag(d.kind, d.name)).toLowerCase().trim();
-    for (let n = 0; n < (valg.provFlere ? 5 : 1) && !tunnelToken; n++) {
-      try { tunnelToken = await fjerntilgangPa(env, reg, srv, n ? (grunn.slice(0, 27) + "-" + (n + 1)) : grunn); srv.remote.feil = undefined; }
-      catch (e) { srv.remote = { enabled: false, feil: String(e.message || e) }; if (!/opptatt/.test(String(e.message))) break; }
+    // Tjenesteeieren får det korte navnet (musikk.skjold-lab.com) når hen ikke har bedt om noe annet.
+    const kandidater = !valg.navn && (await kontoRolle(env, epost)).eier ? [KORT] : [];
+    kandidater.push(grunn);
+    if (valg.provFlere) for (let n = 2; n <= 5; n++) kandidater.push(grunn.slice(0, 27) + "-" + n);
+    for (const k of kandidater) {
+      if (tunnelToken) break;
+      try { tunnelToken = await fjerntilgangPa(env, reg, srv, k); srv.remote.feil = undefined; }
+      catch (e) { srv.remote = { enabled: false, feil: String(e.message || e) }; if (!/opptatt|forbeholdt/.test(String(e.message))) break; }
     }
   }
   await intern(reg, "/cloud/server-lagre", { server: srv });
@@ -2822,9 +2832,13 @@ const tunnelSone = (env) => String(env.MEDIA_TUNNEL_ZONE || "skjold-lab.com").to
 const TUNNEL_PREFIKS = { "skjold-media": "media", "skjold-skriv": "skriv", "skjold-notat": "notat", "skjold-bilder": "bilder",
   "skjold-musikk": "musikk", "skjold-stack": "stack" };
 const tunnelPrefiks = (kind) => TUNNEL_PREFIKS[kind] || "media";
-const tunnelVert = (env, navn, kind) => tunnelPrefiks(kind) + "-" + navn + "." + tunnelSone(env);
+/** Det korte navnet («@»): bare prefikset, f.eks. musikk.skjold-lab.com. Forbeholdt tjenesteeieren (OWNER_EMAILS). */
+const KORT = "@";
+const tunnelVert = (env, navn, kind) => (navn === KORT ? tunnelPrefiks(kind) : tunnelPrefiks(kind) + "-" + navn) + "." + tunnelSone(env);
 /** Nøkkelen navnet reserveres under. Skjold Media beholder den gamle (bare navnet), så eksisterende navn gjelder fortsatt. */
-const tunnelNokkel = (kind, navn) => (tunnelPrefiks(kind) === "media" ? navn : tunnelPrefiks(kind) + "/" + navn);
+const tunnelNokkel = (kind, navn) => (navn === KORT ? "kort/" + tunnelPrefiks(kind) : tunnelPrefiks(kind) === "media" ? navn : tunnelPrefiks(kind) + "/" + navn);
+/** Gjør om ønsket navn: tomt eller lik prefikset («musikk» for Musikk) betyr det korte navnet. */
+const tunnelNavnInn = (kind, navn) => { const n = String(navn || "").toLowerCase().trim(); return n === KORT || n === tunnelPrefiks(kind) ? KORT : n; };
 /** Forslag til navn ut fra servernavnet: små bokstaver, a–z, 0–9 og bindestrek. */
 const navnForslag = (s) => String(s || "").toLowerCase().normalize("NFKD").replace(/æ/g, "ae").replace(/ø/g, "o").replace(/å/g, "a")
   .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30) || "server";
@@ -2876,8 +2890,38 @@ const remoteSvar = (r, token) => (r && r.enabled ? { enabled: true, hostname: r.
 const callback = (url) => url.replace(/\/+$/, "") + "/api/auth/skjold/callback";
 
 /** Slå på (eller bytt navn) for en server: tunnel + DNS, adressen i /cloud og redirect-URI-en på innloggingsappen. */
-async function fjerntilgangPa(env, reg, srv, navn) {
+async function sjekkTunnelnavn(env, srv, navn) {
+  if (navn === KORT) { if (!(await kontoRolle(env, srv.eier)).eier) throw new Error("det korte navnet er forbeholdt eieren av Skjold Cloud"); return; }
   if (!gyldigTunnelnavn(navn)) throw new Error("navnet må være 3–30 tegn (a–z, 0–9, bindestrek) og ikke reservert");
+}
+/** Bytt navn på adressen uten ny tunnel: samme token, ny vert i ingress og DNS. Serveren trenger ikke gjøre noe. */
+async function fjerntilgangNyttNavn(env, reg, srv, navn) {
+  const gml = srv.remote;
+  if (!gml || !gml.enabled || !gml.tunnel_id) throw new Error("fjerntilgang er ikke på");
+  navn = tunnelNavnInn(srv.kind, navn);
+  if (navn === gml.navn) return;
+  await sjekkTunnelnavn(env, srv, navn);
+  const opptatt = (await (await intern(reg, "/cloud/tunnelnavn", { navn: tunnelNokkel(srv.kind, navn), server: srv.id })).json());
+  if (!opptatt.ok) throw new Error("navnet er opptatt");
+  const acct = "/accounts/" + env.CF_ACCOUNT_ID, vert = tunnelVert(env, navn, srv.kind);
+  let dns;
+  try {
+    await cf(env, "PUT", acct + "/cfd_tunnel/" + gml.tunnel_id + "/configurations", { config: { ingress: [{ hostname: vert, service: "http://" + (srv.upstream || "127.0.0.1") + ":" + (gml.port || srv.port || 7979) }, { service: "http_status:404" }] } });
+    dns = await cf(env, "POST", "/zones/" + (await cfSone(env)) + "/dns_records", { type: "CNAME", name: vert, content: gml.tunnel_id + ".cfargotunnel.com", proxied: true,
+      comment: "Skjold Cloud: " + srv.name + " (" + srv.id + ", " + srv.eier + ")" });
+  } catch (e) { await intern(reg, "/cloud/tunnelnavn-fri", { navn: tunnelNokkel(srv.kind, navn), server: srv.id }); throw e; }
+  if (gml.dns_id) await cf(env, "DELETE", "/zones/" + (await cfSone(env)) + "/dns_records/" + gml.dns_id).catch((e) => console.log("DNS", String(e)));
+  await intern(reg, "/cloud/tunnelnavn-fri", { navn: tunnelNokkel(srv.kind, gml.navn), server: srv.id });
+  srv.remote = { ...gml, navn, hostname: vert, url: "https://" + vert, dns_id: dns.id };
+  srv.urls = { ...srv.urls, remote: srv.remote.url };
+  if (srv.client_id) {
+    const k = (await (await intern(reg, "/oidc/klient-hent", { id: srv.client_id })).json()).klient;
+    if (k) await intern(reg, "/oidc/klient-lagre", { klient: { ...k, redirects: [callback(srv.remote.url), ...k.redirects.filter((x) => !x.startsWith(gml.url))].filter((x, i, a) => a.indexOf(x) === i).slice(0, 10) } });
+  }
+}
+async function fjerntilgangPa(env, reg, srv, navn) {
+  navn = tunnelNavnInn(srv.kind, navn);
+  await sjekkTunnelnavn(env, srv, navn);
   const opptatt = (await (await intern(reg, "/cloud/tunnelnavn", { navn: tunnelNokkel(srv.kind, navn), server: srv.id })).json());
   if (!opptatt.ok) throw new Error("navnet «" + navn + "» er opptatt");
   const gml = srv.remote && srv.remote.enabled ? srv.remote : null;
@@ -2962,6 +3006,17 @@ async function servereApi(req, env, epost, del, b) {
       return { epost: x.epost, navn: info.navn || "", bilde: info.bilde ? "ja" : "", rolle: x.rolle, lagtTil: x.lagtTil || srv.laget };
     })) });
   if (del === "/servere" && m === "GET") return json({ servere: await Promise.all((await mine()).map(vis)) });
+  // Bytt adressen (fjerntilgang) på en koblet server: samme tunnel, ny vert. «musikk» o.l. gir det korte navnet (eieren).
+  const ma = /^\/servere\/(srv_[a-z0-9]+)\/adresse$/.exec(del);
+  if (ma && m === "PUT") {
+    const srv = (await mine()).find((x) => x.id === ma[1]);
+    if (!srv) return feil(404, "ukjent server");
+    try { await fjerntilgangNyttNavn(env, reg, srv, b.navn); } catch (e) { return feil(400, String(e.message || e)); }
+    await intern(reg, "/cloud/server-lagre", { server: srv });
+    await alleFliser(env, srv);
+    await logg(env, "cloud_adresse_byttet", epost, { tekst: srv.name + " → " + srv.remote.hostname });
+    return json({ ok: true, hostname: srv.remote.hostname, url: srv.remote.url });
+  }
   const mm = /^\/servere\/(srv_[a-z0-9]+)\/medlemmer(?:\/(.+))?$/.exec(del);
   if (!mm) return feil(404, "finnes ikke");
   const srv = (await mine()).find((x) => x.id === mm[1]);

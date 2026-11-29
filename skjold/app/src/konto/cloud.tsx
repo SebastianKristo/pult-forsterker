@@ -315,10 +315,11 @@ function Autokobling() {
 }
 
 /** En app i rutenettet (rund flis med etikett, som i Google sin appvelger). */
-function App({ navn, href, farge, ik, ny = false }: { navn: string; href: string; farge: string; ik: string; ny?: boolean }) {
+function App({ navn, href, farge, ik, ny = false, logo }: { navn: string; href: string; farge: string; ik: string; ny?: boolean; logo?: string }) {
   return (
     <a href={href} target={ny ? '_blank' : undefined} rel={ny ? 'noopener noreferrer' : undefined} class="ca">
-      <span class="ca-ik" style={`background:linear-gradient(145deg,${farge},${farge}aa)`}><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#0b0b0c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d={ik} /></svg></span>
+      {logo ? <img class="ca-ik" src={'/logo/tjenester/' + logo + '.png'} alt="" style="object-fit:cover;background:#141415" />
+        : <span class="ca-ik" style={`background:linear-gradient(145deg,${farge},${farge}aa)`}><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#0b0b0c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d={ik} /></svg></span>}
       <span class="ca-n">{navn}</span>
     </a>);
 }
@@ -340,6 +341,17 @@ export function CloudDashbord({ konto, steder, admin, tilKonto }: { konto: Cloud
   const [liste, setListe] = useState<Tjeneste[] | null>(null), [apper, setApper] = useState<Klient[]>([]);
   const [skjema, setSkjema] = useState<Tjeneste | null>(null), [sok, setSok] = useState(''), [alle, setAlle] = useState(false), [rediger, setRediger] = useState(false);
   const [servere, setServere] = useState<Server[]>([]), [deler, setDeler] = useState<Server | null>(null);
+  /** Bytt Skjold-adressen på en server. Samme tunnel, så serveren trenger ikke gjøre noe. */
+  const byttAdresse = async (sv: Server) => {
+    const [pre = '', ...rest] = (sv.remote?.hostname || '').split('.')[0]!.split('-');
+    const navn = prompt(`Ny adresse for «${sv.name}». Skriv navnet som kommer etter «${pre}-», eller «${pre}» for det korte (${pre}.${(sv.remote?.hostname || '').split('.').slice(1).join('.')}).`, rest.join('-') || pre);
+    if (navn === null) return;
+    try {
+      const r = await kall<{ hostname: string }>('PUT', `/api/hjem/konto/servere/${sv.id}/adresse`, { navn: navn.trim().toLowerCase() });
+      visMelding('Ny adresse: ' + r.hostname);
+      setServere((await kall<{ servere: Server[] }>('GET', '/api/hjem/konto/servere')).servere);
+    } catch (e) { visMelding((e as Error).message); }
+  };
   const last = async () => {
     try {
       const [t, a] = await Promise.all([kall<{ tjenester: Tjeneste[] }>('GET', '/api/hjem/konto/tjenester'), kall<{ klienter: Klient[] }>('GET', '/api/hjem/konto/apper')]);
@@ -368,20 +380,20 @@ export function CloudDashbord({ konto, steder, admin, tilKonto }: { konto: Cloud
     valhalla: 'M4 20h16M6 20V9l6-5 6 5v11M10 20v-5h4v5', koble: 'M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1',
     grid: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z', cloud: 'M7 18h10a4 4 0 0 0 .5-7.97A6 6 0 0 0 6 9.5 4.25 4.25 0 0 0 7 18z',
   };
-  const appListe: { navn: string; href: string; farge: string; ik: string; ny?: boolean }[] = [
-    { navn: 'Skjold-hjem', href: '/', farge: '#f0c46a', ik: IK.hjem },
-    ...(musikk ? [{ navn: 'Musikk', href: musikk.url, farge: '#d9a441', ik: TYPER.musikk!.ik, ny: true }] : []),
-    ...(media ? [{ navn: 'Media', href: media.url, farge: '#b04a9a', ik: TYPER.medier!.ik, ny: true }] : []),
-    ...(bilder ? [{ navn: 'Bilder', href: bilder.url, farge: '#e0705a', ik: TYPER.bilder!.ik, ny: true }] : []),
-    ...(stack ? [{ navn: 'Stack', href: stack.url, farge: '#e8c46a', ik: IK.grid, ny: true }] : []),
-    ...(skriv ? [{ navn: 'Skriv', href: skriv.url, farge: '#7a8cff', ik: TYPER.dokumenter!.ik, ny: true }] : []),
-    ...(notat ? [{ navn: 'Notat', href: notat.url, farge: '#5fb3a1', ik: 'M5 4h14v16H5zM8 8h8M8 12h8M8 16h5', ny: true }] : []),
+  const appListe: { navn: string; href: string; farge: string; ik: string; ny?: boolean; logo?: string }[] = [
+    { navn: 'Skjold-hjem', href: '/', farge: '#f0c46a', ik: IK.hjem, logo: 'hjem' },
+    ...(musikk ? [{ navn: 'Musikk', href: musikk.url, farge: '#d9a441', ik: TYPER.musikk!.ik, ny: true, logo: 'musikk' }] : []),
+    ...(media ? [{ navn: 'Media', href: media.url, farge: '#b04a9a', ik: TYPER.medier!.ik, ny: true, logo: 'media' }] : []),
+    ...(bilder ? [{ navn: 'Bilder', href: bilder.url, farge: '#e0705a', ik: TYPER.bilder!.ik, ny: true, logo: 'bilder' }] : []),
+    ...(stack ? [{ navn: 'Stack', href: stack.url, farge: '#e8c46a', ik: IK.grid, ny: true, logo: 'stack' }] : []),
+    ...(skriv ? [{ navn: 'Skriv', href: skriv.url, farge: '#7a8cff', ik: TYPER.dokumenter!.ik, ny: true, logo: 'skriv' }] : []),
+    ...(notat ? [{ navn: 'Notat', href: notat.url, farge: '#5fb3a1', ik: 'M5 4h14v16H5zM8 8h8M8 12h8M8 16h5', ny: true, logo: 'notat' }] : []),
     { navn: 'Konto', href: '/konto/?side=info', farge: '#3b6fd8', ik: IK.konto },
     { navn: 'Sikkerhet', href: '/konto/?side=sikkerhet', farge: '#2f9e6e', ik: IK.sikker },
     { navn: 'Apper', href: '/konto/?side=apper', farge: '#2fa39a', ik: IK.apper },
     { navn: 'Koble til', href: '/koble', farge: '#e0952a', ik: IK.koble },
     ...(admin ? [{ navn: 'Valhalla', href: '/valhalla/', farge: '#e8564a', ik: IK.valhalla }] : []),
-    ...tj.filter((t) => t !== musikk && t !== media && t !== skriv && t !== notat && t !== bilder && t !== stack).map((t) => ({ navn: t.navn, href: t.url, farge: (TYPER[t.type] ?? TYPER.annet!).farge, ik: (TYPER[t.type] ?? TYPER.annet!).ik, ny: true })),
+    ...tj.filter((t) => t !== musikk && t !== media && t !== skriv && t !== notat && t !== bilder && t !== stack).map((t) => ({ navn: t.navn, href: t.url, farge: (TYPER[t.type] ?? TYPER.annet!).farge, ik: (TYPER[t.type] ?? TYPER.annet!).ik, ny: true, logo: /hytte/i.test(t.navn) ? 'hytte' : undefined })),
   ];
   const treff = sok.trim() ? appListe.filter((a) => a.navn.toLowerCase().includes(sok.trim().toLowerCase())) : null;
   const ny = (): Tjeneste => ({ id: '', navn: '', url: '', type: 'homelab', notat: '', sted: '' });
@@ -448,7 +460,10 @@ export function CloudDashbord({ konto, steder, admin, tilKonto }: { konto: Cloud
               <div key={sv.id} class="cw-adm" style="cursor:default">
                 <b>{sv.name}</b><span style={S.liten}>{sv.remote ? sv.remote.hostname : 'Bare på hjemmenettet'} · delt med {sv.medlemmer.length - 1}</span>
                 <span style="display:flex;margin-top:6px">{sv.medlemmer.slice(0, 6).map((m, i) => <span key={m.epost} style={`margin-left:${i ? -8 : 0}px;border:2px solid #161618;border-radius:50%`}><Avatar navn={m.navn || m.epost} px={26} /></span>)}</span>
-                <button onClick={() => setDeler(sv)} class="cw-l" style="align-self:flex-start;margin-top:8px">Del med …</button>
+                <span style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
+                  <button onClick={() => setDeler(sv)} class="cw-l">Del med …</button>
+                  {sv.remote && <button onClick={() => byttAdresse(sv)} class="cw-l">Endre adresse</button>}
+                </span>
               </div>))}</div>
           </Widget>}
 
