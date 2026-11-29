@@ -140,6 +140,24 @@ Uten kopiering: serveren ber om en kode, viser den med QR, og brukeren godkjenne
 
 **Access:** legg `api/cloud/` til i Bypass-applikasjonen «Skjold-hjem OIDC». `/koble` skal ligge bak Access.
 
+### Koble servere automatisk (SKJOLD_CLOUD_KEY)
+
+Eieren lager en **koblingsnøkkel** i Skjold Cloud (kortet «Koble servere automatisk», `POST /api/hjem/konto/autokobling
+{navn}` → `{nokkel: "skk_…"}` én gang; `GET` lister, `DELETE …/autokobling/<id>` trekker tilbake). Nøkkelen settes som
+`SKJOLD_CLOUD_KEY` på serveren, og alle Skjold-tjenestene kobler seg til ved oppstart når de ikke er koblet fra før:
+
+`POST /api/cloud/pair/auto` med `Authorization: Bearer skk_…` og samme felt som `pair/start`, pluss:
+- `instance_id`: tilfeldig id (8–64 tegn) som serveren lager én gang og lagrer. Samme id igjen kobler den samme serveren
+  på nytt (ny `server_secret`, samme navn på fjerntilgangen), f.eks. etter at containeren er laget på nytt.
+- `port` og `upstream`: hvor tunnelen skal sende trafikken, sett fra containeren som kjører cloudflared (standard
+  `127.0.0.1`; en annen container på samme Docker-nettverk, f.eks. `skjold-notat`, går også).
+- `remote`: `{name}` for et bestemt navn, eller `{enabled: false}` for å la være. Uten `name` brukes et forslag fra
+  servernavnet (`skriv-hjemme`), og `-2`, `-3` … hvis det er opptatt.
+
+Svar 200 som `pair/poll`: `{server_id, server_secret, oidc, account, remote}`. Fjerntilgang slås på av seg selv når eieren
+er administrator og Cloudflare er satt opp. 401 `invalid_client`: ukjent eller tilbaketrukket nøkkel (ikke prøv igjen før
+nøkkelen er byttet). 429: prøv igjen senere (høyst 60 per time per IP).
+
 ### Brukere og profilbilder til serveren (deling)
 
 Eieren deler en koblet server i Skjold Cloud (**Koblede servere → Del med …**) med e-postadressen til andres

@@ -74,3 +74,10 @@ test("ukjent eller tilbaketrukket nøkkel avvises", async () => {
   const ny2 = (await api(mf, "POST", "/api/hjem/konto/autokobling", "kari@test.no", { navn: "NAS" })).data;
   assert.equal((await api(mf, "DELETE", "/api/hjem/konto/autokobling/" + ny2.id, "ola@test.no")).status, 404);
 });
+
+test("tunnelen kan peke til en annen container (upstream), f.eks. web-containeren til Notat", async () => {
+  const { nokkel } = (await api(mf, "POST", "/api/hjem/konto/autokobling", "sjef@skjold.no", { navn: "Notat" })).data;
+  const r = await auto(nokkel, { kind: "skjold-notat", name: "Notat", port: 80, upstream: "skjold-notat", instance_id: "instans-notat-1", urls: { remote: "", local: [] } });
+  assert.equal(r.data.remote.hostname, "notat-hjemme.skjold-lab.com");
+  assert.equal((await auto(nokkel, { kind: "skjold-notat", name: "N", upstream: "ugyldig vert!", instance_id: "x".repeat(10) })).status, 400);
+});
