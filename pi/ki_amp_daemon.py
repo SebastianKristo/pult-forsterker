@@ -4408,15 +4408,19 @@ class Icy:
     """Leser «StreamTitle» (ICY-metadata) direkte fra radiostrømmen i bakgrunnen, for kanaler der Lyrion mangler låt/artist."""
     JUNK = ("", "-", " - ", "unknown", "advert", "reklame")
 
+    EVERY_S = 20      # vanlig: les tittelen hvert 20. s
+    NO_ICY_S = 600    # strømmen sender ikke ICY-data: hver ny lesing er en ekstra tilkobling til kanalen for ingenting
+
     def __init__(self):
         self.url, self.text, self.t, self._busy = "", "", 0.0, False
+        self.wait = self.EVERY_S
 
     def title(self, url):
         if not url or not url.startswith("http") or "/api/stream/" in url:
             return ""
         if url != self.url:
-            self.url, self.text, self.t = url, "", 0.0
-        if time.time() - self.t > 20 and not self._busy:
+            self.url, self.text, self.t, self.wait = url, "", 0.0, self.EVERY_S
+        if time.time() - self.t > self.wait and not self._busy:
             self._busy = True; self.t = time.time()
             threading.Thread(target=self._read, args=(url,), daemon=True).start()
         return self.text if self.url == url else ""
@@ -4427,6 +4431,8 @@ class Icy:
             with urllib.request.urlopen(req, timeout=6) as r:
                 n = int(r.headers.get("icy-metaint") or 0)
                 if not n or n > 1_000_000:
+                    if self.url == url:
+                        self.wait = self.NO_ICY_S
                     return
                 r.read(n); ln = r.read(1)[0] * 16
                 meta = r.read(ln).rstrip(b"\0")

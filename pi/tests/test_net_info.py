@@ -40,6 +40,24 @@ def test_uten_wifi_kjores_ikke_iwgetid():
     assert v["ssid"] == "" and "ip" in v
 
 
+def test_icy_spør_sjelden_når_strømmen_ikke_har_icy():
+    """Kanaler uten ICY-data: ikke åpne en ny tilkobling til strømmen hvert 20. s."""
+    class Svar:
+        headers = {}
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+    icy = d.Icy()
+    with mock.patch.object(d.urllib.request, "urlopen", return_value=Svar()) as uo, \
+            mock.patch.object(d.threading, "Thread", side_effect=lambda target, args, daemon: mock.Mock(start=lambda: target(*args))):
+        icy.title("http://kanal/strøm")
+        assert icy.wait == icy.NO_ICY_S
+        icy.t -= 30   # 30 s senere
+        icy.title("http://kanal/strøm")
+        assert uo.call_count == 1
+        icy.title("http://annen/strøm")   # ny kanal: prøv med en gang
+        assert uo.call_count == 2
+
+
 def test_subwave_meta_blokkerer_ikke_og_venter_etter_feil():
     kall = []
 
