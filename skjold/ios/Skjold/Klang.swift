@@ -167,18 +167,18 @@ nonisolated enum KlangAPI {
     // MARK: Kall
 
     static func call(_ path: String, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 15) async -> Result<Any, KlangErr> {
-        guard ready, let url = URL(string: base + path) else { return .failure(KlangErr(msg: "Ikke logget inn på Skjold Klang", status: 401)) }
+        guard ready, let url = URL(string: base + path) else { return .failure(KlangErr(msg: "Ikke logget inn på Skjold Musikk", status: 401)) }
         let data = body.flatMap { try? JSONSerialization.data(withJSONObject: $0) }
         guard let r = await Net.data(url, method: method, body: data, timeout: timeout, headers: ["Authorization": "Bearer " + token]) else {
-            return .failure(KlangErr(msg: "Fikk ikke kontakt med Skjold Klang"))
+            return .failure(KlangErr(msg: "Fikk ikke kontakt med Skjold Musikk"))
         }
         let empty: Any = [String: Any]()
         let j: Any = r.0.isEmpty ? empty : ((try? JSONSerialization.jsonObject(with: r.0)) ?? empty)
         if r.1 == 401 {
             logout()
-            return .failure(KlangErr(msg: "Logget ut av Skjold Klang. Logg inn på nytt.", status: 401))
+            return .failure(KlangErr(msg: "Logget ut av Skjold Musikk. Logg inn på nytt.", status: 401))
         }
-        guard r.1 < 300 else { return .failure(KlangErr(msg: ((j as? [String: Any])?["error"] as? String) ?? "Skjold Klang svarte \(r.1)", status: r.1)) }
+        guard r.1 < 300 else { return .failure(KlangErr(msg: ((j as? [String: Any])?["error"] as? String) ?? "Skjold Musikk svarte \(r.1)", status: r.1)) }
         return .success(j)
     }
 

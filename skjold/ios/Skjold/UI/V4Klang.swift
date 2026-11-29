@@ -6,9 +6,9 @@ import SwiftUI
 
 enum KlangMode: String { case music, podcasts }
 
-/// Kilden «Skjold Klang» på Hjem (åpner Klang-siden, med innlogging første gang).
+/// Kilden «Skjold Musikk» (Skjold Klang-serveren) på Hjem (åpner Klang-siden, med innlogging første gang).
 enum V4KlangSrc {
-    static let name = "Skjold Klang"
+    static let name = "Skjold Musikk"
     /// Lydbølge (som Klang-ikonet)
     static let mark = "M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"
 }
@@ -123,11 +123,11 @@ struct V4KlangPage: View {
 
     private var head: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(token.isEmpty ? "Skjold Klang" : mode == .music ? greeting + (user.isEmpty ? "" : ", " + (user.split(separator: " ").first.map(String.init) ?? user)) : "Podkaster")
+            Text(token.isEmpty ? "Skjold Musikk" : mode == .music ? greeting + (user.isEmpty ? "" : ", " + (user.split(separator: " ").first.map(String.init) ?? user)) : "Podkaster")
                 .sora(30, .bold).tracking(-0.6).lineLimit(1).minimumScaleFactor(0.7)
             HStack(spacing: 7) {
                 Circle().fill(m.live ? V4.goldDark : V4.muted).frame(width: 7, height: 7)
-                Text(token.isEmpty ? "Musikken og podkastene dine fra Klang-serveren" : m.live ? "Spilles i " + m.v4GroupName : "Ingen Skjold-enhet valgt")
+                Text(token.isEmpty ? "Musikken og podkastene dine fra Skjold Musikk-serveren" : m.live ? "Spilles i " + m.v4GroupName : "Ingen Skjold-enhet valgt")
                     .sora(13, .regular, V4.ink.opacity(0.75)).lineLimit(1)
             }
         }
@@ -136,7 +136,7 @@ struct V4KlangPage: View {
     private var accountMenu: some View {
         Menu {
             Text("Logget inn på " + KlangAPI.base)
-            Button("Logg ut av Skjold Klang", role: .destructive) { KlangAPI.logout(); token = ""; home = nil; shows = nil }
+            Button("Logg ut av Skjold Musikk", role: .destructive) { KlangAPI.logout(); token = ""; home = nil; shows = nil }
         } label: {
             HStack(spacing: 8) {
                 Text(String((user.isEmpty ? "K" : user).prefix(1)).uppercased()).sora(14, .bold, V4.bg)
@@ -341,7 +341,7 @@ struct V4KlangPage: View {
             }
         }
         VStack(alignment: .leading, spacing: 12) {
-            V4ShelfHeader(title: "Dine podkaster", kicker: "DELES MED KLANG-APPEN")
+            V4ShelfHeader(title: "Dine podkaster", kicker: "DELES MED SKJOLD MUSIKK")
             if let shows {
                 if shows.isEmpty {
                     Text("Du følger ingen podkaster ennå. Søk opp en og trykk Følg.").sora(13, .regular, V4.muted)
@@ -727,8 +727,8 @@ struct V4KlangLogin: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Logg inn på Skjold Klang").sora(18, .semibold)
-            Text("Samme bibliotek, spillelister og podkaster som i Klang-appen. Musikken spilles på Skjold-enhetene og Lyrion-spillerne dine.")
+            Text("Logg inn på Skjold Musikk").sora(18, .semibold)
+            Text("Samme bibliotek, spillelister og podkaster som i Skjold Musikk-appen. Musikken spilles på Skjold-enhetene og Lyrion-spillerne dine. Bruk samme adresse, brukernavn og passord som i Skjold Musikk.")
                 .sora(13, .regular, V4.body)
             field("Serveradresse (f.eks. 192.168.1.20 eller klang.eksempel.no)", text: $url, keyboard: .URL)
             field("Brukernavn (tomt = admin)", text: $user)
@@ -746,8 +746,6 @@ struct V4KlangLogin: View {
             .plain()
             .disabled(busy || url.trimmingCharacters(in: .whitespaces).isEmpty || pass.isEmpty)
             .opacity(busy || url.trimmingCharacters(in: .whitespaces).isEmpty || pass.isEmpty ? 0.5 : 1)
-            Text("Har du ikke Klang-serveren? Den er gratis og åpen kildekode: github.com/SebastianKristo/skjold-klang")
-                .sora(11, .regular, V4.muted)
         }
         .padding(18)
         .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(V4.card))

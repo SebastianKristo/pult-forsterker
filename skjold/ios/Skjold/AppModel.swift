@@ -511,7 +511,7 @@ final class AppModel {
         return lq[li]
     }
 
-    static let svcInfo: [String: (String, String)] = ["upnp": ("UPnP/DLNA", ""), "spotify": ("Spotify Connect", ""), "ytm": ("YouTube Music", ""), "nd": ("Navidrome", " · FLAC"), "plex": ("Plex", " · FLAC"), "klang": ("Skjold Klang", "")]
+    static let svcInfo: [String: (String, String)] = ["upnp": ("UPnP/DLNA", ""), "spotify": ("Spotify Connect", ""), "ytm": ("YouTube Music", ""), "nd": ("Navidrome", " · FLAC"), "plex": ("Plex", " · FLAC"), "klang": ("Skjold Musikk", "")]
 
     var np: NowPlaying {
         if let lt = libTrack, let svc { return NowPlaying(st: Self.svcInfo[svc]?.0 ?? "", t: lt.t, s: lt.artist + " · " + lt.album) }
