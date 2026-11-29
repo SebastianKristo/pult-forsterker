@@ -6,7 +6,7 @@ import subprocess
 HER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def _kjør(tmp_path, env_linjer, enabled=True):
+def _kjør(tmp_path, env_linjer, enabled=True, annen=""):
     bin_ = tmp_path / "bin"
     bin_.mkdir()
     logg = tmp_path / "systemctl.log"
@@ -21,7 +21,7 @@ def _kjør(tmp_path, env_linjer, enabled=True):
         f.chmod(0o755)
     envfil = tmp_path / "ki-amp.env"
     envfil.write_text("\n".join(env_linjer) + "\n")
-    miljø = {"PATH": f"{bin_}:/usr/bin:/bin", "KI_AMP_ENV_FILE": str(envfil), "HOME": str(tmp_path)}
+    miljø = {"PATH": f"{bin_}:/usr/bin:/bin", "KI_AMP_ENV_FILE": str(envfil), "HOME": str(tmp_path), "KI_AMP_TEST_ANNEN": annen}
     r = subprocess.run(["bash", os.path.join(HER, "ensure_lyrion.sh")], env=miljø, capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
     return envfil.read_text(), (logg.read_text() if logg.exists() else ""), r.stdout
@@ -42,3 +42,11 @@ def test_node_bruker_fortsatt_serveren_paa_nettet(tmp_path):
     env, logg, out = _kjør(tmp_path, ["KI_AMP_BOARD=node", "KI_AMP_LMS_SERVER="])
     assert "Node bruker en server" in out
     assert "KI_AMP_LMS_SERVER=127.0.0.1" not in env
+
+
+def test_core_med_server_paa_nettet_beholder_den(tmp_path):
+    """Core som allerede bruker en Lyrion på nettet (S1 med Squeezeboxene): den innebygde slås ikke på, og Core bytter ikke."""
+    env, logg, out = _kjør(tmp_path, ["KI_AMP_BOARD=node", "KI_AMP_PRODUCT=core", "KI_AMP_PLATFORM=x86"], enabled=False, annen="10.68.2.113")
+    assert "enable --now lyrionmusicserver" not in logg
+    assert "KI_AMP_LMS_SERVER=127.0.0.1" not in env
+    assert "10.68.2.113" in out

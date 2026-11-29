@@ -18,6 +18,18 @@ BOARD="${KI_AMP_BOARD:-$(val KI_AMP_BOARD)}"; PRODUCT="$(val KI_AMP_PRODUCT)"
 [ "$BOARD" = test ] && { echo "  Lyrion: ikke på testbenken"; exit 0; }
 [ "${KI_AMP_LYRION:-$(val KI_AMP_LYRION)}" = 0 ] && { echo "  Lyrion: slått av (KI_AMP_LYRION=0)"; exit 0; }
 LMS="$(val KI_AMP_LMS_SERVER)"
+# Finnes det allerede en Lyrion-server på nettet? (Lyrions UDP-oppdagelse, port 3483) Skriver adressen, eller ingenting.
+annen_server() {
+  [ -n "${KI_AMP_TEST_ANNEN+x}" ] && { printf '%s' "$KI_AMP_TEST_ANNEN"; return; }   # testene
+  python3 - <<'PY'
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1); s.settimeout(3)
+try:
+    s.sendto(b"eIPAD\0NAME\0JSON\0", ("255.255.255.255", 3483)); print(s.recvfrom(1024)[1][0])
+except OSError:
+    pass
+PY
+}
 # Pi 4/5 (nok minne): installer Lyrion her også som reserve. Når hovedserveren (KI_AMP_LMS_SERVER) ikke svarer,
 # bytter daemonen og Squeezelite til den innebygde, og tilbake når hovedserveren er der igjen.
 PI45=0; grep -qE "Raspberry Pi (4|5|Compute Module (4|5))" /proc/device-tree/model 2>/dev/null && PI45=1
@@ -50,21 +62,18 @@ fi
 case "$LMS" in ""|127.0.0.1|localhost|auto) ;; *) echo "  Lyrion: bruker $LMS"; exit 0 ;; esac
 if dpkg -s lyrionmusicserver >/dev/null 2>&1; then
   echo "  Lyrion Music Server er installert"
-  # Core: eldre oppdateringer slo av serveren (Core ble tatt for en Node) – slå den på igjen
+  # Core: eldre oppdateringer slo av serveren (Core ble tatt for en Node). Slå den på igjen – men bare når ingen annen
+  # Lyrion-server svarer: bruker Core allerede en server på nettet (f.eks. S1, der Squeezeboxene er koblet til), skal den
+  # fortsette med den, ellers forsvinner de spillerne fra appen. Egen server: KI_AMP_LMS_SERVER=127.0.0.1 i /etc/ki-amp.env.
   if [ "$BOARD" = core ] && ! systemctl is-enabled lyrionmusicserver >/dev/null 2>&1; then
+    if [ -z "$LMS" ] && ANNEN="$(annen_server)" && [ -n "$ANNEN" ]; then
+      echo "  Lyrion: bruker serveren på $ANNEN (den innebygde står av; KI_AMP_LMS_SERVER=127.0.0.1 for å bruke den)"
+      exit 0
+    fi
     sudo systemctl enable --now lyrionmusicserver >/dev/null 2>&1 && echo "  Lyrion: serveren er slått på igjen"
   fi
 else
-  # finnes det allerede en server på nettet? (Lyrions UDP-oppdagelse, port 3483)
-  ANNEN="$(python3 - <<'PY'
-import socket
-s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1); s.settimeout(3)
-try:
-    s.sendto(b"eIPAD\0NAME\0JSON\0", ("255.255.255.255", 3483)); print(s.recvfrom(1024)[1][0])
-except OSError:
-    pass
-PY
-)"
+  ANNEN="$(annen_server)"
   if [ -n "$ANNEN" ]; then echo "  Lyrion: bruker serveren på $ANNEN"; exit 0; fi
   echo "  ingen Lyrion-server på nettet – installerer Lyrion Music Server her"
   sudo bash "$SRC/install_lyrion.sh" || { echo "ADVARSEL: Lyrion ble ikke installert – prøv: sudo bash pi/install_lyrion.sh" >&2; exit 0; }
