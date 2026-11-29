@@ -38,3 +38,25 @@ def test_uten_wifi_kjores_ikke_iwgetid():
         v = d._net_read()
     run.assert_not_called()
     assert v["ssid"] == "" and "ip" in v
+
+
+def test_subwave_meta_blokkerer_ikke_og_venter_etter_feil():
+    kall = []
+
+    class Treg:
+        def call(self, tool, values=None, cache=False):
+            kall.append(tool)
+            time.sleep(0.3)
+            raise OSError("stasjonen svarer ikke")
+
+    cl = Treg()
+    with mock.patch.object(d, "subwave", return_value=cl), mock.patch.object(d, "subwave_playing", return_value=True), \
+            mock.patch.dict(d._swnp, {"cl": None, "t": 0.0, "np": None, "busy": False, "err": ""}):
+        t0 = time.time()
+        for _ in range(20):
+            assert d.subwave_meta() is None
+        assert time.time() - t0 < 0.2
+        time.sleep(0.5)
+        for _ in range(20):
+            d.subwave_meta()
+        assert len(kall) == 1

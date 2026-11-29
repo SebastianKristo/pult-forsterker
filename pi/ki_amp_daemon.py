@@ -7262,15 +7262,36 @@ def _find(d, *names):
     return None
 
 
-def subwave_meta():
-    """Låt/artist/album/omslag fra subwave_now_playing (cache 10 s), eller None."""
-    cl = subwave()
-    if not cl or not subwave_playing():
-        return None
+# subwave_meta() kalles fra read_status() i hendelsesløkka (SSE hvert 0,25 s). Spørringen mot stasjonen (opptil 8 s)
+# kjøres derfor i en egen tråd, høyst hvert SW_NP_S sekund – også når stasjonen ikke svarer (før: nytt forsøk hver gang).
+SW_NP_S = 5
+_swnp = {"cl": None, "t": 0.0, "np": None, "busy": False, "err": ""}
+
+
+def _sw_np_hent(cl):
+    np, err = None, ""
     try:
         np = cl.call("subwave_now_playing", cache=True)
     except Exception as e:
-        print("SUB/WAVE:", e, flush=True); return None
+        err = str(e)
+    if err and err != _swnp["err"]:
+        print("SUB/WAVE:", err, flush=True)
+    if _swnp["cl"] is cl:
+        _swnp.update(np=np, err=err)
+    _swnp.update(t=time.time(), busy=False)
+
+
+def subwave_meta():
+    """Låt/artist/album/omslag fra subwave_now_playing (hentes i bakgrunnen), eller None."""
+    cl = subwave()
+    if not cl or not subwave_playing():
+        return None
+    if _swnp["cl"] is not cl:   # en annen stasjon: ikke vis forrige stasjons låt
+        _swnp.update(cl=cl, np=None, t=0.0, err="")
+    if time.time() - _swnp["t"] >= SW_NP_S and not _swnp["busy"]:
+        _swnp.update(busy=True, t=time.time())
+        threading.Thread(target=_sw_np_hent, args=(cl,), daemon=True).start()
+    np = _swnp["np"]
     if not isinstance(np, dict):
         return None
     tr = np.get("track") if isinstance(np.get("track"), dict) else np
