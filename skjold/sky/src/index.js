@@ -2531,7 +2531,11 @@ function serverInfo(b) {
   if (ugyldig) return { feil: "ugyldig redirect_uri: " + ugyldig };
   const port = b.port === undefined || b.port === null || b.port === "" ? 7979 : Number(b.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) return { feil: "ugyldig port" };
-  return { kind, name, version, urls: { remote, local }, redirect_uris: redirects, port };
+  // Hvor tunnelen skal sende trafikken, sett fra containeren som kjører cloudflared: standard 127.0.0.1, eller en
+  // annen container på samme Docker-nettverk (f.eks. skjold-notat når API-et kjører tunnelen og web er egen container).
+  const upstream = b.upstream === undefined || b.upstream === null || b.upstream === "" ? "127.0.0.1" : String(b.upstream).toLowerCase();
+  if (!/^[a-z0-9](?:[a-z0-9.-]{0,61}[a-z0-9])?$/.test(upstream)) return { feil: "ugyldig upstream" };
+  return { kind, name, version, urls: { remote, local }, redirect_uris: redirects, port, upstream };
 }
 
 /** Flisen i Skjold Cloud for en koblet server (id = server_id). Legg til/oppdater, eller fjern med fjern=true. */
@@ -2647,7 +2651,7 @@ async function cloudApi(req, env, url) {
       // med fjerntilgang er tunneladressen den eksterne, og den må stå blant redirect-URI-ene
       const urls = srv.remote && srv.remote.enabled ? { ...info.urls, remote: srv.remote.url } : info.urls;
       if (srv.remote && srv.remote.enabled && info.redirect_uris.length && !info.redirect_uris.includes(callback(srv.remote.url))) info.redirect_uris.unshift(callback(srv.remote.url));
-      const ny = { ...srv, name: info.name, version: info.version, urls, port: info.port, sist: Math.floor(Date.now() / 1000) };
+      const ny = { ...srv, name: info.name, version: info.version, urls, port: info.port, upstream: info.upstream, sist: Math.floor(Date.now() / 1000) };
       await intern(reg, "/cloud/server-lagre", { server: ny });
       const k = (await (await intern(reg, "/oidc/klient-hent", { id: srv.client_id })).json()).klient;
       if (k && info.redirect_uris.length) await intern(reg, "/oidc/klient-lagre", { klient: { ...k, navn: info.name, redirects: info.redirect_uris } });
@@ -2723,7 +2727,7 @@ async function kobleServer(env, reg, iss, epost, d, valg = {}, tidligere = null)
   const naa = Math.floor(Date.now() / 1000);
   const server_secret = "sks_" + tilfeldig(40, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
   const srv = { id: "srv_" + tilfeldig(16, "abcdefghijklmnopqrstuvwxyz0123456789"), eier: epost, kind: d.kind, name: d.name, version: d.version, urls: d.urls,
-    hemmelighet: await sha256hex(server_secret), laget: naa, sist: naa, client_id: "", port: d.port || 7979, remote: { enabled: false } };
+    hemmelighet: await sha256hex(server_secret), laget: naa, sist: naa, client_id: "", port: d.port || 7979, upstream: d.upstream || "127.0.0.1", remote: { enabled: false } };
   let oidcSvar = null;
   if (d.redirect_uris.length) {
     const client_secret = "skh_" + tilfeldig(40, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
@@ -2853,7 +2857,7 @@ async function tunnelLag(env, srv, navn, port) {
   const acct = "/accounts/" + env.CF_ACCOUNT_ID, vert = tunnelVert(env, navn, srv.kind);
   const t = await cf(env, "POST", acct + "/cfd_tunnel", { name: "skjold-" + tunnelPrefiks(srv.kind) + "-" + srv.id, config_src: "cloudflare" });
   try {
-    await cf(env, "PUT", acct + "/cfd_tunnel/" + t.id + "/configurations", { config: { ingress: [{ hostname: vert, service: "http://127.0.0.1:" + port }, { service: "http_status:404" }] } });
+    await cf(env, "PUT", acct + "/cfd_tunnel/" + t.id + "/configurations", { config: { ingress: [{ hostname: vert, service: "http://" + (srv.upstream || "127.0.0.1") + ":" + port }, { service: "http_status:404" }] } });
     const dns = await cf(env, "POST", "/zones/" + (await cfSone(env)) + "/dns_records", { type: "CNAME", name: vert, content: t.id + ".cfargotunnel.com", proxied: true,
       comment: "Skjold Cloud: " + srv.name + " (" + srv.id + ", " + srv.eier + ")" });
     const token = await cf(env, "GET", acct + "/cfd_tunnel/" + t.id + "/token");
