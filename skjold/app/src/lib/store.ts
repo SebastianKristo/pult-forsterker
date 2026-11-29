@@ -142,16 +142,21 @@ export function applyStatus(incoming: Status): void {
   status.value = s as unknown as Status; online.value = true; failures = 0; lastError.value = '';
 }
 
-let timer = 0, inflight = false, failures = 0;
+let timer = 0, inflight: string | null = null, failures = 0;
 export const live = signal<boolean>(false);   // /api/events er tilkoblet
 export async function refresh(): Promise<void> {
-  if (inflight) return; inflight = true;
+  // Én forespørsel om gangen per enhet. Et svar fra enheten du nettopp byttet bort fra, skal ikke vises som det nye rommet.
+  const b = getBase();
+  if (inflight === b) return; inflight = b;
   try {
-    applyStatus(await api.status());
+    const st = await api.status();
+    if (getBase() === b) applyStatus(st);
   } catch (e) {
-    failures++;
-    if (failures >= 2) { online.value = false; lastError.value = e instanceof Error ? e.message : String(e); }
-  } finally { inflight = false; }
+    if (getBase() === b) {
+      failures++;
+      if (failures >= 2) { online.value = false; lastError.value = e instanceof Error ? e.message : String(e); }
+    }
+  } finally { if (inflight === b) inflight = null; }
 }
 /** Hent status nå (brukes når noe utenfor store vet at noe nettopp endret seg). */
 export function refreshNow(): Promise<void> { return refresh(); }
@@ -187,7 +192,10 @@ function connectEvents(): void {
 }
 function disconnectEvents(): void { clearTimeout(esRetry); es?.close(); es = null; live.value = false; }
 /** Ny vert valgt (Finn Skjold / Rom): koble events på nytt. */
-export function reconnect(): void { disconnectEvents(); esFails = 0; connectEvents(); void refresh(); }
+export function reconnect(): void {
+  holds.clear(); failures = 0; volWant = null; clearTimeout(volT);   // volum og «hold» gjaldt forrige rom
+  disconnectEvents(); esFails = 0; connectEvents(); void refresh();
+}
 
 export function startPolling(): void {
   document.addEventListener('visibilitychange', () => {
