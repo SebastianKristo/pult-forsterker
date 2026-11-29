@@ -473,6 +473,7 @@ async function kontoApi(req, env, epost, url, okt) {
   }
   if (del === "/apper" || del.startsWith("/apper/")) return apperApi(req, env, epost, del, b);
   if (del === "/servere" || del.startsWith("/servere/")) return servereApi(req, env, epost, del, b);
+  if (del === "/autokobling" || del.startsWith("/autokobling/")) return autokoblingApi(req, env, epost, del, b);
   // Skjold Cloud: dashbordet med lenker til tjenestene dine (homelab, hyttebackup, musikk, medier …)
   if (del === "/tjenester" && m === "GET") return intern(k, "/konto/tjenester", {});
   if (del === "/tjenester" && m === "PUT") {
@@ -2564,6 +2565,38 @@ async function cloudApi(req, env, url) {
       ip: req.headers.get("cf-connecting-ip") || "", land: (req.cf && req.cf.country) || "", by: (req.cf && req.cf.city) || "" } });
     return svar({ device_code, user_code: kode, verification_uri: iss + "/koble", verification_uri_complete: iss + "/koble?kode=" + kode, expires_in: KOBLE_SEK, interval: KOBLE_INTERVALL });
   }
+  // Automatisk kobling: serveren har en koblingsnøkkel fra eieren (SKJOLD_CLOUD_KEY) og kobles med en gang, uten kode.
+  // Med samme `instance_id` kobles den samme serveren på nytt (ny hemmelighet, samme navn på fjerntilgangen).
+  if (p === "/api/cloud/pair/auto" && req.method === "POST") {
+    const ip = await sha256hex("skjold-ip:" + (req.headers.get("cf-connecting-ip") || "lokal"));
+    const rl = await (await intern(reg, "/cloud/tell", { nokkel: "ka|" + ip, maks: 60 })).json();
+    if (!rl.ok) return svar({ error: "slow_down", error_description: "for mange forsøk – prøv igjen om en time" }, 429);
+    const bearer = /^Bearer\s+(skk_[A-Za-z0-9]{20,80})$/.exec(req.headers.get("authorization") || "");
+    const hash = bearer ? await sha256hex(bearer[1]) : "";
+    const nokkel = hash ? (await (await intern(reg, "/cloud/autonokkel-hent", { hash })).json()).nokkel : null;
+    if (!nokkel) return svar({ error: "invalid_client", error_description: "ukjent eller tilbaketrukket koblingsnøkkel" }, 401);
+    const rolle = await kontoRolle(env, nokkel.eier);
+    if (rolle.sperret) return svar({ error: "access_denied", error_description: "kontoen er sperret" }, 403);
+    const b = await lesJson(req);
+    const info = serverInfo(b);
+    if (info.feil) return svar({ error: "invalid_request", error_description: info.feil }, 400);
+    const instans = /^[A-Za-z0-9_-]{8,64}$/.test(String(b.instance_id || "")) ? String(b.instance_id) : "";
+    let navn = b.remote && b.remote.name ? String(b.remote.name).toLowerCase().trim() : "";
+    const tidligere = instans ? (await (await intern(reg, "/cloud/server-instans", { eier: nokkel.eier, instans, kind: info.kind })).json()).server : null;
+    if (tidligere) {   // samme server igjen (f.eks. ny container): fjern den gamle og behold navnet på fjerntilgangen
+      if (!navn && tidligere.remote && tidligere.remote.enabled) navn = tidligere.remote.navn;
+      await fjerntilgangAv(env, reg, tidligere);
+      await intern(reg, "/cloud/server-slett", { id: tidligere.id });
+      if (tidligere.client_id) await intern(reg, "/oidc/klient-slett", { id: tidligere.client_id });
+      await alleFliser(env, tidligere, true);
+    }
+    const fjern = tunnelPa(env) && rolle.valhalla && !!TUNNEL_PREFIKS[info.kind] && !(b.remote && b.remote.enabled === false);
+    const { srv, svar: s2 } = await kobleServer(env, reg, iss, nokkel.eier, info, { fjern, navn, provFlere: !navn || !!tidligere });
+    if (instans) { srv.instans = instans; await intern(reg, "/cloud/server-lagre", { server: srv }); }
+    await intern(reg, "/cloud/autonokkel-brukt", { hash });
+    await logg(env, "cloud_server_koblet", nokkel.eier, { ...kilde(req), tekst: info.name + " (automatisk, nøkkel «" + nokkel.navn + "»)" });
+    return svar(s2);
+  }
   if (p === "/api/cloud/pair/poll" && req.method === "POST") {
     const b = await lesJson(req);
     const r = await (await intern(reg, "/cloud/kobling-poll", { device_code: String(b.device_code || ""), intervall: KOBLE_INTERVALL })).json();
@@ -2667,33 +2700,8 @@ async function kobleSide(req, env, url) {
       await logg(env, "cloud_kobling_avvist", epost, { tekst: d.name });
       return medOkt(html(side("Avvist", `<span class="m">SKJOLD CLOUD</span><h1>Avvist</h1><p>«${esc(d.name)}» ble ikke koblet til kontoen din.</p><a class="b" href="/cloud">Til Skjold Cloud</a>`)));
     }
-    // Godkjent: serverens nøkkel, innloggingsappen og flisen i Skjold Cloud
-    const server_secret = "sks_" + tilfeldig(40, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
-    const srv = { id: "srv_" + tilfeldig(16, "abcdefghijklmnopqrstuvwxyz0123456789"), eier: epost, kind: d.kind, name: d.name, version: d.version, urls: d.urls,
-      hemmelighet: await sha256hex(server_secret), laget: naa, sist: naa, client_id: "", port: d.port || 7979, remote: { enabled: false } };
-    let oidcSvar = null;
-    if (d.redirect_uris.length) {
-      const client_secret = "skh_" + tilfeldig(40, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
-      const klient = { id: "skjold_" + tilfeldig(16, "abcdefghijklmnopqrstuvwxyz0123456789"), navn: d.name, eier: epost, redirects: d.redirect_uris,
-        hemmelighet: await sha256hex(client_secret), opprettet: naa, server: srv.id };
-      await intern(reg, "/oidc/klient-lagre", { klient });
-      await intern(reg, "/oidc/samtykke-sett", { epost, klient: klient.id, ja: true, scopes: ["openid", "profile", "email"] });
-      srv.client_id = klient.id;
-      oidcSvar = { issuer: iss, client_id: klient.id, client_secret };
-    }
-    // Fjerntilgang (administratorer): tunnel og <prefiks>-<navn>.<sone> (media-, skriv-, notat- …). Feiler den, kobles serveren likevel – uten tunnel.
-    let tunnelToken = null;
-    if (kanTunnel && q.get("fjern") === "1") {
-      try { tunnelToken = await fjerntilgangPa(env, reg, srv, String(q.get("navn") || navnForslag(d.name)).toLowerCase().trim()); }
-      catch (e) { srv.remote = { enabled: false, feil: String(e.message || e) }; }
-    }
-    await intern(reg, "/cloud/server-lagre", { server: srv });
-    await cloudFlis(env, epost, srv);
-    const sub = await oidcSub(env, epost);
-    await intern(reg, "/oidc/sub-sett", { sub, epost });
-    const konto = await oidcClaims(env, epost, sub, iss, ["profile", "email"]);
-    await intern(reg, "/cloud/kobling-sett", { device_code: k.device_code, data: { ...d, status: "godkjent",
-      svar: { server_id: srv.id, server_secret, oidc: oidcSvar, account: { sub, email: konto.email, name: konto.name, picture: konto.picture || null }, remote: remoteSvar(srv.remote, tunnelToken) } } });
+    const { srv, oidcSvar, svar: godkjentSvar } = await kobleServer(env, reg, iss, epost, d, { fjern: kanTunnel && q.get("fjern") === "1", navn: q.get("navn") });
+    await intern(reg, "/cloud/kobling-sett", { device_code: k.device_code, data: { ...d, status: "godkjent", svar: godkjentSvar } });
     await logg(env, "cloud_server_koblet", epost, { ...kilde(req), tekst: d.name });
     const tunnelTekst = srv.remote.enabled ? ` Den blir nådd på <b style="color:#f2f2ee">${esc(srv.remote.hostname)}</b> om et minutt.` : srv.remote.feil ? ` Fjerntilgang ble ikke slått på: ${esc(srv.remote.feil)}` : "";
     return medOkt(html(side("Koblet til", `<span class="m">SKJOLD CLOUD</span><h1>«${esc(d.name)}» er koblet til</h1><p>Serveren fyller inn resten selv om noen sekunder.${oidcSvar ? " Du kan logge inn på den med Skjold-kontoen." : ""}${tunnelTekst}</p><a class="b" href="/cloud">Til Skjold Cloud</a>`)));
@@ -2705,8 +2713,43 @@ async function kobleSide(req, env, url) {
 <small>Serveren får en egen nøkkel${d.redirect_uris.length ? ", du kan logge inn på den med Skjold-kontoen," : ""} og vises i Skjold Cloud. Den får ikke tilgang til hjemmene eller enhetene dine. Koble bare til servere du kjenner.</small>
 ${kanTunnel ? `<label style="display:flex;flex-direction:column;gap:8px;padding:14px;border-radius:14px;background:#101011;border:1px solid #2e2e30"><span style="display:flex;gap:10px;align-items:center"><input type="checkbox" name="fjern" value="1" checked form="koble" style="width:18px;height:18px;accent-color:#f0c46a"><b>Slå på fjerntilgang</b></span>
 <small>Skjold Cloud lager en sikker tunnel, så serveren nås utenfor hjemmet uten å åpne porter.</small>
-<span style="display:flex;align-items:center;gap:4px;font:13px 'IBM Plex Mono',monospace;color:#a9a9a3">https://${esc(tunnelPrefiks(d.kind))}-<input name="navn" form="koble" value="${esc(navnForslag(d.name))}" maxlength="30" pattern="[a-z0-9-]{3,30}" style="width:9.5em;height:32px;border-radius:8px;border:1px solid #2e2e30;background:#0b0b0c;color:#f2f2ee;font:inherit;padding:0 8px">.${esc(tunnelSone(env))}</span></label>` : ""}
+<span style="display:flex;align-items:center;gap:4px;font:13px 'IBM Plex Mono',monospace;color:#a9a9a3">https://${esc(tunnelPrefiks(d.kind))}-<input name="navn" form="koble" value="${esc(tunnelnavnForslag(d.kind, d.name))}" maxlength="30" pattern="[a-z0-9-]{3,30}" style="width:9.5em;height:32px;border-radius:8px;border:1px solid #2e2e30;background:#0b0b0c;color:#f2f2ee;font:inherit;padding:0 8px">.${esc(tunnelSone(env))}</span></label>` : ""}
 <form id="koble" method="post" action="/koble" class="r"><input type="hidden" name="kode" value="${esc(kode)}"><input type="hidden" name="csrf" value="${esc(csrf)}"><button name="svar" value="nei">Avvis</button><button class="g" name="svar" value="ja">Koble til</button></form>`)));
+}
+
+/** Godkjenn en server for kontoen: nøkkel, innloggingsapp (OIDC), fjerntilgang og flis i Skjold Cloud. Brukes av
+ * /koble (kode) og /api/cloud/pair/auto (koblingsnøkkel). `tidligere` er en server som kobles på nytt (samme instans). */
+async function kobleServer(env, reg, iss, epost, d, valg = {}, tidligere = null) {
+  const naa = Math.floor(Date.now() / 1000);
+  const server_secret = "sks_" + tilfeldig(40, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
+  const srv = { id: "srv_" + tilfeldig(16, "abcdefghijklmnopqrstuvwxyz0123456789"), eier: epost, kind: d.kind, name: d.name, version: d.version, urls: d.urls,
+    hemmelighet: await sha256hex(server_secret), laget: naa, sist: naa, client_id: "", port: d.port || 7979, remote: { enabled: false } };
+  let oidcSvar = null;
+  if (d.redirect_uris.length) {
+    const client_secret = "skh_" + tilfeldig(40, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
+    const klient = { id: "skjold_" + tilfeldig(16, "abcdefghijklmnopqrstuvwxyz0123456789"), navn: d.name, eier: epost, redirects: d.redirect_uris,
+      hemmelighet: await sha256hex(client_secret), opprettet: naa, server: srv.id };
+    await intern(reg, "/oidc/klient-lagre", { klient });
+    await intern(reg, "/oidc/samtykke-sett", { epost, klient: klient.id, ja: true, scopes: ["openid", "profile", "email"] });
+    srv.client_id = klient.id;
+    oidcSvar = { issuer: iss, client_id: klient.id, client_secret };
+  }
+  // Fjerntilgang (administratorer): tunnel og <prefiks>-<navn>.<sone> (media-, skriv-, notat- …). Feiler den, kobles serveren likevel – uten tunnel.
+  let tunnelToken = null;
+  if (valg.fjern) {
+    // Automatisk kobling: prøv navnet, og så navn-2, navn-3 … hvis det er opptatt.
+    const grunn = String(valg.navn || tunnelnavnForslag(d.kind, d.name)).toLowerCase().trim();
+    for (let n = 0; n < (valg.provFlere ? 5 : 1) && !tunnelToken; n++) {
+      try { tunnelToken = await fjerntilgangPa(env, reg, srv, n ? (grunn.slice(0, 27) + "-" + (n + 1)) : grunn); srv.remote.feil = undefined; }
+      catch (e) { srv.remote = { enabled: false, feil: String(e.message || e) }; if (!/opptatt/.test(String(e.message))) break; }
+    }
+  }
+  await intern(reg, "/cloud/server-lagre", { server: srv });
+  await cloudFlis(env, epost, srv);
+  const sub = await oidcSub(env, epost);
+  await intern(reg, "/oidc/sub-sett", { sub, epost });
+  const konto = await oidcClaims(env, epost, sub, iss, ["profile", "email"]);
+  return { srv, oidcSvar, svar: { server_id: srv.id, server_secret, oidc: oidcSvar, account: { sub, email: konto.email, name: konto.name, picture: konto.picture || null }, remote: remoteSvar(srv.remote, tunnelToken) } };
 }
 
 /** Registeret: koblingene (kode ↔ device_code), serverne og tellere. */
@@ -2745,6 +2788,16 @@ async function cloudRegister(st, sti, b) {
     return json({ ok: true });
   }
   if (sti === "/cloud/tunnelnavn-fri") { if ((await st.get("tn:" + b.navn)) === b.server) await st.delete("tn:" + b.navn); return json({ ok: true }); }
+  // Koblingsnøkler (automatisk kobling): bare SHA-256 av nøkkelen lagres.
+  if (sti === "/cloud/autonokkel-ny") { await st.put("ak:" + b.hash, b.nokkel); return json({ ok: true }); }
+  if (sti === "/cloud/autonokkel-hent") return json({ nokkel: (await st.get("ak:" + String(b.hash || ""))) || null });
+  if (sti === "/cloud/autonokkel-brukt") { const n = await st.get("ak:" + b.hash); if (n) await st.put("ak:" + b.hash, { ...n, sist: Math.floor(Date.now() / 1000), antall: (n.antall || 0) + 1 }); return json({ ok: true }); }
+  if (sti === "/cloud/autonokler") return json({ nokler: [...(await st.list({ prefix: "ak:" })).entries()].filter(([, n]) => n.eier === b.eier).map(([k, n]) => ({ ...n, hash: k.slice(3) })).sort((a, x) => a.laget - x.laget) });
+  if (sti === "/cloud/autonokkel-slett") {
+    for (const [k, n] of await st.list({ prefix: "ak:" })) if (n.eier === b.eier && n.id === b.id) { await st.delete(k); return json({ ok: true }); }
+    return json({ ok: false });
+  }
+  if (sti === "/cloud/server-instans") return json({ server: [...(await st.list({ prefix: "sv:" })).values()].find((x) => x.eier === b.eier && x.instans && x.instans === b.instans && x.kind === b.kind) || null });
   if (sti === "/cloud/servere") return json({ servere: [...(await st.list({ prefix: "sv:" })).values()].filter((x) => x.eier === b.eier).sort((a, x) => a.laget - x.laget) });
   if (sti === "/cloud/server-hent") return json({ server: (await st.get("sv:" + String(b.id || ""))) || null });
   if (sti === "/cloud/server-lagre") { await st.put("sv:" + b.server.id, b.server); return json({ ok: true }); }
@@ -2771,6 +2824,13 @@ const tunnelNokkel = (kind, navn) => (tunnelPrefiks(kind) === "media" ? navn : t
 /** Forslag til navn ut fra servernavnet: små bokstaver, a–z, 0–9 og bindestrek. */
 const navnForslag = (s) => String(s || "").toLowerCase().normalize("NFKD").replace(/æ/g, "ae").replace(/ø/g, "o").replace(/å/g, "a")
   .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30) || "server";
+/** Navneforslag for adressen uten ord som allerede står i prefikset: «Skjold Skriv hjemme» → «hjemme» (skriv-hjemme). */
+const tunnelnavnForslag = (kind, navn) => {
+  const bort = new Set(["skjold", tunnelPrefiks(kind), ...String(TUNNEL_PREFIKS[kind] ? SERVERTYPER[kind]?.navn || "" : "").toLowerCase().split(/\s+/)]);
+  const ord = navnForslag(navn).split("-").filter((o) => o && !bort.has(o));
+  const n = ord.join("-").slice(0, 30).replace(/-+$/, "");
+  return n.length >= 3 ? n : "hjemme";
+};
 const gyldigTunnelnavn = (n) => /^[a-z0-9](?:[a-z0-9-]{1,28}[a-z0-9])$/.test(n) && !n.includes("--") && !RESERVERT.has(n);
 
 async function cf(env, metode, sti, kropp) {
@@ -2863,6 +2923,30 @@ async function medlemsliste(env, srv, iss) {
     ut.push({ sub, name: c.name, email: x.epost, picture: c.picture || null, role: x.rolle, added_at: new Date((x.lagtTil || srv.laget) * 1000).toISOString() });
   }
   return ut;
+}
+/** /api/hjem/konto/autokobling: koblingsnøkler, så serverne kobler seg til Skjold Cloud av seg selv (SKJOLD_CLOUD_KEY). */
+async function autokoblingApi(req, env, epost, del, b) {
+  const reg = registerStub(env), m = req.method;
+  const liste = async () => (await (await intern(reg, "/cloud/autonokler", { eier: epost })).json()).nokler
+    .map((n) => ({ id: n.id, navn: n.navn, laget: n.laget, sist: n.sist || null, antall: n.antall || 0, slutt: n.slutt }));
+  if (del === "/autokobling" && m === "GET") return json({ nokler: await liste(), fjerntilgang: tunnelPa(env) && (await kontoRolle(env, epost)).valhalla });
+  if (del === "/autokobling" && m === "POST") {
+    if ((await liste()).length >= 10) return feil(400, "høyst 10 nøkler – fjern en du ikke bruker");
+    const nokkel = "skk_" + tilfeldig(40, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
+    const n = { id: "ak_" + tilfeldig(10, "abcdefghijklmnopqrstuvwxyz0123456789"), eier: epost, navn: String(b.navn || "Hjemmeserveren").trim().slice(0, 40) || "Hjemmeserveren",
+      laget: Math.floor(Date.now() / 1000), slutt: nokkel.slice(-4) };
+    await intern(reg, "/cloud/autonokkel-ny", { hash: await sha256hex(nokkel), nokkel: n });
+    await logg(env, "cloud_autonokkel_ny", epost, { tekst: n.navn });
+    return json({ ok: true, nokkel, id: n.id, navn: n.navn });
+  }
+  const mm = /^\/autokobling\/(ak_[a-z0-9]+)$/.exec(del);
+  if (mm && m === "DELETE") {
+    const r2 = await (await intern(reg, "/cloud/autonokkel-slett", { eier: epost, id: mm[1] })).json();
+    if (!r2.ok) return feil(404, "ukjent nøkkel");
+    await logg(env, "cloud_autonokkel_slettet", epost, { tekst: mm[1] });
+    return json({ ok: true });
+  }
+  return feil(404, "finnes ikke");
 }
 /** /api/hjem/konto/servere: eierens koblede servere og deling. */
 async function servereApi(req, env, epost, del, b) {

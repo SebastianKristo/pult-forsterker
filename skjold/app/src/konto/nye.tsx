@@ -1,4 +1,5 @@
 // Konto-siden: passkeys og sikkerhetsnøkler (WebAuthn), påloggede enheter, godkjenning fra en annen enhet og profilbilde.
+import { ringStil } from '../ring';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { kall, S, visMelding, tid } from './felles';
 
@@ -136,9 +137,13 @@ export function Okter() {
 }
 
 // ---------- profilbilde ----------
-export function Avatar({ bilde, navn, px = 36 }: { bilde?: string; navn: string; px?: number }) {
-  return bilde ? <img src={bilde} alt="" width={px} height={px} style={`width:${px}px;height:${px}px;border-radius:50%;object-fit:cover;display:block;flex-shrink:0`} />
-    : <span style={`width:${px}px;height:${px}px;flex-shrink:0;border-radius:50%;background:linear-gradient(135deg,#f3cf7f,#d9a441);color:#0b0b0c;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:${Math.round(px * 0.43)}px`}>{(navn || '?')[0]?.toUpperCase()}</span>;
+/** Profilbildet, med Skjold-ringen rundt (ring=false for små lister der den blir for tett). */
+export function Avatar({ bilde, navn, px = 36, ring = true }: { bilde?: string; navn: string; px?: number; ring?: boolean }) {
+  const innhold = bilde ? <img src={bilde} alt="" style="width:100%;height:100%;object-fit:cover;display:block" />
+    : <span style={`width:100%;height:100%;background:linear-gradient(135deg,#f3cf7f,#d9a441);color:#0b0b0c;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:${Math.round(px * 0.4)}px`}>{(navn || '?')[0]?.toUpperCase()}</span>;
+  if (!ring) return <span style={`width:${px}px;height:${px}px;border-radius:50%;overflow:hidden;flex-shrink:0;display:flex`}>{innhold}</span>;
+  const r = ringStil(px);
+  return <span style={r.ytre}><span style={r.indre}>{innhold}</span></span>;
 }
 
 /** Velg utsnitt: dra bildet under sirkelen, zoom med hjulet/klypa eller glidebryteren. Gir et 256 px JPEG-data-URL. */
