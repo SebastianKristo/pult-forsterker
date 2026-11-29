@@ -71,6 +71,7 @@ git clone https://github.com/SebastianKristo/pult-forsterker.git && sudo KI_AMP_
 | «Device or resource busy» | Noe annet bruker kortet (verten eller en annen container) |
 | «Permission denied» på /dev/snd | Upriviligert container: idmap for audio-gruppen (gid 29) må stå i `/etc/pve/lxc/<id>.conf` og `root:29:1` i `/etc/subgid` |
 | AirPlay vises ikke | Containeren må være på samme nett/VLAN som telefonen; nqptp bruker UDP 319 og 320 (privilegert container anbefales) |
+| Radio/Lyrion spiller ikke | Core har sin egen Lyrion i containeren: `pct exec <id> -- systemctl status lyrionmusicserver`. Eldre versjoner slo den av ved oppdatering – oppdater, eller `systemctl enable --now lyrionmusicserver`. `/etc/ki-amp.env` skal ha `KI_AMP_LMS_SERVER=127.0.0.1` |
 | Feil utgang (HDMI i stedet for analog) | Sett `KI_AMP_DSP_PLAYBACK=plughw:PCH,0` i `/etc/ki-amp.env` og `systemctl restart camilladsp ki-amp`, eller kjør `pi/install_x86.sh` på nytt med `KI_AMP_CARD`/`KI_AMP_PCM` |
 
 Blåtann, knapper, skjerm og USB-lydkort-modus (Pi som lydkort for PC) finnes ikke i containeren.

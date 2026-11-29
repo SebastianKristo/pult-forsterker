@@ -335,6 +335,7 @@ class Pod:
             if a["feed"]:
                 self._feed[a["id"]] = a["feed"]
             out.append({k: v for k, v in a.items() if k != "feed"})
+        self._prune()
         pm = self.podme()
         if pm:   # Podme (også premium) etter NRK, før Apple-treffene med samme navn
             try:
@@ -393,7 +394,21 @@ class Pod:
         else:
             raise PodError("ukjent podkast")
         self._shows[pid] = (time.time(), show)
+        self._prune()
         return self._decorate(pid, show)
+
+    SHOWS_MAX, FEEDS_MAX = 60, 2000
+
+    def _prune(self):
+        """Mellomlageret skal ikke vokse uten grense (en RSS-strøm kan ha tusenvis av episoder): fjern utløpte
+        podkaster og de eldste over SHOWS_MAX, og de eldste RSS-adressene over FEEDS_MAX."""
+        now = time.time()
+        for k in [k for k, (t, _) in self._shows.items() if now - t >= 900]:
+            self._shows.pop(k, None)
+        while len(self._shows) > self.SHOWS_MAX:
+            self._shows.pop(min(self._shows, key=lambda k: self._shows[k][0]), None)
+        while len(self._feed) > self.FEEDS_MAX:
+            self._feed.pop(next(iter(self._feed)), None)
 
     def _decorate(self, pid, show):
         eps = []

@@ -2,15 +2,19 @@
 # Skjold S1: sørg for at det finnes en Lyrion Music Server (radio, YouTube Music og biblioteker går via Lyrion).
 # Kalles av install.sh og update.sh. På Pi 4/5 installeres Lyrion alltid (også Touch/Node) som reserve når
 # hovedserveren ikke svarer. Ellers gjøres ingenting når
-#   - enheten er Node, Core, Touch eller testbenk (de bruker en server på nettet),
+#   - enheten er Node, Touch eller testbenk (de bruker en server på nettet),
 #   - KI_AMP_LYRION=0 eller KI_AMP_LMS_SERVER peker på en annen maskin i /etc/ki-amp.env,
 #   - en annen Lyrion-server svarer på nettet (da brukes den, så rom kan grupperes på samme server).
 # Ellers installeres Lyrion her (pi/install_lyrion.sh) og KI_AMP_LMS_SERVER=127.0.0.1 settes.
+# Skjold Core på PC/Proxmox (pi/install_x86.sh, KI_AMP_PLATFORM=x86) har KI_AMP_BOARD=node, men sin egen Lyrion:
+# den behandles som S1.
 set -uo pipefail
 SRC="$(cd "$(dirname "$0")" && pwd)"
-ENV=/etc/ki-amp.env
+ENV="${KI_AMP_ENV_FILE:-/etc/ki-amp.env}"   # kan overstyres i testene
 val() { sudo sed -n "s/^$1=//p" "$ENV" 2>/dev/null | tail -1; }
 BOARD="${KI_AMP_BOARD:-$(val KI_AMP_BOARD)}"; PRODUCT="$(val KI_AMP_PRODUCT)"
+# Core er ingen Node her: ellers ble Lyrion-serveren som install_x86.sh installerte, slått av ved hver oppdatering
+[ "$PRODUCT" = core ] && [ "$(val KI_AMP_PLATFORM)" = x86 ] && BOARD=core
 [ "$BOARD" = test ] && { echo "  Lyrion: ikke på testbenken"; exit 0; }
 [ "${KI_AMP_LYRION:-$(val KI_AMP_LYRION)}" = 0 ] && { echo "  Lyrion: slått av (KI_AMP_LYRION=0)"; exit 0; }
 LMS="$(val KI_AMP_LMS_SERVER)"
@@ -46,6 +50,10 @@ fi
 case "$LMS" in ""|127.0.0.1|localhost|auto) ;; *) echo "  Lyrion: bruker $LMS"; exit 0 ;; esac
 if dpkg -s lyrionmusicserver >/dev/null 2>&1; then
   echo "  Lyrion Music Server er installert"
+  # Core: eldre oppdateringer slo av serveren (Core ble tatt for en Node) – slå den på igjen
+  if [ "$BOARD" = core ] && ! systemctl is-enabled lyrionmusicserver >/dev/null 2>&1; then
+    sudo systemctl enable --now lyrionmusicserver >/dev/null 2>&1 && echo "  Lyrion: serveren er slått på igjen"
+  fi
 else
   # finnes det allerede en server på nettet? (Lyrions UDP-oppdagelse, port 3483)
   ANNEN="$(python3 - <<'PY'

@@ -9,7 +9,15 @@ WEBAPP=/usr/local/share/ki-amp/webapp; WEB_TMP="$(mktemp -d)"; WEB_OK=0
 if [ -f "$SRC/../skjold/app/dist/index.html" ]; then
   cp -r "$SRC/../skjold/app/dist/." "$WEB_TMP/" && WEB_OK=1 && echo "web-app: lokal skjold/app/dist"
 else
-  WEB_URL="$(curl -fsSL --max-time 20 -H 'Accept: application/vnd.github+json' \
+  REPO_URL=https://github.com/SebastianKristo/pult-forsterker
+  # Står kildetreet på en skjold-v*-tag (stabil oppdatering fra appen sjekker ut nyeste tag): ta zip-en for den
+  # direkte, uten GitHub-API-et (60 spørringer i timen per IP, delt av alle enhetene i huset). Samme versjon som daemonen.
+  WEB_URL=""
+  HEAD_TAG="$(git -c safe.directory='*' -C "$SRC/.." tag --points-at HEAD -l 'skjold-v*' --sort=-v:refname 2>/dev/null | head -n1)"
+  if [ -n "$HEAD_TAG" ] && curl -fsSIL --max-time 20 -o /dev/null "$REPO_URL/releases/download/$HEAD_TAG/skjold-web-$HEAD_TAG.zip"; then
+    WEB_URL="$REPO_URL/releases/download/$HEAD_TAG/skjold-web-$HEAD_TAG.zip"
+  fi
+  [ -n "$WEB_URL" ] || WEB_URL="$(curl -fsSL --max-time 20 -H 'Accept: application/vnd.github+json' \
       'https://api.github.com/repos/SebastianKristo/pult-forsterker/releases?per_page=30' 2>/dev/null | python3 -c '
 import json, os, sys
 try: rels = json.load(sys.stdin)
@@ -31,7 +39,6 @@ if best: print(best[1])
   # og last ned zip-en direkte (vanlige nedlastinger har ikke den grensen). Prøv de nyeste, i tilfelle den aller nyeste
   # utgivelsen fortsatt bygges.
   if [ -z "$WEB_URL" ]; then
-    REPO_URL=https://github.com/SebastianKristo/pult-forsterker
     TAGS="$(git -C "$SRC/.." tag -l 'skjold-v*' --sort=-v:refname 2>/dev/null | head -n 4)"
     [ -n "$TAGS" ] || TAGS="$(curl -fsSI --max-time 20 "$REPO_URL/releases/latest" 2>/dev/null | tr -d '\r' | sed -n 's#^[Ll]ocation: .*/tag/\(skjold-v[0-9.]*\)$#\1#p')"
     for T in $TAGS; do

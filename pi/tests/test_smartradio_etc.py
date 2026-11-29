@@ -247,6 +247,10 @@ class TestHelse(unittest.TestCase):
         self.assertEqual(hl.assess_pct("disk", "Lagring", 96, 85, 95, "Kortet")["niva"], "feil")
         self.assertEqual(hl.assess_service("camilladsp", "failed")["niva"], "feil")
         self.assertEqual(hl.assess_service("raspotify", "inactive")["niva"], "ok")
+        # radiospilleren er ki-squeezelite; Debians squeezelite er maskert og skal ikke gi «Kjører ikke»
+        self.assertIn("ki-squeezelite", hl.SERVICES)
+        self.assertNotIn("squeezelite", hl.SERVICES)
+        self.assertEqual(hl.assess_service("lyrionmusicserver", "inactive")["niva"], "ok")   # Node/Touch: server på nettet
         self.assertEqual(hl.overall([hl.assess_temp(50), hl.assess_temp(75)]), "advarsel")
 
     def test_rapport_og_lenke(self):

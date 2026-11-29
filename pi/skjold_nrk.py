@@ -219,7 +219,6 @@ class NRK:
     def __init__(self, progress_path: str, fetch=None):
         self.fetch = fetch
         self.progress = Progress(progress_path)
-        self._series_cache: dict = {}
 
     def search(self, q: str) -> dict:
         res = _get("/radio/search/search?" + urllib.parse.urlencode({"q": q}), self.fetch)
