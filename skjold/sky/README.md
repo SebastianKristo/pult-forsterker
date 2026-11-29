@@ -140,6 +140,19 @@ Uten kopiering: serveren ber om en kode, viser den med QR, og brukeren godkjenne
 
 **Access:** legg `api/cloud/` til i Bypass-applikasjonen «Skjold-hjem OIDC». `/koble` skal ligge bak Access.
 
+### Brukere og profilbilder til serveren (deling)
+
+Eieren deler en koblet server i Skjold Cloud (**Koblede servere → Del med …**) med e-postadressen til andres
+Skjold-kontoer, eventuelt som administrator. Medlemmene ser serveren i sin Skjold Cloud («Delt av …»).
+API for eieren: `GET /api/hjem/konto/servere`, `POST …/servere/<id>/medlemmer {epost, admin}`,
+`DELETE …/servere/<id>/medlemmer/<epost>`.
+
+Serveren synker brukerne med `GET /api/cloud/servers/<id>/members` (Basic `server_id:server_secret`) →
+`[{sub, name, email, picture, role: "owner"|"admin"|"member", added_at}]`. Eieren er alltid med; fjernede medlemmer
+er utelatt. `sub` er den samme som i `id_token`, så brukeren kobles når hen logger inn med Skjold.
+`picture` er `/oauth/bilde/<sub>?v=<versjon>`: offentlig (sub er en HMAC og kan ikke gjettes), og versjonen endres når
+bildet byttes.
+
 ### Automatisk fjerntilgang (bare administratorer)
 
 Er eieren av kontoen tjenesteeier eller Valhalla-administrator, viser `/koble` for Skjold Media valget **Slå på

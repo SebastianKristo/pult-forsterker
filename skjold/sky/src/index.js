@@ -472,6 +472,7 @@ async function kontoApi(req, env, epost, url, okt) {
     return r;
   }
   if (del === "/apper" || del.startsWith("/apper/")) return apperApi(req, env, epost, del, b);
+  if (del === "/servere" || del.startsWith("/servere/")) return servereApi(req, env, epost, del, b);
   // Skjold Cloud: dashbordet med lenker til tjenestene dine (homelab, hyttebackup, musikk, medier …)
   if (del === "/tjenester" && m === "GET") return intern(k, "/konto/tjenester", {});
   if (del === "/tjenester" && m === "PUT") {
@@ -483,7 +484,8 @@ async function kontoApi(req, env, epost, url, okt) {
       try { u = new URL(String(x.url || "")); } catch { return feil(400, "ugyldig adresse: " + String(x.url || "").slice(0, 80)); }
       if (!/^https?:$/.test(u.protocol)) return feil(400, "adressen må starte med http:// eller https://");
       ut.push({ id: String(x.id || nyId("tj_")).slice(0, 24), navn: String(x.navn || u.host).trim().slice(0, 60), url: u.toString().slice(0, 500),
-        type: String(x.type || "annet").slice(0, 20), notat: String(x.notat || "").slice(0, 140), sted: String(x.sted || "").slice(0, 60) });
+        type: String(x.type || "annet").slice(0, 20), notat: String(x.notat || "").slice(0, 140), sted: String(x.sted || "").slice(0, 60),
+        ...(x.server ? { server: true } : {}), ...(x.deltAv ? { deltAv: String(x.deltAv).slice(0, 120) } : {}) });
     }
     const r = await intern(k, "/konto/tjenester-sett", { tjenester: ut });
     await logg(env, "cloud_tjenester", epost, { tekst: ut.length + " tjenester" });
@@ -2306,7 +2308,7 @@ async function oidcClaims(env, epost, sub, iss, scopes) {
   if (scopes.includes("profile")) {
     const info = await (await intern(kontoStub(env, epost), "/konto/info", { epost })).json();
     c.name = info.navn || epost.split("@")[0];
-    if (info.bilde) c.picture = iss + "/oauth/bilde/" + encodeURIComponent(sub);
+    if (info.bilde) c.picture = iss + "/oauth/bilde/" + encodeURIComponent(sub) + "?v=" + (await sha256hex(info.bilde)).slice(0, 12);
   }
   return c;
 }
@@ -2530,7 +2532,7 @@ function serverInfo(b) {
 }
 
 /** Flisen i Skjold Cloud for en koblet server (id = server_id). Legg til/oppdater, eller fjern med fjern=true. */
-async function cloudFlis(env, epost, srv, fjern = false) {
+async function cloudFlis(env, epost, srv, fjern = false, deltAv = "") {
   const k = kontoStub(env, epost);
   const liste = (await (await intern(k, "/konto/tjenester", {})).json()).tjenester || [];
   const uten = liste.filter((t) => t.id !== srv.id);
@@ -2539,7 +2541,7 @@ async function cloudFlis(env, epost, srv, fjern = false) {
     const url = srv.urls.remote || srv.urls.local[0] || "";
     if (url) uten.splice(gml ? liste.indexOf(gml) : uten.length, 0, { id: srv.id, navn: srv.name, url, type: SERVERTYPER[srv.kind]?.type || "annet",
       notat: [SERVERTYPER[srv.kind]?.navn || srv.kind, srv.version].filter(Boolean).join(" ") + (srv.urls.remote && srv.urls.local[0] ? " · hjemme: " + new URL(srv.urls.local[0]).host : ""),
-      sted: gml ? gml.sted : "", server: true });
+      sted: gml ? gml.sted : "", server: true, ...(deltAv ? { deltAv } : {}) });
   }
   await intern(k, "/konto/tjenester-sett", { tjenester: uten.slice(0, 80) });
 }
@@ -2567,7 +2569,7 @@ async function cloudApi(req, env, url) {
     const status = r.error === "authorization_pending" ? 428 : r.error === "slow_down" ? 429 : 400;
     return svar({ error: r.error }, status);
   }
-  const m = /^\/api\/cloud\/servers\/(srv_[a-z0-9]+)(\/remote)?$/.exec(p);
+  const m = /^\/api\/cloud\/servers\/(srv_[a-z0-9]+)(\/remote|\/members)?$/.exec(p);
   if (m) {
     const basic = /^Basic\s+(.+)$/i.exec(req.headers.get("authorization") || "");
     let id = "", hemmelighet = "";
@@ -2575,6 +2577,10 @@ async function cloudApi(req, env, url) {
     const srv = (await (await intern(reg, "/cloud/server-hent", { id: m[1] })).json()).server;
     if (!srv || id !== m[1] || !hemmelighet || !likTid(await sha256hex(hemmelighet), srv.hemmelighet)) {
       return new Response(JSON.stringify({ error: "invalid_client" }), { status: 401, headers: { "content-type": "application/json", "www-authenticate": 'Basic realm="Skjold Cloud"' } });
+    }
+    if (m[2] === "/members") {   // brukerne som skal ha tilgang: eieren og dem eieren har delt med
+      if (req.method !== "GET") return svar({ error: "method_not_allowed" }, 405);
+      return svar(await medlemsliste(env, srv, iss));
     }
     if (m[2]) {   // fjerntilgang: på/av/bytt navn (bare når eieren er administrator)
       if (req.method !== "PUT") return svar({ error: "method_not_allowed" }, 405);
@@ -2590,13 +2596,13 @@ async function cloudApi(req, env, url) {
         let token;
         try { token = await fjerntilgangPa(env, reg, srv, navn); } catch (e) { return svar({ error: "remote_failed", error_description: String(e.message || e) }, 400); }
         await intern(reg, "/cloud/server-lagre", { server: srv });
-        await cloudFlis(env, srv.eier, srv);
+        await alleFliser(env, srv);
         await logg(env, "cloud_fjerntilgang_pa", srv.eier, { tekst: srv.name + " → " + srv.remote.hostname });
         return svar(remoteSvar(srv.remote, token));
       }
       await fjerntilgangAv(env, reg, srv);
       await intern(reg, "/cloud/server-lagre", { server: srv });
-      await cloudFlis(env, srv.eier, srv);
+      await alleFliser(env, srv);
       await logg(env, "cloud_fjerntilgang_av", srv.eier, { tekst: srv.name });
       return svar(remoteSvar(srv.remote));
     }
@@ -2610,14 +2616,14 @@ async function cloudApi(req, env, url) {
       await intern(reg, "/cloud/server-lagre", { server: ny });
       const k = (await (await intern(reg, "/oidc/klient-hent", { id: srv.client_id })).json()).klient;
       if (k && info.redirect_uris.length) await intern(reg, "/oidc/klient-lagre", { klient: { ...k, navn: info.name, redirects: info.redirect_uris } });
-      await cloudFlis(env, srv.eier, ny);
+      await alleFliser(env, ny);
       return svar({ ok: true, server_id: srv.id });
     }
     if (req.method === "DELETE") {
       await fjerntilgangAv(env, reg, srv);
       await intern(reg, "/cloud/server-slett", { id: srv.id });
       if (srv.client_id) await intern(reg, "/oidc/klient-slett", { id: srv.client_id });
-      await cloudFlis(env, srv.eier, srv, true);
+      await alleFliser(env, srv, true);
       await logg(env, "cloud_server_fjernet", srv.eier, { tekst: srv.name });
       return svar({ ok: true });
     }
@@ -2737,6 +2743,7 @@ async function cloudRegister(st, sti, b) {
     return json({ ok: true });
   }
   if (sti === "/cloud/tunnelnavn-fri") { if ((await st.get("tn:" + b.navn)) === b.server) await st.delete("tn:" + b.navn); return json({ ok: true }); }
+  if (sti === "/cloud/servere") return json({ servere: [...(await st.list({ prefix: "sv:" })).values()].filter((x) => x.eier === b.eier).sort((a, x) => a.laget - x.laget) });
   if (sti === "/cloud/server-hent") return json({ server: (await st.get("sv:" + String(b.id || ""))) || null });
   if (sti === "/cloud/server-lagre") { await st.put("sv:" + b.server.id, b.server); return json({ ok: true }); }
   if (sti === "/cloud/server-slett") { await st.delete("sv:" + b.id); return json({ ok: true }); }
@@ -2828,4 +2835,61 @@ async function fjerntilgangAv(env, reg, srv) {
     }
   }
   srv.remote = { enabled: false };
+}
+
+
+// ---------- Skjold Cloud: hvem en server er delt med (brukere og profilbilder til Skjold Media) ----------
+const medlemmer = (srv) => [{ epost: srv.eier, rolle: "owner", lagtTil: srv.laget }, ...(srv.medlemmer || [])];
+/** Flisen hos eieren og alle medlemmene (medlemmene får «Delt av …»). */
+async function alleFliser(env, srv, fjern = false) {
+  for (const x of medlemmer(srv)) await cloudFlis(env, x.epost, srv, fjern, x.rolle === "owner" ? "" : srv.eier);
+}
+/** Medlemslisten serveren synker brukerne fra: sub, navn, e-post, profilbilde (offentlig lenke med versjon) og rolle. */
+async function medlemsliste(env, srv, iss) {
+  const reg = registerStub(env), ut = [];
+  for (const x of medlemmer(srv)) {
+    const sub = await oidcSub(env, x.epost);
+    await intern(reg, "/oidc/sub-sett", { sub, epost: x.epost });
+    const c = await oidcClaims(env, x.epost, sub, iss, ["profile", "email"]);
+    ut.push({ sub, name: c.name, email: x.epost, picture: c.picture || null, role: x.rolle, added_at: new Date((x.lagtTil || srv.laget) * 1000).toISOString() });
+  }
+  return ut;
+}
+/** /api/hjem/konto/servere: eierens koblede servere og deling. */
+async function servereApi(req, env, epost, del, b) {
+  const reg = registerStub(env), m = req.method;
+  const mine = async () => (await (await intern(reg, "/cloud/servere", { eier: epost })).json()).servere;
+  const vis = async (srv) => ({ id: srv.id, name: srv.name, kind: srv.kind, version: srv.version, urls: srv.urls, remote: srv.remote && srv.remote.enabled ? { hostname: srv.remote.hostname, url: srv.remote.url } : null,
+    sist: srv.sist, laget: srv.laget, medlemmer: await Promise.all(medlemmer(srv).map(async (x) => {
+      const info = await (await intern(kontoStub(env, x.epost), "/konto/info", { epost: x.epost })).json();
+      return { epost: x.epost, navn: info.navn || "", bilde: info.bilde ? "ja" : "", rolle: x.rolle, lagtTil: x.lagtTil || srv.laget };
+    })) });
+  if (del === "/servere" && m === "GET") return json({ servere: await Promise.all((await mine()).map(vis)) });
+  const mm = /^\/servere\/(srv_[a-z0-9]+)\/medlemmer(?:\/(.+))?$/.exec(del);
+  if (!mm) return feil(404, "finnes ikke");
+  const srv = (await mine()).find((x) => x.id === mm[1]);
+  if (!srv) return feil(404, "ukjent server");
+  const liste = srv.medlemmer || [];
+  if (!mm[2] && m === "POST") {
+    const e = String(b.epost || "").trim().toLowerCase();
+    if (!gyldigEpost(e)) return feil(400, "skriv en gyldig e-postadresse");
+    if (e === srv.eier) return feil(400, "du eier serveren");
+    if (liste.length >= 50) return feil(409, "høyst 50 personer per server");
+    const rolle = b.admin ? "admin" : "member", gml = liste.find((x) => x.epost === e);
+    srv.medlemmer = gml ? liste.map((x) => (x.epost === e ? { ...x, rolle } : x)) : [...liste, { epost: e, rolle, lagtTil: Math.floor(Date.now() / 1000) }];
+    await intern(reg, "/cloud/server-lagre", { server: srv });
+    await cloudFlis(env, e, srv, false, srv.eier);
+    await logg(env, "cloud_deling", epost, { tekst: srv.name + " → " + e + (b.admin ? " (administrator)" : "") });
+    return json(await vis(srv));
+  }
+  if (mm[2] && m === "DELETE") {
+    const e = decodeURIComponent(mm[2]).toLowerCase();
+    if (!liste.some((x) => x.epost === e)) return feil(404, "ikke delt med " + e);
+    srv.medlemmer = liste.filter((x) => x.epost !== e);
+    await intern(reg, "/cloud/server-lagre", { server: srv });
+    await cloudFlis(env, e, srv, true);
+    await logg(env, "cloud_deling_fjernet", epost, { tekst: srv.name + " → " + e });
+    return json(await vis(srv));
+  }
+  return feil(405, "metode ikke støttet");
 }
