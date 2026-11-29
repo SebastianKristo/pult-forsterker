@@ -2,6 +2,7 @@
 import { signal, computed } from '@preact/signals';
 import { api, ApiError, logoUrl, type Fav, type Shelf, type Station, type Status } from './api';
 import { act, applyStatus, showToast } from './store';
+import { lyMaal, spillPaaLyrion } from './lytarget';
 
 export const MAXRADIO = 50;
 export const favs = signal<Fav[]>([]);
@@ -59,12 +60,21 @@ export async function toggleFav(st: Station): Promise<void> {
   if (f) { if (favs.value.length > 1) await removeFav(f.n); } else await addFav(st);
 }
 
+/** Radio på den valgte Lyrion-spilleren (Squeezebox …), når en er valgt i «Spill på». */
+function paaLyrion(url: string, title: string): boolean {
+  if (!lyMaal.value || !url) return false;
+  void spillPaaLyrion([{ url, title }]).then((n) => showToast(title + ' på ' + n), (e: unknown) => showToast(e instanceof Error ? e.message : String(e)));
+  return true;
+}
+
 export function playFav(f: Fav): void {
+  if (paaLyrion(f.url, f.title)) return;
   void act(() => api.playFav(f.n), { input: 'radio', preset: f.n, station: f.title });
 }
 export function playStation(st: Station): void {
   const f = favOf(st.name, st.url);
   if (f) return playFav(f);
+  if (paaLyrion(st.url, st.name)) return;
   void act(async () => {
     try { return await api.radioPlay({ url: st.url, title: st.name, ...(st.image ? { image: st.image } : {}), ...(st.genre ? { genre: st.genre } : {}) }); }
     catch (e) { if (e instanceof ApiError && e.status === 404) throw new ApiError(404, 'direkte avspilling støttes ikke ennå'); throw e; }

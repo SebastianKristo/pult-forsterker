@@ -7,6 +7,8 @@ import { PRODUCT_ICON } from '../components/ui';
 import { PlacementCard, SyncSubCard } from './advaudio';
 import { BassCard } from './lyd';
 import { RostCard, RostRows } from './rost';
+import { LyrionMaalRows } from './lytarget';
+import { lyMaal } from '../lib/lytarget';
 import { activeKey, setVolAt, useRooms, type Room } from './phone';
 import { applyLayout, delayMs, groupAll, groupNone, groups, inGroup, LAYOUTS, loadGroup, members, placeRoom, ROLE_FULL, ROLES, savePreset, setGset, setMembers, setMode, SLOT_POS, toggleMember } from '../lib/groups';
 
@@ -214,7 +216,7 @@ export function SpeakerButton() {
   const L = has && mode === 'surround' ? (LAYOUTS.find((l) => l[0] === g.gset.layout) ?? LAYOUTS[0]!) : null;
   const miss = L ? L[2].filter((ro) => !mem.some((r) => g.roles[r.key] === ro)).length : 0;
   const hint = !has ? 'Huk av flere rom for å spille samme musikk der, eller for surround.' : mode === 'sync' ? mem.length + ' rom spiller i takt. Volumet styres per rom.' : 'Surround ' + L![1] + (miss ? ' · ' + miss + ' plass' + (miss > 1 ? 'er' : '') + ' mangler' : ' · klar');
-  const label = has ? mem.map((r) => r.name).join(' + ') : rooms[0]?.name ?? '';
+  const label = lyMaal.value ? '▸ ' + lyMaal.value.name : has ? mem.map((r) => r.name).join(' + ') : rooms[0]?.name ?? '';
   const pill = 'height:30px;padding:0 12px;border-radius:999px;border:1px solid #2e2e30;background:#1b1b1c;color:#f2f2ee;font-size:12px;cursor:pointer;white-space:nowrap';
   return (
     <div ref={boks} style="position:relative;display:flex;min-width:0">
@@ -234,6 +236,7 @@ export function SpeakerButton() {
               </div>); })}
           </div>
           <RostRows />
+          <LyrionMaalRows rooms={rooms} />
           <ListenHere />
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:3px;border-radius:10px;background:#0b0b0c;border:1px solid #242426">{([['sync', 'Synkron'], ['surround', 'Surround']] as const).map(([m, n]) => { const on = has && mode === m; return <button key={m} onClick={() => { if (has) setMode(m); }} style={`height:38px;border-radius:8px;border:none;background:${on ? '#2a2112' : 'transparent'};color:${on ? '#f0c46a' : has ? '#c9c9c4' : '#5a5a56'};font-size:13px;font-weight:600;cursor:pointer`}>{n}</button>; })}</div>
           <div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><span style={`font-size:12px;color:${has && mode === 'surround' && miss ? '#f0c46a' : '#8b8b86'};line-height:1.4;min-width:0`}>{hint}</span><button onClick={() => { setOpen(false); go('grp'); }} style="height:32px;padding:0 4px;border:none;background:transparent;color:#f0c46a;font-size:12.5px;cursor:pointer;white-space:nowrap;flex-shrink:0">Gruppeoppsett ›</button></div>

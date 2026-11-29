@@ -3,6 +3,7 @@ import { signal } from '@preact/signals';
 import { useEffect, useState } from 'preact/hooks';
 import { api, type NrkEpisode, type NrkProg, type NrkSeries } from '../lib/api';
 import { showToast, trackSub } from '../lib/store';
+import { lyMaal, lyPlayer } from '../lib/lytarget';
 import { art } from '../lib/settings';
 
 const MONO = "'IBM Plex Mono',monospace";
@@ -19,8 +20,8 @@ const mins = (s: number) => (s >= 3600 ? Math.floor(s / 3600) + ' t ' : '') + Ma
 
 async function playEp(e: NrkEpisode | NrkProg, restart = false) {
   try {
-    const r = await api.nrkPlay({ id: e.id, title: e.title, series: e.series, image: e.image, duration: 'duration' in e ? e.duration : e.dur, podcast: 'podcast' in e ? e.podcast : undefined, restart });
-    showToast(r.resume ? 'Fortsetter fra ' + mins(r.resume) : 'Spiller ' + (e.title || ''));
+    const r = await api.nrkPlay({ id: e.id, title: e.title, series: e.series, image: e.image, duration: 'duration' in e ? e.duration : e.dur, podcast: 'podcast' in e ? e.podcast : undefined, restart, player: lyPlayer() });
+    showToast((r.resume ? 'Fortsetter fra ' + mins(r.resume) : 'Spiller ' + (e.title || '')) + (lyMaal.value ? ' på ' + lyMaal.value.name : ''));
     void loadNrkContinue();
   } catch (err) { showToast(err instanceof Error ? err.message : String(err)); }
 }

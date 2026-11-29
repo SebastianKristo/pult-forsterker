@@ -4,6 +4,7 @@ import { signal } from '@preact/signals';
 import { useEffect, useState } from 'preact/hooks';
 import { api, type NrkSeries, type PodEpisode, type PodProg, type PodShow } from '../lib/api';
 import { showToast, trackSub } from '../lib/store';
+import { lyMaal, lyPlayer } from '../lib/lytarget';
 import { art } from '../lib/settings';
 import { NrkContinueShelf } from './nrk';
 
@@ -26,10 +27,10 @@ export async function playPodEp(e: PodEpisode | PodProg, show?: { id?: string; t
   try {
     const ep = e as PodEpisode;
     const r = ep.nrk
-      ? await api.nrkPlay({ id: ep.id, title: ep.title, series: ep.show, image: ep.image, duration: ep.duration, podcast: ep.podcast, restart })
+      ? await api.nrkPlay({ id: ep.id, title: ep.title, series: ep.show, image: ep.image, duration: ep.duration, podcast: ep.podcast, restart, player: lyPlayer() })
       : await api.podPlay({ id: e.id, url: e.url ?? '', title: e.title, show: show?.title ?? ep.show ?? (e as PodProg).series, image: e.image || show?.image,
-        duration: 'duration' in e ? ep.duration : (e as PodProg).dur, pid: show?.id ?? e.pid, restart });
-    showToast(r.resume ? 'Fortsetter fra ' + mins(r.resume) : 'Spiller ' + (e.title || ''));
+        duration: 'duration' in e ? ep.duration : (e as PodProg).dur, pid: show?.id ?? e.pid, restart, player: lyPlayer() });
+    showToast((r.resume ? 'Fortsetter fra ' + mins(r.resume) : 'Spiller ' + (e.title || '')) + (lyMaal.value ? ' på ' + lyMaal.value.name : ''));
   } catch (x) { showToast(err2(x)); }
 }
 
