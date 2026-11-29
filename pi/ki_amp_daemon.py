@@ -1912,6 +1912,10 @@ async def h_settings_post(r):
 
 _saved_state = [""]
 _state_loaded = [False]
+# changed() kalles fra mange tråder (Lyrion, knapper, HTTP). Uten lås kunne to tråder skrive samme .tmp-fil samtidig:
+# den ene byttet inn en halvskrevet fil, den andre feilet («No such file»). Låsen gjør skrivingen én om gangen.
+_save_lock = threading.Lock()
+_ctrl_lock = threading.Lock()
 
 
 def save_state():
@@ -1920,6 +1924,11 @@ def save_state():
     # det som var lagret. Det slettet innlogginger og favoritter på Touch ved hver omstart.
     if not _state_loaded[0]:
         return
+    with _save_lock:
+        _save_state()
+
+
+def _save_state():
     try:
         os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
         data = json.dumps({k: state[k] for k in ("input", "volume", "mute", "loudness", "loudness_level", "voice", "presets", "preset", "auto_input", "mix", "usb_pc", "voice_profile", "levels", "hp_automute", "speakers", "settings", "night", "hp_volume")})
@@ -1955,6 +1964,11 @@ def load_state():
 
 
 def write_ctrl():
+    with _ctrl_lock:
+        _write_ctrl()
+
+
+def _write_ctrl():
     try:
         tmp = CTRL_FILE + ".tmp"
         with open(tmp, "w") as fh:
