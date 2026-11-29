@@ -2509,7 +2509,8 @@ async function oidcRegister(st, sti, b) {
 // alt med /api/cloud/pair/poll – ingen kopiering. Etterpå holder serveren adressene oppdatert (PUT /api/cloud/servers/<id>).
 // /api/cloud/* kalles uten nettleser og må slippes forbi Access; /koble ligger bak Access som resten.
 const KOBLE_SEK = 600, KOBLE_INTERVALL = 3, KOBLE_MAKS_PER_TIME = 20;
-const SERVERTYPER = { "skjold-media": { navn: "Skjold Media", type: "medier" }, "skjold-musikk": { navn: "Skjold Musikk", type: "musikk" } };
+const SERVERTYPER = { "skjold-media": { navn: "Skjold Media", type: "medier" }, "skjold-musikk": { navn: "Skjold Musikk", type: "musikk" },
+  "skjold-skriv": { navn: "Skjold Skriv", type: "dokumenter" }, "skjold-notat": { navn: "Skjold Notat", type: "dokumenter" } };
 const gyldigUrl = (u) => { try { const x = new URL(String(u)); return /^https?:$/.test(x.protocol) && !x.username && !x.password; } catch { return false; } };
 
 /** Rens det serveren melder om seg selv (start og oppdatering). Gir feiltekst eller verdiene. */
