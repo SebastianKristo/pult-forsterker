@@ -62,7 +62,12 @@ function SeriesTile({ s }: { s: NrkSeries }) {
 function SeriesPage({ s }: { s: NrkSeries }) {
   const [d, setD] = useState<(NrkSeries & { episodes: NrkEpisode[] }) | null>(null);
   const [err, setErr] = useState('');
-  useEffect(() => { setD(null); setErr(''); api.nrkSeries(s.id, s.kind).then(setD).catch((e) => setErr(e instanceof Error ? e.message : String(e))); }, [s.id]);
+  useEffect(() => {
+    let live = true;   // en annen serie som svarer sent, skal ikke vises her
+    setD(null); setErr('');
+    api.nrkSeries(s.id, s.kind).then((r) => { if (live) setD(r); }).catch((e) => { if (live) setErr(e instanceof Error ? e.message : String(e)); });
+    return () => { live = false; };
+  }, [s.id, s.kind]);
   const h = d ?? s;
   return (
     <div class="col gap16">
@@ -113,14 +118,16 @@ export function NrkPanel() {
   const q = nrkQ.value.trim();
   useEffect(() => { api.nrkPopular().then((r) => setPop(r.series)).catch((e) => { setPop([]); setErr(e instanceof Error ? e.message : String(e)); }); }, []);
   useEffect(() => {
-    if (!q) { setRes(null); return; }
-    const t = setTimeout(() => { api.nrkSearch(q).then((r) => { setRes(r); setErr(''); }).catch((e) => setErr(e instanceof Error ? e.message : String(e))); }, 350);
-    return () => clearTimeout(t);
+    if (!q) { setRes(null); return undefined; }
+    // Feil: tomt svar i stedet for null, ellers ble «Søker …» stående under feilmeldingen
+    let live = true;
+    const t = setTimeout(() => { api.nrkSearch(q).then((r) => { if (live) { setRes(r); setErr(''); } }).catch((e) => { if (live) { setRes({ series: [], episodes: [] }); setErr(e instanceof Error ? e.message : String(e)); } }); }, 350);
+    return () => { live = false; clearTimeout(t); };
   }, [q]);
   if (nrkOpen.value) return <SeriesPage s={nrkOpen.value} />;
   return (
     <div class="col gap20">
-      <input value={nrkQ.value} onInput={(e) => (nrkQ.value = (e.currentTarget as HTMLInputElement).value)} placeholder="Søk i NRK-program og podkaster" style="height:42px;max-width:420px;width:100%;padding:0 14px;border-radius:10px;border:1px solid #2e2e30;background:#141415;color:#f2f2ee;font-size:14px;outline:none" />
+      <input value={nrkQ.value} maxLength={200} onInput={(e) => (nrkQ.value = (e.currentTarget as HTMLInputElement).value)} placeholder="Søk i NRK-program og podkaster" style="height:42px;max-width:420px;width:100%;padding:0 14px;border-radius:10px;border:1px solid #2e2e30;background:#141415;color:#f2f2ee;font-size:14px;outline:none" />
       {err && <span style="color:#ff8a7a;font-size:13px">{err}</span>}
       {q ? (res ? (
         <div class="col gap20">
