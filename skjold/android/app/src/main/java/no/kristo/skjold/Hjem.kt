@@ -185,6 +185,11 @@ suspend fun AppModel.startHjem() {
     loadStedEnheter(probe = true)
     // Adressene er nettopp sjekket: bytt hvis den lagrede (relé/gammel LAN) ikke lenger er den beste
     if (activeHost == null || devices.none { it.host == activeHost }) pickDefault()?.let { velgEnhet(it) }
+    hjemLoop()
+}
+
+/** Henter enhetene i stedet hvert 15. sekund. Stoppes når appen går i bakgrunnen (pauseLive) og startes igjen (resumeLive). */
+fun AppModel.hjemLoop() {
     run("hjem") {
         while (isActive) {
             delay(15_000)

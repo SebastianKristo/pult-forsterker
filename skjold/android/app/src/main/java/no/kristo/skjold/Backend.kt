@@ -43,6 +43,8 @@ object Lyrion {
     data class PStatus(
         val mode: String = "", val title: String = "", val artist: String = "", val album: String = "", val cover: String = "",
         val volume: Int = 0, val duration: Int = 0, val time: Int = 0, val syncMaster: String = "", val syncSlaves: List<String> = emptyList(),
+        /** Plassen i spillerens kø (playlist_cur_index), -1 når køen er tom. */
+        val index: Int = -1,
     ) {
         val playing: Boolean get() = mode == "play"
     }
@@ -82,6 +84,7 @@ object Lyrion {
             mode = r.str("mode"), title = title, artist = artist, album = album, cover = cover,
             volume = abs(r.num("mixer volume")), duration = r.dbl("duration").toInt(), time = r.dbl("time").toInt(),
             syncMaster = r.str("sync_master"), syncSlaves = r.str("sync_slaves").split(",").filter { it.isNotEmpty() },
+            index = if (r.has("playlist_cur_index")) r.num("playlist_cur_index") else -1,
         )
     }
 

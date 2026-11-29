@@ -218,9 +218,11 @@ fun SearchPage(m: AppModel) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
                             Modifier.fillMaxWidth().press {
-                                val text = q
-                                askMsg = "Finner noe …"
-                                scope.launch { askMsg = ExtSearch.ask(m.activeHost, text) }
+                                if (!m.skjoldOnly()) {
+                                    val text = q
+                                    askMsg = "Finner noe …"
+                                    scope.launch { askMsg = ExtSearch.ask(m.activeHost, text) }
+                                }
                             }.padding(vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
