@@ -105,7 +105,12 @@ export function HomePhone() {
   useEffect(() => { if (!favsLoaded.value) void loadFavs(); }, []);
   const inputs = s?.inputs?.length ? s.inputs : (['airplay', 'bt', 'spotify', 'radio', 'aux', 'aux2', 'usb'] as InputId[]);
   const pick = (id: InputId) => { void act(() => api.input(id), { input: id }); openFull(); };
-  const lyrion = () => { const h = (getBase() || location.origin).replace(/:\d+$/, ''); window.open(h + ':9000/', '_blank'); };
+  // Lyrions web-UI: serveren enheten bruker (lyrion_server), eller port 9000 på enheten når Lyrion kjører der.
+  // Før ble porten bare byttet ut på enhetens adresse – feil når Lyrion står på en annen maskin, og ugyldig via Skjold-hjem.
+  const lyrion = () => {
+    const srv = s?.lyrion_server ?? '', host = (getBase() || location.origin).replace(/^(https?:\/\/[^/:]+).*$/, '$1');
+    window.open(srv && !/^(127\.|localhost\b|\[?::1)/.test(srv) ? 'http://' + srv + '/' : host + ':9000/', '_blank');
+  };
   const services: Svc[] = [
     ...(vises('radio') ? [['Radio', () => go('radio')] as Svc] : []),
     ...(inputs.includes('airplay') ? [['AirPlay', () => pick('airplay')] as Svc] : []),
@@ -117,7 +122,8 @@ export function HomePhone() {
     ...(vises('nd') ? [['Navidrome', () => go('lib', 'nd')] as Svc] : []),
     ...(vises('lms') && status.value?.lyrion ? [['Lyrion', () => go('lms')] as Svc] : []),
     ...swLibs().filter(([id]) => vises(id)).map(([id, n]) => [n, () => go('lib', id)] as Svc),
-    ['Lyrion', lyrion],
+    // Lyrion i appen når den finnes; ellers Lyrions eget web-UI (før sto «Lyrion» to ganger, med samme nøkkel)
+    ...(vises('lms') && status.value?.lyrion ? [] : [['Lyrion', lyrion] as Svc]),
     ...(inputs.includes('aux') ? [['AUX', () => pick('aux')] as Svc] : []),
     ...(inputs.includes('usb') ? [['USB', () => pick('usb')] as Svc] : [])
   ];
