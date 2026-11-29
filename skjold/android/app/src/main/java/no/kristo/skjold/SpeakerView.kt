@@ -77,8 +77,8 @@ fun SpeakerView(m: AppModel) {
         scope.launch {
             val o = obj(DeviceLink.get("/api/speakers/search?q=" + URLEncoder.encode(q, "UTF-8"), on = host, timeout = 10.0))
             val arr = o.optJSONArray("results")
-            hits = (0 until (arr?.length() ?: 0)).map { i ->
-                val h = arr!!.getJSONObject(i)
+            hits = (0 until (arr?.length() ?: 0)).mapNotNull { i ->
+                val h = arr?.optJSONObject(i) ?: return@mapNotNull null   // ikke krasj på et treff som ikke er et objekt
                 SpkHit(h.optString("id"), h.optString("merke") + " " + h.optString("modell"), h.optInt("antall", 1), h.optBoolean("sertifisert"))
             }
             status = if (hits.isEmpty()) "Ingen treff – mål høyttalerne selv og del profilen." else if (o.optBoolean("offline")) "Uten nett: viser bare profiler brukt før." else ""

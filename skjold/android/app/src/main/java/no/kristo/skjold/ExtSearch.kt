@@ -97,7 +97,7 @@ fun ExtHitList(m: AppModel, ext: List<ExtHit>) {
         SourceKicker("MUSIC ASSISTANT OG NRK")
         for (h in ext) {
             Row(
-                Modifier.fillMaxWidth().press { val host = m.activeHost; scope.launch { ExtSearch.play(host, h) } }.padding(vertical = 4.dp),
+                Modifier.fillMaxWidth().press { if (!m.skjoldOnly()) { val host = m.activeHost; scope.launch { ExtSearch.play(host, h) } } }.padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 SourceCover(h.title, 52.dp, 9.dp)
@@ -127,9 +127,11 @@ fun ExtSearchResults(m: AppModel, q: String) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 Modifier.fillMaxWidth().press {
-                    askMsg = "Finner noe …"
-                    val host = m.activeHost
-                    scope.launch { askMsg = ExtSearch.ask(host, q) }
+                    if (!m.skjoldOnly()) {
+                        askMsg = "Finner noe …"
+                        val host = m.activeHost
+                        scope.launch { askMsg = ExtSearch.ask(host, q) }
+                    }
                 }.padding(vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
