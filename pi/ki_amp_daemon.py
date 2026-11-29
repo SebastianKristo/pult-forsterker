@@ -3490,7 +3490,7 @@ async def pairing_task():
                 _led_wake.set()   # node_led_thread pulserer AIR·BT-ringen
             elif HW and ("airplay" if BOARD == "main" else "bt") in leds:   # hovedkortet: BT/AirPlay-ringen blinker
                 leds["airplay" if BOARD == "main" else "bt"].value = (math.sin(time.time() * 2 * math.pi * 1.1) + 1) / 2 > 0.5 and led_scale() > 0
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.05 if state["bt_pairing"] else 0.5)   # uten paring (alltid på Core): ikke 20 ganger i sekundet
 
 
 # ---------- HTTP ----------
@@ -4238,7 +4238,7 @@ class Lyrion:
         return out
 
     def _run(self):
-        last_try = last_home = 0
+        last_try = last_home = last_favs = 0
         while True:
             time.sleep(1.5)
             if not self.host:
@@ -4286,7 +4286,8 @@ class Lyrion:
                 self._gjenoppta()
                 self._sync_volume(r)
                 self._fetch_art()
-                if not any(state["presets"]):
+                if not any(state["presets"]) and time.time() - last_favs > 60:   # ikke hvert 1,5 s når Lyrion ikke har favoritter
+                    last_favs = time.time()
                     favs = self.favorites()[:PRESETS_MAX]
                     if favs:
                         state["presets"] = norm_presets(favs); changed()
