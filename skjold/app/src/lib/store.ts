@@ -175,8 +175,10 @@ function connectEvents(): void {
   clearTimeout(esRetry);
   if (es || typeof EventSource === 'undefined' || (document.visibilityState === 'hidden' && !keepAlive.value)) return;
   try { const b = getBase(); es = new EventSource(b + '/api/events', { withCredentials: credFor(b) === 'include' }); } catch { es = null; return; }
-  es.onopen = () => { live.value = true; esFails = 0; schedule(); };
-  es.onmessage = (e) => { try { applyStatus(JSON.parse(e.data as string) as Status); } catch { /* ignore */ } };
+  // Tellingen nullstilles først når det faktisk kommer data: en proxy/relé som godtar tilkoblingen og lukker den
+  // med en gang, ga ellers ny tilkobling hvert 3. sekund for alltid.
+  es.onopen = () => { live.value = true; schedule(); };
+  es.onmessage = (e) => { esFails = 0; try { applyStatus(JSON.parse(e.data as string) as Status); } catch { /* ignore */ } };
   es.onerror = () => {
     // eldre daemon (404), nett borte eller CORS: tilbake til polling, prøv igjen senere
     es?.close(); es = null; if (live.value) { live.value = false; schedule(); }
