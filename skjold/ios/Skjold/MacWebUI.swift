@@ -72,6 +72,7 @@ struct MacWebView: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate {
         weak var web: WKWebView?
         var loaded: URL?
+        private var retry: Task<Void, Never>?
         private var token: NSObjectProtocol?
 
         func observe() {
@@ -92,13 +93,26 @@ struct MacWebView: UIViewRepresentable {
                 decisionHandler(.cancel)
                 return
             }
+            // target=_blank til selve enheten: uten uiDelegate skjer ingenting, så åpne den i samme vindu
+            if action.targetFrame == nil, action.request.url != nil {
+                webView.load(action.request)
+                decisionHandler(.cancel)
+                return
+            }
             decisionHandler(.allow)
         }
 
-        /// Enheten svarer ikke (omstart, ny adresse): prøv igjen om litt.
+        /// Enheten svarer ikke (omstart, ny adresse): prøv igjen om litt. Ikke når lastingen bare ble avbrutt
+        /// (ny lasting, ⌘R, eller en lenke som ble åpnet i nettleseren) – da lastet siden seg på nytt uten grunn.
+        /// Bare ett nytt forsøk om gangen.
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak webView, weak self] in
-                guard let webView, let u = self?.loaded else { return }
+            let e = error as NSError
+            if e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled { return }
+            if e.domain == "WebKitErrorDomain" && e.code == 102 { return }   // avbrutt av policy (lenke ut)
+            retry?.cancel()
+            retry = Task { [weak self, weak webView] in
+                try? await Task.sleep(for: .seconds(4))
+                guard !Task.isCancelled, let webView, let u = self?.loaded else { return }
                 webView.load(URLRequest(url: u))
             }
         }
