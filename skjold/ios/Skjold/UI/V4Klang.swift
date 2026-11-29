@@ -139,9 +139,11 @@ struct V4KlangPage: View {
             Button("Logg ut av Skjold Musikk", role: .destructive) { KlangAPI.logout(); token = ""; home = nil; shows = nil }
         } label: {
             HStack(spacing: 8) {
-                Text(String((user.isEmpty ? "K" : user).prefix(1)).uppercased()).sora(14, .bold, V4.bg)
-                    .frame(width: 30, height: 30)
-                    .background(Circle().fill(LinearGradient(colors: [V4.gold, Color(hex: 0xff6b5a), Color(hex: 0x9b5cf6)], startPoint: .topLeading, endPoint: .bottomTrailing)))
+                SkjoldRing(size: 34, background: V4.bg) {
+                    Text(String((user.isEmpty ? "K" : user).prefix(1)).uppercased()).sora(14, .bold, V4.bg)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(LinearGradient(colors: [V4.gold, Color(hex: 0xff6b5a), Color(hex: 0x9b5cf6)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                }
                 Text(user.isEmpty ? "Klang" : user).sora(13, .regular, V4.ink2).lineLimit(1)
             }
             .padding(.leading, 8).padding(.trailing, 14).frame(height: 46)
