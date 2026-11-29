@@ -53,6 +53,10 @@ extension AppModel {
 
     func v4RoomVol(_ r: Room) -> Int { r.id == actRoom.id ? vol : r.vol }
 
+    /// Rommene Innstillinger kan gjelde: Skjold-enhetene. Et rent Lyrion-rom har ingen innstillinger her (devRoom
+    /// hopper over det), så et trykk på det i enhetsvalget gjorde ingenting.
+    var settingsRooms: [Room] { live ? sys.rooms.filter { $0.host != nil } : sys.rooms }
+
     /// Legg til / fjern et rom i gruppen til det aktive rommet.
     func v4ToggleInGroup(_ id: String) {
         setSys(sys.toggledInGroup(active: actRoom.id, id))
@@ -60,10 +64,12 @@ extension AppModel {
 
     /// Gjør et rom aktivt (det appen styrer).
     func v4Activate(_ r: Room) {
+        let changed = sys.active != r.id
         var n = sys
         n.active = r.id
-        setSys(n)
-        if live { activate(r) }
+        setSys(n)   // liveSys kaller activate når rommet byttes (før ble det kalt to ganger)
+        // samme rom, men appen styrer en annen enhet (f.eks. etter at et rom forsvant): koble til rommets enhet
+        if live, !changed, let h = r.host, h != activeHost { activate(r) }
     }
 
     /// Spill/pause i et annet rom enn det aktive.
@@ -71,7 +77,7 @@ extension AppModel {
         if r.id == actRoom.id { togglePlay(); return }
         Haptics.thump()
         if let h = r.host { devSend("/api/transport", ["action": "playpause"], on: h) }
-        else if let pid = r.pid { lyrionCmd(pid, ["pause"]) }
+        else if let pid = r.pid { lyrionCmd(pid, lyStats[pid]?.mode == "stop" ? ["play"] : ["pause"]) }   // «pause» starter ikke en stoppet spiller
     }
 
     /// Nå spilles: kildenavn som i malen (cur.src).

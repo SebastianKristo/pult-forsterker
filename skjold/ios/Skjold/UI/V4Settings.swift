@@ -15,7 +15,7 @@ struct V4SettingsTab: View {
                 V4Title(text: "Innstillinger")
                 Text(subtitle).mono(11, V4.muted).lineLimit(1)
             }
-            if m.sys.rooms.count > 1 { devicePicker }
+            if m.settingsRooms.count > 1 { devicePicker }
             list
             appCard
         }
@@ -29,7 +29,7 @@ struct V4SettingsTab: View {
 
     private var devicePicker: some View {
         V4Shelf(spacing: 8) {
-            ForEach(m.sys.rooms) { r in
+            ForEach(m.settingsRooms) { r in
                 let on = r.id == m.devRoom.id
                 Button { Haptics.tick(); m.setDev = r.id; m.setCat = -1 } label: {
                     HStack(spacing: 8) {

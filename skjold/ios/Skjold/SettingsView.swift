@@ -45,7 +45,7 @@ struct SettingsView: View {
     @ViewBuilder private func top(_ cats: [SettingCategory]) -> some View {
         let dev = m.devRoom
         EdgeScroll(spacing: 6) {
-            ForEach(m.sys.rooms) { r in
+            ForEach(m.settingsRooms) { r in
                 let s = SelStyle.of(r.id == dev.id)
                 Button { m.setDev = r.id; m.setCat = -1 } label: {
                     VStack(alignment: .leading, spacing: 1) {
@@ -307,10 +307,12 @@ struct SettingItemsCard: View {
             let defaults = ["nAux1": "AUX 1", "nAux2": "AUX 2", "nUsb1": "PC", "nUsb2": "Switch"]
             return m.names[k] ?? defaults[k] ?? ""
         }, set: { v in
+            let nv = String(v.prefix(max))
+            if let cur = m.names[k], cur == nv { return }   // uendret: ikke nullstill bibliotekene eller send på nytt
             if k == "ytmCookie" { m.ytmT = nil }
             if k == "plexUrl" || k == "plexToken" { m.plexT = nil; m.libs["plex"] = nil }
             if k == "ndUrl" || k == "ndUser" || k == "ndPass" { m.ndT = nil; m.libs["nd"] = nil }
-            m.saveName(k, String(v.prefix(max)))
+            m.saveName(k, nv)
         })
     }
 

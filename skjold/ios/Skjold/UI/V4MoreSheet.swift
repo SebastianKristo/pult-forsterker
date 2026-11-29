@@ -95,7 +95,9 @@ struct V4MoreSheet: View {
             // sovetimeren går på enheten (skrur ned det siste minuttet og slår av), så den virker også når appen lukkes
             ui.sleep = (ui.sleep + 1) % Self.sleeps.count
             let mins = Self.sleepMin[ui.sleep]
-            m.devSend("/api/plugins/sleep", mins > 0 ? ["enabled": true, "minutes": mins] : ["enabled": false])
+            // et rent Lyrion-rom: Lyrions egen sovetimer (sekunder, 0 = av) – før ble Skjold-enheten i et annet rom slått av
+            if m.actLyrionOnly, let pid = m.actRoom.pid { m.lyrionCmd(pid, ["sleep", "\(mins * 60)"]) }
+            else { m.devSend("/api/plugins/sleep", mins > 0 ? ["enabled": true, "minutes": mins] : ["enabled": false]) }
         })
         return r
     }
