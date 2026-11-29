@@ -81,6 +81,42 @@ GitHub Actions (`.github/workflows/sky.yml`) gjør det samme ved push til `main`
 `skjold/app/**`. Krever secrets `CLOUDFLARE_API_TOKEN` (rettighet «Workers Scripts: Edit», og «Workers Routes: Edit» hvis
 ruten ligger i wrangler.toml) og `CLOUDFLARE_ACCOUNT_ID`; uten dem hoppes jobben over med en advarsel.
 
+## Logg inn med Skjold (OpenID Connect)
+
+Skjold-kontoen kan brukes som innlogging i andre tjenester (Skjold Media, Skjold Musikk, egne apper). Standard OIDC:
+authorization code med PKCE (S256), klienthemmelighet (`client_secret_basic` eller `client_secret_post`), `id_token`
+signert med ES256. Utsteder: `https://hjem.skjold-lab.com` (kan overstyres med variabelen `OIDC_ISSUER`).
+
+| Endepunkt | |
+|---|---|
+| `GET /.well-known/openid-configuration` | Discovery |
+| `GET /.well-known/jwks.json` (også `/oauth/jwks`) | Den offentlige nøkkelen (ES256, lages første gang og lagres i registeret) |
+| `GET /oauth/authorize` | Innlogging (Access + Skjold-økt med totrinn), samtykke første gang per app, så `?code=…&state=…&iss=…` |
+| `POST /oauth/token` | `grant_type=authorization_code`, `code`, `redirect_uri`, `code_verifier` → `id_token`, `access_token` (1 time) |
+| `GET /oauth/userinfo` | `Authorization: Bearer <access_token>` → `sub`, `email`, `email_verified`, `name`, `picture` |
+| `GET /oauth/bilde/<sub>` | Profilbildet (`picture`) |
+
+- `sub` er stabil per konto og røper ikke e-postadressen (HMAC med tjenestens nøkkel).
+- Scopes: `openid` (påkrevd), `profile` (navn, bilde), `email`. Koden varer i 2 minutter og kan brukes én gang.
+- Redirect-URI-er må være https, eller http til en lokal adresse (192.168.x, *.local, localhost …) for selvhostede tjenester.
+- **Klienter** lages på kontosiden: `/konto` → **Tilkoblede apper** → *Dine apper* (navn og redirect-URI-er). Klient-ID og
+  hemmelighet vises én gang. Der ser brukeren også appene hen har godkjent, og kan fjerne tilgangen.
+  API: `GET/POST /api/hjem/konto/apper`, `PATCH/DELETE …/apper/<id>`, `POST …/apper/<id>/ny-hemmelighet`,
+  `DELETE …/apper/samtykke/<id>`.
+- Hendelsesloggen får `oidc_innlogging`, `oidc_avvist`, `oidc_app_ny`, `oidc_app_slettet` og `oidc_tilgang_fjernet`.
+
+**Access-unntak (én gang):** Medieserveren og andre klienter kaller token-, userinfo- og nøkkeladressene direkte, uten
+nettleser. De må derfor slippe forbi Access. Lag en tredje Access-applikasjon, «Skjold-hjem OIDC», på samme domene med
+handling **Bypass** for *Everyone*, og disse stiene: `.well-known/`, `oauth/token`, `oauth/userinfo`, `oauth/jwks` og
+`oauth/bilde/`. `/oauth/authorize` skal **ikke** være med: den skal ligge bak Access som resten, så brukeren logger inn.
+
+## Skjold Cloud
+
+`/cloud` (sender videre til `/konto/?side=cloud`) er dashbordet med lenker til tjenestene brukeren har lagt inn:
+homelab, backup (f.eks. hytta), musikk, medier, smarthjem og nettverk, med sted og notat, og om tjenesten svarer.
+Skjold-hjemmene står øverst, og tjenester som har en app i Tilkoblede apper merkes «Logg inn med Skjold».
+Lagres i kontoen (`GET/PUT /api/hjem/konto/tjenester`, høyst 80), så det er likt på alle enheter.
+
 ## Oppsett i Cloudflare (én gang)
 
 **Bytte fra det gamle domenet.** Skyen lå før på `skjold-styring.smarthjemexperten.no`. Enheter og apper med eldre
