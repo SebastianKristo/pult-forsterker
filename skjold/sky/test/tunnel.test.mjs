@@ -39,7 +39,7 @@ async function kobl(bruker, felt = {}, info = { kind: "skjold-media", name: "Med
 
 test("administrator: tunnel, DNS og adresse lages ved kobling; navn byttes og alt ryddes ved fjerning", async () => {
   const { side, svar } = await kobl("sjef@skjold.no", { fjern: "1", navn: "hytta" });
-  assert.match(side, /Slå på fjerntilgang/); assert.match(side, /value="media-pa-hytta"|value="pa-hytta"|value="media-p/);
+  assert.match(side, /Slå på fjerntilgang/); assert.match(side, /value="media"/);   // eieren får det korte navnet som forslag
   assert.equal(svar.remote.enabled, true);
   assert.equal(svar.remote.hostname, "media-hytta.skjold-lab.com");
   assert.equal(svar.remote.tunnel_token, "TUNNELTOKEN");
