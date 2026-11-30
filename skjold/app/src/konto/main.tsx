@@ -190,7 +190,7 @@ function App() {
     <div class="inn" style="display:flex;flex-direction:column;gap:18px">
       <div><h1 style="margin:0;font-size:28px">Hjem og deling</h1><p style={S.liten}>Hjemmene du eier eller er medlem av. Del et hjem i Skjold-appen eller web-UI-et (Skjold-hjem → hjemmet → Delt med).</p></div>
       <div style={S.kort}>
-        {steder.map((x, i) => <div key={x.id} style={S.rad + (i ? '' : ';border-top:none')}><span style="flex:1"><b>{x.navn}</b><br /><span style={S.liten}>{x.rolle === 'eier' ? 'Du eier' : 'Medlem'} · {x.enheter} enheter, {x.online} på nett · delt med {(x.medlemmer?.length ?? 1) - 1}</span></span><a href="/" style="font-size:13.5px">Åpne ›</a></div>)}
+        {steder.map((x, i) => <div key={x.id} style={S.rad + (i ? '' : ';border-top:none')}><span style="flex:1"><b>{x.navn}</b><br /><span style={S.liten}>{x.rolle === 'eier' ? 'Du eier' : 'Medlem'} · {x.enheter} enheter, {x.online} på nett · delt med {(x.medlemmer?.length ?? 1) - 1}</span></span><a href="/?app" style="font-size:13.5px">Åpne ›</a></div>)}
         {!steder.length && <span style={S.liten}>Ingen hjem ennå.</span>}
         <div style="display:flex;gap:8px;margin-top:6px"><input value={nyttHjem} onInput={(e) => setNyttHjem(e.currentTarget.value)} placeholder="Nytt hjem, f.eks. Hytta" style={S.felt + ';max-width:320px'} /><button onClick={() => void lagHjem()} style={S.gull}>Lag hjem</button></div>
       </div>

@@ -300,6 +300,12 @@ export default {
     const url = new URL(req.url);
     const p = url.pathname;
 
+    // Forsiden er Skjold Cloud-oversikten (/konto/). Skjold-appen for enhetene ligger fortsatt på / med ?app
+    // (lenken «Åpne» på Skjold-hjem-kortet, og start_url i manifestet).
+    if (p === "/" && env.ASSETS && (req.method === "GET" || req.method === "HEAD") && !url.search) {
+      return new Response(null, { status: 302, headers: { location: "/konto/", "cache-control": "no-store" } });
+    }
+
     // --- enheter (utenom Access, egen nøkkel) ---
     if (p === "/enhet/kobl" && req.method === "POST") {
       // Koblingskoden (6 tegn) kan gjettes uten vern: feil koder telles per IP
