@@ -3699,7 +3699,10 @@ async function medlemsliste(env, srv, iss) {
     const sub = await oidcSub(env, x.epost);
     await intern(reg, "/oidc/sub-sett", { sub, epost: x.epost });
     const c = await oidcClaims(env, x.epost, sub, iss, ["profile", "email"]);
-    ut.push({ sub, name: c.name, email: x.epost, picture: c.picture || null, role: x.rolle, added_at: new Date((x.lagtTil || srv.laget) * 1000).toISOString() });
+    // quota_bytes bare når eieren har satt lagringsgrensen i Cloud (tall, eller null = ingen grense). Mangler feltet,
+    // bestemmer serveren selv (Drive/Bilder lar en lokal grense stå).
+    const kv = x.rolle !== "owner" && Object.prototype.hasOwnProperty.call(x, "kvote") ? { quota_bytes: x.kvote ?? null } : {};
+    ut.push({ sub, name: c.name, email: x.epost, picture: c.picture || null, role: x.rolle, ...kv, added_at: new Date((x.lagtTil || srv.laget) * 1000).toISOString() });
   }
   return ut;
 }
@@ -3734,7 +3737,7 @@ async function servereApi(req, env, epost, del, b) {
   const vis = async (srv) => ({ id: srv.id, name: srv.name, kind: srv.kind, version: srv.version, urls: srv.urls, remote: srv.remote && srv.remote.enabled ? { hostname: srv.remote.hostname, url: srv.remote.url } : null,
     sist: srv.sist, laget: srv.laget, medlemmer: await Promise.all(medlemmer(srv).map(async (x) => {
       const info = await (await intern(kontoStub(env, x.epost), "/konto/info", { epost: x.epost })).json();
-      return { epost: x.epost, navn: info.navn || "", bilde: info.bilde ? "ja" : "", rolle: x.rolle, lagtTil: x.lagtTil || srv.laget };
+      return { epost: x.epost, navn: info.navn || "", bilde: info.bilde ? "ja" : "", rolle: x.rolle, lagtTil: x.lagtTil || srv.laget, ...(x.kvote !== undefined ? { kvote: x.kvote } : {}) };
     })) });
   if (del === "/servere" && m === "GET") return json({ servere: await Promise.all((await mine()).map(vis)) });
   // Bytt adressen (fjerntilgang) på en koblet server: samme tunnel, ny vert. «musikk» o.l. gir det korte navnet (eieren).
@@ -3754,7 +3757,7 @@ async function servereApi(req, env, epost, del, b) {
   if (!srv) return feil(404, "ukjent server");
   const liste = srv.medlemmer || [];
   if (!mm[2] && m === "POST") {
-    const f = await delServer(env, reg, epost, srv, b.epost, !!b.admin);
+    const f = await delServer(env, reg, epost, srv, b.epost, !!b.admin, b.kvote);
     if (f) return f;
     return json(await vis(srv));
   }
@@ -3766,18 +3769,34 @@ async function servereApi(req, env, epost, del, b) {
   }
   return feil(405, "metode ikke støttet");
 }
-/** Del en koblet server med en person (medlem eller administrator). Gir en feil-Response, eller null når det gikk. */
-async function delServer(env, reg, epost, srv, hvem, admin) {
+/** Tjenestene med lagringsgrense per person (Drive og Bilder følger quota_bytes fra medlemslisten). */
+const MED_KVOTE = new Set(["skjold-drive", "skjold-bilder"]);
+const KVOTE_MAKS = 1024 ** 5;   // 1 PB
+/** kvote fra brukeren: undefined = ikke endre, null/0/"" = ingen grense, tall = byte. Gir {feil} ved ugyldig verdi. */
+function lesKvote(v) {
+  if (v === undefined) return { kvote: undefined };
+  if (v === null || v === "" || v === 0) return { kvote: null };
+  const n = Math.round(Number(v));
+  if (!Number.isFinite(n) || n < 100 * 1024 ** 2 || n > KVOTE_MAKS) return { feil: "lagringsgrensen må være mellom 100 MB og 1 PB" };
+  return { kvote: n };
+}
+/** Del en koblet server med en person (medlem eller administrator, og evt. lagringsgrense). Gir en feil-Response, eller null. */
+async function delServer(env, reg, epost, srv, hvem, admin, kvoteInn) {
   const e = String(hvem || "").trim().toLowerCase(), liste = srv.medlemmer || [];
   if (!gyldigEpost(e)) return feil(400, "skriv en gyldig e-postadresse");
   if (e === srv.eier) return feil(400, "du eier serveren");
   const gml = liste.find((x) => x.epost === e);
   if (!gml && liste.length >= 50) return feil(409, "høyst 50 personer per server");
   const rolle = admin ? "admin" : "member";
-  srv.medlemmer = gml ? liste.map((x) => (x.epost === e ? { ...x, rolle } : x)) : [...liste, { epost: e, rolle, lagtTil: Math.floor(Date.now() / 1000) }];
+  const { kvote, feil: kf } = lesKvote(MED_KVOTE.has(srv.kind) ? kvoteInn : undefined);
+  if (kf) return feil(400, kf);
+  const kv = kvote !== undefined ? { kvote } : {};
+  const uendret = gml && gml.rolle === rolle && (kvote === undefined || gml.kvote === kvote);
+  if (uendret) return null;
+  srv.medlemmer = gml ? liste.map((x) => (x.epost === e ? { ...x, rolle, ...kv } : x)) : [...liste, { epost: e, rolle, ...kv, lagtTil: Math.floor(Date.now() / 1000) }];
   await intern(reg, "/cloud/server-lagre", { server: srv });
   await cloudFlis(env, e, srv, false, srv.eier);
-  await logg(env, "cloud_deling", epost, { tekst: srv.name + " → " + e + (admin ? " (administrator)" : "") });
+  await logg(env, "cloud_deling", epost, { tekst: srv.name + " → " + e + (admin ? " (administrator)" : "") + (kvote !== undefined ? ", grense: " + (kvote ? Math.round(kvote / 1024 ** 3) + " GB" : "ingen") : "") });
   return null;
 }
 async function fjernFraServer(env, reg, epost, srv, e) {
@@ -3831,6 +3850,7 @@ async function lagInvitasjon(env, url, eier, e, ting, melding) {
  *   GET                              → {personer:[{epost,navn,servere:[{id,name,rolle}],steder:[{id,navn}],invitert}], servere, steder, post}
  *   POST {epost, servere:[{id,admin}], steder:[id], melding?}  → deler alt og sender invitasjonen → {ok, sendt, grunn?, lenke}
  *   POST /<epost>/invitasjon         → ny invitasjonslenke (den gamle slutter å virke)
+ *   PUT {servere:[{id,rolle,kvote?}], steder:[id]} på /<epost> → endrer tilgangen (det som mangler, fjernes)
  *   DELETE /<epost>                  → fjerner personen fra alle serverne og hjemmene dine, og invitasjonen
  */
 async function personerApi(req, env, epost, del, b, url) {
@@ -3840,7 +3860,7 @@ async function personerApi(req, env, epost, del, b, url) {
     const [sv, st, inv] = await Promise.all([servere(), eideSteder(env, epost), intern(reg, "/inv-liste", { av: epost }).then((r) => r.json())]);
     const p = new Map();
     const hent = (e) => { if (!p.has(e)) p.set(e, { epost: e, navn: "", servere: [], steder: [], invitert: null }); return p.get(e); };
-    for (const s of sv) for (const x of s.medlemmer || []) if (x.epost !== epost) hent(x.epost).servere.push({ id: s.id, name: s.name, rolle: x.rolle });
+    for (const s of sv) for (const x of s.medlemmer || []) if (x.epost !== epost) hent(x.epost).servere.push({ id: s.id, name: s.name, kind: s.kind, rolle: x.rolle, kvote: x.kvote ?? null });
     for (const s of st) for (const e of s.medlemmer) if (e !== epost) hent(e).steder.push({ id: s.id, navn: s.navn });
     for (const x of inv.invitasjoner || []) if (x.epost !== epost) hent(x.epost).invitert = { laget: x.laget, utloper: x.exp };
     const personer = await Promise.all([...p.values()].slice(0, 200).map(async (x) => {
@@ -3848,7 +3868,7 @@ async function personerApi(req, env, epost, del, b, url) {
       return { ...x, navn: info.navn || "" };
     }));
     personer.sort((a, b2) => (a.navn || a.epost).localeCompare(b2.navn || b2.epost, "nb"));
-    return json({ personer, servere: sv.map((s) => ({ id: s.id, name: s.name, kind: s.kind })), steder: st.map((s) => ({ id: s.id, navn: s.navn })),
+    return json({ personer, servere: sv.map((s) => ({ id: s.id, name: s.name, kind: s.kind, kvote: MED_KVOTE.has(s.kind) })), steder: st.map((s) => ({ id: s.id, navn: s.navn })),
       post: post.postOppsett(env).aktiv });
   }
   const tell = async () => (await (await intern(reg, "/cloud/tell", { nokkel: "inv|" + epost, maks: INV_PER_TIME })).json()).ok;
@@ -3860,12 +3880,13 @@ async function personerApi(req, env, epost, del, b, url) {
     const valgteSv = (Array.isArray(b.servere) ? b.servere : []).slice(0, 50), valgteSt = (Array.isArray(b.steder) ? b.steder : []).map(String).slice(0, 50);
     const sv = await servere(), st = valgteSt.length ? await eideSteder(env, epost) : [];
     for (const v of valgteSv) if (!sv.some((s) => s.id === String(v && v.id))) return feil(404, "ukjent server");
+    for (const v of valgteSv) { const kf = lesKvote(v.kvote).feil; if (kf) return feil(400, kf); }
     for (const id of valgteSt) if (!st.some((s) => s.id === id)) return feil(404, "ukjent hjem – du kan bare dele hjem du eier");
     if (!(await tell())) return feil(429, "for mange invitasjoner – prøv igjen om en time");
     const ting = [];
     for (const v of valgteSv) {
       const srv = sv.find((s) => s.id === String(v.id));
-      const f = await delServer(env, reg, epost, srv, e, !!v.admin);
+      const f = await delServer(env, reg, epost, srv, e, !!v.admin, v.kvote);
       if (f) return f;
       ting.push((SERVERTYPER[srv.kind]?.navn || "Skjold") + (srv.name && srv.name !== SERVERTYPER[srv.kind]?.navn ? " («" + srv.name + "»)" : ""));
     }
@@ -3886,6 +3907,26 @@ async function personerApi(req, env, epost, del, b, url) {
     const ting = [...sv.filter((s) => (s.medlemmer || []).some((x) => x.epost === e)).map((s) => SERVERTYPER[s.kind]?.navn || s.name),
       ...st.filter((s) => s.medlemmer.includes(e)).map((s) => "hjemmet «" + s.navn + "»")];
     return json({ ok: true, ...(await lagInvitasjon(env, url, epost, e, ting, "")) });
+  }
+  // Endre hva én person har tilgang til: hele ønsket tilstand. Tjenester og hjem som ikke er med, fjernes. Ingen e-post.
+  if (!mp[2] && m === "PUT") {
+    if (e === epost) return feil(400, "det er deg");
+    const [sv, st] = await Promise.all([servere(), eideSteder(env, epost)]);
+    const onsket = (Array.isArray(b.servere) ? b.servere : []).slice(0, 50), onsketSt = new Set((Array.isArray(b.steder) ? b.steder : []).map(String));
+    for (const v of onsket) if (!sv.some((s) => s.id === String(v && v.id))) return feil(404, "ukjent server");
+    for (const v of onsket) { const kf = lesKvote(v.kvote).feil; if (kf) return feil(400, kf); }
+    for (const id of onsketSt) if (!st.some((s) => s.id === id)) return feil(404, "ukjent hjem – du kan bare dele hjem du eier");
+    for (const s of sv) {
+      const v = onsket.find((x) => String(x.id) === s.id), har = (s.medlemmer || []).some((x) => x.epost === e);
+      if (v) { const f = await delServer(env, reg, epost, s, e, v.rolle === "admin" || v.admin === true, v.kvote); if (f) return f; }
+      else if (har) await fjernFraServer(env, reg, epost, s, e);
+    }
+    for (const s of st) {
+      const har = s.medlemmer.includes(e);
+      if (onsketSt.has(s.id) && !har) { const r = await hjemMedlem(env, epost, s.id, e, false); if (!r.ok) return r; }
+      if (!onsketSt.has(s.id) && har) await hjemMedlem(env, epost, s.id, e, true);
+    }
+    return json({ ok: true });
   }
   if (!mp[2] && m === "DELETE") {
     const [sv, st] = await Promise.all([servere(), eideSteder(env, epost)]);
