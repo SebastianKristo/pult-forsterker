@@ -73,7 +73,7 @@ function Flis({ t, skjold, rediger }: { t: Tjeneste; skjold: boolean; rediger?: 
   return (
     <div style={S.kort + ';flex-direction:row;align-items:center;gap:14px;padding:16px 18px;position:relative'}>
       <a href={t.url} target="_blank" rel="noopener noreferrer" style="position:absolute;inset:0;border-radius:20px" aria-label={'Åpne ' + t.navn} />
-      <Ikon type={t.type} navn={t.navn} />
+      <Ikon type={t.type} navn={t.navn + ' ' + (t.notat || '')} />
       <span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px">
         <b style="font-size:15.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{t.navn}</b>
         <span style={S.liten + ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis'}>{t.notat || vert(t.url)}</span>
@@ -339,7 +339,7 @@ function StatusRad({ t, skjold }: { t: Tjeneste; skjold: boolean }) {
   const farge = { sjekker: '#6b6b70', oppe: '#6fcf7f', nede: '#e8564a', lokal: '#8b8b86' }[st];
   return (
     <a href={t.url} target="_blank" rel="noopener noreferrer" class="cr">
-      <Ikon type={t.type} px={34} navn={t.navn} />
+      <Ikon type={t.type} px={34} navn={t.navn + ' ' + (t.notat || '')} />
       <span style="flex:1;min-width:0;display:flex;flex-direction:column"><b style="font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{t.navn}</b>
         <span style={S.liten + ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis'}>{[t.deltAv ? 'Delt av ' + t.deltAv : '', t.sted, t.notat || vert(t.url)].filter(Boolean).join(' · ')}</span></span>
       {skjold && <span class="mono" style="font-size:9.5px;letter-spacing:.08em;color:var(--gull)">SKJOLD-ID</span>}
