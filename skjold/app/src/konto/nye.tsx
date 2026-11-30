@@ -2,6 +2,7 @@
 import { ringStil } from '../ring';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { kall, S, visMelding, tid } from './felles';
+import { Filter, IK, Kort, Logo, Pille, Prikkmeny, Rad, Status, Tabell, Td, Tr, type Valg } from './ui';
 
 // ---------- WebAuthn ----------
 const fraB64u = (s: string) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
@@ -61,7 +62,7 @@ export function GodkjennHer({ ferdig, avbryt }: { ferdig: () => void; avbryt: ()
       </>}
       {status === 'avvist' && <span style="color:#ff9a8a">Innloggingen ble avvist på den andre enheten.</span>}
       {status === 'utlopt' && <span style="color:#ff9a8a">Forespørselen gikk ut. Prøv igjen.</span>}
-      <button onClick={avbryt} style={S.knapp}>Tilbake</button>
+      <button onClick={avbryt} class="k-knapp">Tilbake</button>
     </div>);
 }
 
@@ -88,14 +89,17 @@ export function GodkjennVarsel() {
         <span style={S.liten}>{f.navn}{f.sted ? ' · ' + f.sted : ''} · {tid(f.t)}</span>
         <span style="font-size:14px">Trykk tallet som vises på den andre enheten.</span>
         <div style="display:flex;gap:12px">{f.valg.map((x) => <button key={x} onClick={() => void svar(x)} class="mono" style="width:76px;height:76px;border-radius:38px;border:1px solid var(--kant);background:#1b1b1c;font-size:26px;cursor:pointer">{x}</button>)}</div>
-        <button onClick={() => void svar('avvis')} style={S.knapp + ';color:#ff9a8a'}>Nei, det er ikke meg</button>
+        <button onClick={() => void svar('avvis')} class="k-knapp fare">Nei, det er ikke meg</button>
       </div>
     </div>);
 }
 
 export interface Nokkel { id: string; navn: string; type: 'passkey' | 'nokkel'; opprettet: number; sist: number | null; rpId?: string | null }
-/** `rot`: rpId-en for universelle passkeys (f.eks. skjold-lab.com), eller null når Cloud ikke ligger under hoveddomenet. */
-export function Nokler({ liste, last, rot }: { liste: Nokkel[]; last: () => void; rot?: string | null }) {
+/**
+ * Raden «Universell passkey» i Sikkerhet. Nøklene ligger i «⋯»-menyen (fjern én, eller legg til en sikkerhetsnøkkel).
+ * `rot`: rpId-en for universelle passkeys (f.eks. skjold-lab.com), eller null når Cloud ikke ligger under hoveddomenet.
+ */
+export function PasskeyRad({ liste, last, rot }: { liste: Nokkel[]; last: () => void; rot?: string | null }) {
   const [opptatt, setOpptatt] = useState(false);
   const legg = async (type: 'passkey' | 'nokkel') => {
     const navn = prompt(type === 'nokkel' ? 'Navn på sikkerhetsnøkkelen (f.eks. YubiKey)' : 'Navn på passkeyen (f.eks. iPhone)', type === 'nokkel' ? 'Sikkerhetsnøkkel' : rot ? 'Skjold-passkey' : 'Passkey');
@@ -104,44 +108,51 @@ export function Nokler({ liste, last, rot }: { liste: Nokkel[]; last: () => void
     try { await registrerNokkel(type, navn); visMelding(type === 'nokkel' ? 'Sikkerhetsnøkkelen er lagt til' : 'Passkeyen er lagt til'); last(); } catch (e) { visMelding(webauthnFeil(e)); }
     setOpptatt(false);
   };
+  const fjern = (n: Nokkel) => { if (confirm('Fjerne «' + n.navn + '»?')) void kall('DELETE', '/api/hjem/konto/passkey/' + encodeURIComponent(n.id)).then(() => { visMelding('Fjernet'); last(); }).catch((e) => visMelding((e as Error).message)); };
   const universell = (n: Nokkel) => !!rot && n.rpId === rot;
   const harUniversell = liste.some((n) => n.type === 'passkey' && universell(n));
-  const ikon = (t: string) => t === 'nokkel' ? 'M15 7a4 4 0 1 1-3.9 4.9L4 19v2h3v-2h2v-2h2l1.1-1.1A4 4 0 0 1 15 7zM16 10h.01' : 'M12 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 20a6 6 0 0 1 12 0M18 11h4M20 9v4';
+  const kan = harWebauthn();
+  const linje = liste.length
+    ? liste.length + (liste.length === 1 ? ' nøkkel' : ' nøkler') + ' · ' + liste.map((n) => n.navn).join(', ')
+    : kan ? 'Fingeren, ansiktet eller en YubiKey i stedet for kode' : 'Denne nettleseren støtter ikke passkeys';
+  const valg: Valg[] = [
+    ...(liste.length ? [{ tekst: 'Nøklene dine', overskrift: true }] : []),
+    ...liste.map((n) => ({ tekst: `Fjern «${n.navn}»${rot && !universell(n) ? ' (bare Cloud)' : ''}`, fare: true, gjor: () => fjern(n) })),
+    { tekst: 'Legg til', overskrift: true },
+    { tekst: 'Legg til passkey', gjor: () => void legg('passkey'), av: !kan || opptatt },
+    { tekst: 'Legg til sikkerhetsnøkkel', gjor: () => void legg('nokkel'), av: !kan || opptatt },
+  ];
   return (
-    <div style={S.kort}>
-      <span style="font-size:17px;font-weight:600">Passkeys og sikkerhetsnøkler</span>
-      <span style={S.liten}>Bekreft med fingeren, ansiktet eller en fysisk nøkkel (YubiKey o.l.) i stedet for en kode. Teller som totrinnsbekreftelse.</span>
-      {rot && <span style={S.liten}>En <b>universell passkey</b> virker i hele Skjold: på Skjold Cloud og med «Logg inn med Skjold» i Drive, Bilder, Media, Musikk og de andre tjenestene. Du trenger bare én.</span>}
-      {liste.map((n) => <div key={n.id} style={S.rad}>
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--gull)" stroke-width="1.7" stroke-linecap="round"><path d={ikon(n.type)} /></svg>
-        <span style="flex:1;min-width:0"><b>{n.navn}</b><br /><span style={S.liten}>{n.type === 'nokkel' ? 'Sikkerhetsnøkkel' : 'Passkey'}{rot ? (universell(n) ? ' · Universell (alle Skjold-tjenestene)' : ' · Bare Skjold Cloud') : ''} · lagt til {tid(n.opprettet)}{n.sist ? ' · sist brukt ' + tid(n.sist) : ''}</span></span>
-        <button onClick={() => { if (confirm('Fjerne «' + n.navn + '»?')) void kall('DELETE', '/api/hjem/konto/passkey/' + encodeURIComponent(n.id)).then(() => { visMelding('Fjernet'); last(); }).catch((e) => visMelding((e as Error).message)); }} style={S.knapp + ';color:#ff9a8a'}>Fjern</button>
-      </div>)}
-      {!harWebauthn() ? <span style={S.liten}>Denne nettleseren støtter ikke passkeys.</span> :
-        <div style="display:flex;gap:8px;flex-wrap:wrap"><button disabled={opptatt} onClick={() => void legg('passkey')} style={S.gull}>{rot && !harUniversell ? 'Lag universell passkey' : 'Legg til passkey'}</button><button disabled={opptatt} onClick={() => void legg('nokkel')} style={S.knapp}>Legg til sikkerhetsnøkkel</button></div>}
-    </div>);
+    <Rad ikon={<Logo d={IK.nokkel} tone={liste.length ? 'gull' : 'demp'} />} tittel={rot ? 'Universell passkey' : 'Passkeys og sikkerhetsnøkler'} status={<Status pa={liste.length > 0} />}
+      hjelp={rot ? 'En universell passkey virker i hele Skjold: på Skjold Cloud og med «Logg inn med Skjold» i Drive, Bilder, Media, Musikk og de andre tjenestene. Du trenger bare én. Teller som totrinnsbekreftelse.' : 'Bekreft med fingeren, ansiktet eller en fysisk nøkkel i stedet for en kode. Teller som totrinnsbekreftelse.'}
+      linje={linje}>
+      {kan && (!liste.length || (rot && !harUniversell))
+        ? <button disabled={opptatt} class={'k-knapp' + (liste.length ? '' : ' gull')} onClick={() => void legg('passkey')}>{rot && !harUniversell ? 'Lag universell' : 'Lag passkey'}</button>
+        : null}
+      <Prikkmeny valg={valg} tittel="Nøkler" />
+    </Rad>);
 }
 
 interface Okt { sid: string; navn: string; sted: string; opprettet: number; sist: number; bekreftet: boolean; metode: string | null; denne: boolean }
+/** Påloggede enheter som tabell: «Logg ut» per rad og «Logg ut overalt» i hodet. */
 export function Okter() {
   const [l, setL] = useState<Okt[] | null>(null);
   const last = () => void kall<Okt[]>('GET', '/api/hjem/konto/okter').then(setL).catch(() => setL([]));
   useEffect(last, []);
-  const ikon = (n: string) => /iPhone|Android|Skjold-appen/.test(n) ? 'M8 3h8a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM11 18h2' : 'M3 5h18v11H3zM8 20h8M12 16v4';
+  const ikon = (n: string) => /iPhone|Android|Skjold-appen/.test(n) ? IK.telefon : IK.skjerm;
+  const overalt = () => { if (confirm('Logge ut på alle enheter, også denne? Alle må logge inn igjen og bekrefte når totrinnsbekreftelse er på.')) void kall('POST', '/api/hjem/konto/logg-ut-overalt', {}).then(() => { visMelding('Logget ut overalt'); setTimeout(() => location.reload(), 900); }); };
   return (
-    <div style={S.kort}>
-      <span style="font-size:17px;font-weight:600">Enhetene dine</span>
-      <span style={S.liten}>Nettlesere og telefoner som er logget inn på Skjold-kontoen. Kjenner du ikke igjen en, logg den ut.</span>
-      {(l || []).map((o) => <div key={o.sid} style={S.rad}>
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d={ikon(o.navn)} /></svg>
-        <span style="flex:1;min-width:0"><b>{o.navn}</b>{o.denne && <span class="mono" style="font-size:10.5px;color:var(--gronn);margin-left:8px">DENNE ENHETEN</span>}<br />
-          <span style={S.liten}>{o.sted ? o.sted + ' · ' : ''}sist aktiv {tid(o.sist)} · {o.bekreftet ? (o.metode ? 'bekreftet med ' + o.metode : 'innlogget') : 'ikke bekreftet'}</span></span>
-        {!o.denne && <button onClick={() => void kall('DELETE', '/api/hjem/konto/okter/' + o.sid).then(() => { visMelding('Logget ut'); last(); })} style={S.knapp}>Logg ut</button>}
-      </div>)}
-      {l === null && <span style={S.liten}>Henter …</span>}
-      <div style={S.rad}><span style="flex:1"><b>Logg ut på alle enheter</b><br /><span style={S.liten}>Alle må logge inn igjen – og bekrefte med kode, passkey eller fra en annen enhet når totrinnsbekreftelse er på. Også denne.</span></span>
-        <button onClick={() => { if (confirm('Logge ut på alle enheter, også denne?')) void kall('POST', '/api/hjem/konto/logg-ut-overalt', {}).then(() => { visMelding('Logget ut overalt'); setTimeout(() => location.reload(), 900); }); }} style={S.knapp + ';color:#ff9a8a'}>Logg ut overalt</button></div>
-    </div>);
+    <Kort tittel="Påloggede enheter" antall={l?.length} hjelp="Nettlesere og telefoner som er logget inn på Skjold-kontoen. Kjenner du ikke igjen en, logg den ut."
+      handl={<button class="k-knapp fare liten" onClick={overalt}>Logg ut overalt</button>}>
+      <Tabell kol={['Enhet', 'Sist aktiv', 'Bekreftet', '']} mal="minmax(0,2fr) 130px minmax(0,1fr) 86px" tom={l === null ? 'Henter …' : 'Ingen påloggede enheter.'}>
+        {(l || []).map((o) => <Tr key={o.sid}>
+          <Td kl="hoved"><Logo d={ikon(o.navn)} tone={o.denne ? 'gronn' : 'demp'} /><span class="k-navn"><b>{o.navn}</b><span>{o.sted || (o.denne ? 'Denne enheten' : '–')}</span></span></Td>
+          <Td e="Sist aktiv" kl="demp">{tid(o.sist)}</Td>
+          <Td e="Bekreftet">{o.bekreftet ? <Pille tone="gronn">{(o.metode || 'innlogget').toUpperCase()}</Pille> : <Pille tone="gull">IKKE BEKREFTET</Pille>}</Td>
+          <Td kl="slutt">{o.denne ? <Pille tone="gronn">DENNE</Pille> : <button class="k-knapp liten" onClick={() => void kall('DELETE', '/api/hjem/konto/okter/' + o.sid).then(() => { visMelding('Logget ut'); last(); })}>Logg ut</button>}</Td>
+        </Tr>)}
+      </Tabell>
+    </Kort>);
 }
 
 // ---------- profilbilde ----------
@@ -201,7 +212,7 @@ export function BildeKutt({ fil, ferdig, avbryt }: { fil: File; ferdig: (dataUrl
             <rect width={V} height={V} fill="rgba(11,11,12,.62)" mask="url(#hull)" /><circle cx={V / 2} cy={V / 2} r={R} fill="none" stroke="#f0c46a" stroke-width="2" /></svg>
         </div>
         <input type="range" min="1" max="5" step="0.01" value={z} onInput={(e) => zoom(Number(e.currentTarget.value))} style="width:100%;accent-color:var(--gull)" aria-label="Zoom" />
-        <div style="display:flex;gap:8px"><button onClick={avbryt} style={S.knapp}>Avbryt</button><button onClick={lagre} style={S.gull}>Bruk bildet</button></div>
+        <div style="display:flex;gap:8px"><button onClick={avbryt} class="k-knapp">Avbryt</button><button onClick={lagre} class="k-knapp gull">Bruk bildet</button></div>
       </div>
     </div>);
 }
@@ -214,19 +225,30 @@ const AKT_NAVN: Record<string, string> = {
   koblingskode: 'Koblingskode laget', enhet_koblet: 'Ny enhet koblet til', enhet_fjernet: 'Enhet fjernet', som_start: 'Skjold Lab-støtte logget inn som deg',
   som_handling: 'Skjold Lab-støtte gjorde en endring', som_slutt: 'Skjold Lab-støtte logget ut', sperret_forsok: 'Forsøk på å logge inn på sperret konto'
 };
-/** Kontoens aktivitet: innlogginger, sikkerhet, hjem og alt Skjold Lab har gjort på kontoen. */
+type AktFilter = 'alle' | 'inn' | 'sikkerhet' | 'hjem' | 'lab';
+const AKT_GRUPPE: Record<string, AktFilter> = {
+  innlogging: 'inn', bekreftet: 'inn', bekreft_feil: 'sikkerhet', godkjenning: 'inn', utlogget: 'inn', logg_ut_overalt: 'sikkerhet', sperret_forsok: 'sikkerhet',
+  kodeapp_pa: 'sikkerhet', kodeapp_av: 'sikkerhet', nye_reservekoder: 'sikkerhet', passkey_ny: 'sikkerhet', passkey_fjernet: 'sikkerhet', profil: 'sikkerhet',
+  hjem_nytt: 'hjem', hjem_endret: 'hjem', hjem_slettet: 'hjem', deling: 'hjem', eier_overfort: 'hjem', koblingskode: 'hjem', enhet_koblet: 'hjem', enhet_fjernet: 'hjem'
+};
+/** Kontoens aktivitet: innlogginger, sikkerhet, hjem og alt Skjold Lab har gjort på kontoen. Med filter. */
 export function Aktivitet() {
   const [l, setL] = useState<{ t: number; type: string; tekst: string; by: string; land: string; skjoldLab: boolean }[] | null>(null);
+  const [f, setF] = useState<AktFilter>('alle'), [alle, setAlle] = useState(false);
   useEffect(() => { void kall<typeof l>('GET', '/api/hjem/konto/aktivitet').then(setL).catch(() => setL([])); }, []);
+  const passer = (h: NonNullable<typeof l>[number]) => f === 'alle' || (f === 'lab' ? h.skjoldLab || h.type.startsWith('admin_') || h.type.startsWith('som_') : AKT_GRUPPE[h.type] === f);
+  const vis = (l || []).filter(passer);
   return (
-    <div style={S.kort}>
-      <span style="font-size:17px;font-weight:600">Nylig aktivitet</span>
-      <span style={S.liten}>Innlogginger, sikkerhetsendringer og hjem. Står det «Skjold Lab», var det støtte som hjalp deg.</span>
-      {(l || []).map((h, i) => <div key={i} style={S.rad + ';padding:10px 0'}>
-        <span style="flex:1;min-width:0"><b style="font-size:14px">{AKT_NAVN[h.type] || (h.type.startsWith('admin_') ? 'Skjold Lab: ' + h.type.slice(6).replace(/_/g, ' ') : h.type)}</b>{h.skjoldLab && <span class="mono" style="font-size:10px;color:var(--gull);margin-left:8px">SKJOLD LAB</span>}<br />
-          <span style={S.liten}>{[h.tekst, [h.by, h.land].filter(Boolean).join(', ')].filter(Boolean).join(' · ')}</span></span>
-        <span style={S.liten + ';white-space:nowrap'}>{tid(h.t)}</span></div>)}
-      {l === null && <span style={S.liten}>Henter …</span>}
-      {l && !l.length && <span style={S.liten}>Ingen aktivitet ennå.</span>}
-    </div>);
+    <Kort tittel="Nylig aktivitet" hjelp="Innlogginger, sikkerhetsendringer og hjem. Står det «Skjold Lab», var det støtte som hjalp deg.">
+      <Filter valg={[['alle', 'Alle'], ['inn', 'Innlogging'], ['sikkerhet', 'Sikkerhet'], ['hjem', 'Hjem'], ['lab', 'Skjold Lab']]} verdi={f} endre={(v) => { setF(v); setAlle(false); }} />
+      <div style="margin-top:8px">
+        {(alle ? vis : vis.slice(0, 8)).map((h, i) => <Rad key={i}
+          tittel={AKT_NAVN[h.type] || (h.type.startsWith('admin_') ? 'Skjold Lab: ' + h.type.slice(6).replace(/_/g, ' ') : h.type)}
+          status={h.skjoldLab ? <Pille tone="gull">SKJOLD LAB</Pille> : undefined}
+          linje={[tid(h.t), h.tekst, [h.by, h.land].filter(Boolean).join(', ')].filter(Boolean).join(' · ')} />)}
+      </div>
+      {l === null && <span class="k-tom">Henter …</span>}
+      {l && !vis.length && <span class="k-tom">Ingen aktivitet{f === 'alle' ? ' ennå' : ' her'}.</span>}
+      {vis.length > 8 && <button class="k-knapp tekst" style="align-self:flex-start;margin-top:6px" onClick={() => setAlle(!alle)}>{alle ? 'Vis færre' : `Vis alle (${vis.length})`}</button>}
+    </Kort>);
 }

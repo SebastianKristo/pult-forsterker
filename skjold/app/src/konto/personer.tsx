@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { kall, S, visMelding } from './felles';
 import { Avatar } from './nye';
+import { Kort, Pille, Prikkmeny, Sidehode, Sok, Statuser, Statuskort, Tabell, Td, Tr } from './ui';
 
 interface Person { epost: string; navn: string; servere: { id: string; name: string; kind: string; rolle: string; kvote?: number | null }[]; steder: { id: string; navn: string }[]; invitert: { laget: number; utloper: number } | null }
 interface Svar { personer: Person[]; servere: { id: string; name: string; kind: string; kvote: boolean }[]; steder: { id: string; navn: string }[]; post: boolean }
@@ -73,8 +74,8 @@ function Inviter({ d, ferdig, person }: { d: Svar; ferdig: (ok: boolean) => void
           <span style={S.liten}>{svar.sendt
             ? 'E-posten kommer fra noreply@. Personen trykker på «Kom i gang», lager en passkey og er inne. Lenken virker i 7 dager og kan brukes én gang.'
             : 'E-post fra Skjold er ikke satt opp, eller sendingen feilet. Send lenken under på SMS eller melding. Den virker i 7 dager og kan brukes én gang.'}</span>
-          {!svar.sendt && <div style="display:flex;gap:8px;align-items:center"><input readOnly value={svar.lenke} style={S.felt + ';font-family:var(--mono,monospace);font-size:12.5px'} onFocus={(e) => e.currentTarget.select()} /><button onClick={() => kopier(svar.lenke)} style={S.gull}>Kopier</button></div>}
-          <button onClick={() => ferdig(true)} style={S.gull + ';align-self:flex-start'}>Ferdig</button>
+          {!svar.sendt && <div style="display:flex;gap:8px;align-items:center"><input readOnly value={svar.lenke} style={S.felt + ';font-family:var(--mono,monospace);font-size:12.5px'} onFocus={(e) => e.currentTarget.select()} /><button onClick={() => kopier(svar.lenke)} class="k-knapp">Kopier</button></div>}
+          <button onClick={() => ferdig(true)} class="k-knapp gull" style="align-self:flex-start">Ferdig</button>
         </> : <>
           <b style="font-size:20px">{person ? 'Tilgang for ' + (person.navn || person.epost) : 'Inviter person'}</b>
           <span style={S.liten}>{person ? person.epost + ' · Kryss av det personen skal ha. Det du tar bort, mister personen med en gang. Ingen e-post sendes.' : 'Velg hva personen skal få tilgang til. Skjold lager kontoen, deler alt og sender en invitasjon på e-post. Personen logger inn med passkey i alle Skjold-appene.'}</span>
@@ -97,7 +98,7 @@ function Inviter({ d, ferdig, person }: { d: Svar; ferdig: (ok: boolean) => void
           {!person && <textarea value={melding} onInput={(e) => setMelding(e.currentTarget.value)} placeholder="Melding (valgfritt), f.eks. «Her er bildene fra hytta»" rows={2} maxLength={500} style={S.felt + ';height:auto;padding:12px 14px'} />}
           {!person && !d.post && <span style={S.liten}>E-post fra Skjold er ikke satt opp. Du får en lenke du kan sende selv.</span>}
           {feil && <span style="color:#ff9a8a;font-size:13.5px">ⓘ {feil}</span>}
-          <div style="display:flex;gap:8px"><button onClick={() => { kjenn(); void send(); }} disabled={(!person && !ok) || jobber} class={jobber ? 'jobber' : ''} style={S.gull}>{person ? (jobber ? 'Lagrer …' : 'Lagre') : jobber ? 'Inviterer …' : d.post ? 'Send invitasjon' : 'Del og lag lenke'}</button><button onClick={() => ferdig(false)} style={S.knapp}>Avbryt</button></div>
+          <div style="display:flex;gap:8px"><button onClick={() => { kjenn(); void send(); }} disabled={(!person && !ok) || jobber} class={'k-knapp gull' + (jobber ? ' jobber' : '')}>{person ? (jobber ? 'Lagrer …' : 'Lagre') : jobber ? 'Inviterer …' : d.post ? 'Send invitasjon' : 'Del og lag lenke'}</button><button onClick={() => ferdig(false)} class="k-knapp">Avbryt</button></div>
         </>}
       </div>
     </div>);
@@ -135,37 +136,49 @@ export function Personer({ start = false }: { start?: boolean }) {
     catch (e) { kjenn([30, 50, 30]); visMelding((e as Error).message); }
     finally { setJobber(''); }
   };
+  const [sok, setSok] = useState('');
+  const q = sok.trim().toLowerCase();
+  const treff = (d?.personer || []).filter((p) => !q || (p.navn + ' ' + p.epost + ' ' + p.servere.map((x) => x.name).join(' ') + ' ' + p.steder.map((x) => x.navn).join(' ')).toLowerCase().includes(q));
+  const admins = (d?.personer || []).filter((p) => p.servere.some((x) => x.rolle === 'admin')).length, invitert = (d?.personer || []).filter((p) => p.invitert).length;
   // Vinduene ligger utenfor .inn: animasjonen der gir en transform, og da plasseres position:fixed feil.
   return (<>
-    <div class="inn" style="display:flex;flex-direction:column;gap:18px">
-      <div style="display:flex;align-items:flex-end;gap:14px;flex-wrap:wrap">
-        <div style="flex:1;min-width:240px"><h1 style="margin:0;font-size:28px">Personer</h1><p style={S.liten}>Alle du deler tjenester og hjem med. Inviter nye personer her, så får de konto, tilgang og en e-post i ett steg.</p></div>
-        <button onClick={() => { kjenn(); setInviter(true); }} disabled={!d} style={S.gull}>+ Inviter person</button>
-      </div>
-      <div style={S.kort}>
-        <b style="font-size:16px">Hvem har tilgang til hva</b>
+    <div class="inn k-side">
+      <Sidehode tittel="Personer" under="Alle du deler tjenester og hjem med. En invitasjon gir konto, tilgang og en e-post i ett steg." />
+      {d && <Statuser>
+        <Statuskort etikett="Personer" verdi={d.personer.length} under={admins ? `${admins} administrator${admins === 1 ? '' : 'er'}` : 'Ingen administratorer'} />
+        <Statuskort etikett="Invitert" tone={invitert ? 'gull' : undefined} verdi={invitert} under={invitert ? 'Venter på at de logger inn' : 'Alle har logget inn'} />
+        <Statuskort etikett="Tjenester" verdi={d.servere.length} under={d.servere.map((x) => PRODUKT[x.kind] || x.name).join(' · ') || 'Ingen koblet'} />
+        <Statuskort etikett="Hjem" verdi={d.steder.length} under={d.steder.map((x) => x.navn).join(' · ') || 'Ingen å dele'} />
+      </Statuser>}
+      <Kort tittel="Personer" antall={d?.personer.length}
+        handl={<><Sok verdi={sok} endre={setSok} plass="Søk etter person" /><button onClick={() => { kjenn(); setInviter(true); }} disabled={!d} class="k-knapp gull">+ Inviter person</button></>}>
+        {feil && <span style="color:var(--rod2);font-size:13.5px">ⓘ {feil}</span>}
+        <Tabell kol={['Person', 'Tilgang', 'Status', '']} mal="minmax(0,1.2fr) minmax(0,1.6fr) 150px 40px"
+          tom={!d ? (feil ? '' : 'Henter …') : d.personer.length ? `Ingen treff for «${sok}».` : 'Du deler ikke med noen ennå. Trykk «Inviter person» for å begynne.'}>
+          {treff.map((p) => {
+            const jobb = jobber.startsWith(p.epost + '|');
+            return (
+              <Tr key={p.epost}>
+                <Td kl="hoved"><Avatar navn={p.navn || p.epost} px={32} ring={false} /><span class="k-navn"><b>{p.navn || p.epost.split('@')[0]}</b><span>{p.epost}</span></span></Td>
+                <Td e="Tilgang"><span class="k-piller">
+                  {p.servere.map((x) => <Pille key={x.id} tone={x.rolle === 'admin' ? 'gull' : 'demp'} title={navnPa(x)}>{(PRODUKT[x.kind] || x.name).toUpperCase()}{x.rolle === 'admin' ? ' · ADMIN' : ''}{x.kvote ? ' · ' + visGrense(x.kvote) : ''}</Pille>)}
+                  {p.steder.map((x) => <Pille key={x.id} tone="bla">HJEM · {x.navn.toUpperCase()}</Pille>)}
+                  {!p.servere.length && !p.steder.length && <span style={S.liten}>Bare konto</span>}
+                </span></Td>
+                <Td e="Status">{jobb ? <span class="k-status gull"><i class="puls" />{jobber.endsWith('|fjern') ? 'FJERNER' : 'SENDER'}</span>
+                  : ferdig === p.epost + '|send' ? <Pille tone="gronn">✓ SENDT</Pille>
+                  : p.invitert ? <Pille tone="gull" title={'Invitert ' + dato(p.invitert.laget)}>INVITERT {dato(p.invitert.laget).toUpperCase()}</Pille> : <Pille tone="gronn">AKTIV</Pille>}</Td>
+                <Td kl="slutt"><Prikkmeny av={!!jobber || !d} tittel={'Valg for ' + (p.navn || p.epost)} valg={[
+                  { tekst: 'Endre tilgang', gjor: () => { kjenn(); setEndre(p); } },
+                  { tekst: p.invitert ? 'Send invitasjon på nytt' : 'Send invitasjon', gjor: () => void nyLenke(p) },
+                  { tekst: 'Fjern', fare: true, gjor: () => void fjern(p) }]} /></Td>
+              </Tr>);
+          })}
+        </Tabell>
+      </Kort>
+      <Kort tittel="Hvem har tilgang til hva" hjelp="Hak av for å dele med en gang, fjern haken for å ta tilgangen bort. «Endre» velger rolle (medlem eller administrator) og lagringsgrense for Drive og Bilder.">
         <TilgangTabell key={versjon} utenKnapp endret={() => void last()} />
-      </div>
-      <div style={S.kort}>
-        <b style="font-size:16px">Alle personer</b>
-        {feil && <span style="color:#ff9a8a;font-size:13.5px">ⓘ {feil}</span>}
-        {!d && !feil && <span style={S.liten}>Henter …</span>}
-        {d && !d.personer.length && <span style={S.liten}>Du deler ikke med noen ennå. Trykk «Inviter person» for å begynne.</span>}
-        {d?.personer.map((p, i) => (
-          <div key={p.epost} style={S.rad + (i ? '' : ';border-top:none') + ';flex-wrap:wrap'}>
-            <Avatar navn={p.navn || p.epost} px={40} />
-            <span style="flex:1;min-width:200px">
-              <b style="font-size:15px">{p.navn || p.epost.split('@')[0]}</b>{p.invitert && <span class="mono" style="margin-left:8px;font-size:10.5px;letter-spacing:.12em;color:var(--gull)">INVITERT {dato(p.invitert.laget).toUpperCase()}</span>}<br />
-              <span style={S.liten}>{p.epost}</span><br />
-              <span style={S.liten}>{[...p.servere.map((s) => s.name + ([s.rolle === 'admin' ? 'admin' : '', s.kvote ? visGrense(s.kvote) : ''].filter(Boolean).join(', ').replace(/^(.+)$/, ' ($1)'))), ...p.steder.map((s) => 'Hjem: ' + s.navn)].join(' · ') || 'Bare invitert'}</span>
-            </span>
-            <button onClick={() => { kjenn(); setEndre(p); }} disabled={!!jobber || !d} style={S.gull + ';height:34px'}>Endre</button>
-            <button onClick={() => void nyLenke(p)} disabled={!!jobber} class={jobber === p.epost + '|send' ? 'jobber' : ferdig === p.epost + '|send' ? 'ferdig' : ''} style={S.knapp + ';height:34px'}>
-              {jobber === p.epost + '|send' ? 'Sender …' : ferdig === p.epost + '|send' ? '✓ Sendt' : p.invitert ? 'Send på nytt' : 'Send invitasjon'}</button>
-            <button onClick={() => void fjern(p)} disabled={!!jobber} class={jobber === p.epost + '|fjern' ? 'jobber' : ''} style={S.knapp + ';height:34px;color:#ff9a8a'}>{jobber === p.epost + '|fjern' ? 'Fjerner …' : 'Fjern'}</button>
-          </div>))}
-      </div>
-      <span style={S.liten}>Trykk «Endre» for å velge tjenester, hjem, rolle og lagringsgrense for én person.</span>
+      </Kort>
     </div>
       {endre && d && <Inviter d={d} person={endre} ferdig={(ok) => { setEndre(null); if (ok) void lastBegge(); }} />}
       {inviter && d && <Inviter d={d} ferdig={(ok) => { setInviter(false); if (ok) void lastBegge(); }} />}
@@ -199,20 +212,20 @@ export function TilgangTabell({ endret, utenKnapp = false }: { endret?: () => vo
     } catch (e) { kjenn([30, 50, 30]); visMelding((e as Error).message); } finally { setJobber(''); }
   };
   const har = (p: Person, k: (typeof kolonner)[number]) => (k.type === 'srv' ? p.servere.find((s) => s.id === k.id) : p.steder.find((s) => s.id === k.id));
-  const celle = 'padding:10px 8px;text-align:center;border-top:1px solid #1d1d1f';
+  const celle = 'padding:10px 8px;text-align:center;border-top:1px solid var(--linje)';
   return (<>
     {!d.personer.length ? <span style={S.liten}>Du deler ikke med noen ennå. Inviter en person, så dukker de opp her.</span> : (
       <div style="overflow-x:auto;margin:0 -4px">
         <table style="border-collapse:collapse;width:100%;min-width:max-content;font-size:13.5px">
           <thead><tr>
-            <th style="text-align:left;padding:6px 8px;font-weight:600;color:var(--demp);position:sticky;left:0;background:var(--kort)">Person</th>
-            {kolonner.map((k) => <th key={k.id} style="padding:6px 8px;font-weight:600;min-width:84px;vertical-align:bottom"><span style="display:block">{k.navn}</span>{k.under && <span style={S.liten + ';font-weight:400'}>{k.under}</span>}</th>)}
+            <th class="k-tt" style="text-align:left;position:sticky;left:0;background:var(--kort);z-index:1">Person</th>
+            {kolonner.map((k) => <th key={k.id} class="k-tt" style="min-width:84px;vertical-align:bottom"><span style="display:block">{k.navn}</span>{k.under && <span style="display:block;font-weight:400;letter-spacing:.04em;text-transform:none;font-family:Sora,sans-serif">{k.under}</span>}</th>)}
             <th />
           </tr></thead>
           <tbody>{d.personer.map((p) => (
             <tr key={p.epost}>
               <td style={celle + ';text-align:left;position:sticky;left:0;background:var(--kort)'}>
-                <span style="display:flex;align-items:center;gap:10px"><Avatar navn={p.navn || p.epost} px={30} /><span style="min-width:0"><b>{p.navn || p.epost.split('@')[0]}</b><br /><span style={S.liten}>{p.epost}</span></span></span></td>
+                <span style="display:flex;align-items:center;gap:10px"><Avatar navn={p.navn || p.epost} px={30} ring={false} /><span class="k-navn"><b>{p.navn || p.epost.split('@')[0]}</b><span>{p.epost}</span></span></span></td>
               {kolonner.map((k) => {
                 const h = har(p, k), n = p.epost + '|' + k.id, srv = k.type === 'srv' ? p.servere.find((s) => s.id === k.id) : undefined;
                 return (
@@ -220,17 +233,17 @@ export function TilgangTabell({ endret, utenKnapp = false }: { endret?: () => vo
                     <label title={`${h ? 'Fjern' : 'Gi'} tilgang til ${k.navn}`} style="display:inline-flex;flex-direction:column;align-items:center;gap:3px;cursor:pointer">
                       {jobber === n ? <span class="jobber" style="display:inline-block;width:20px;height:20px;border-radius:50%;border:2px solid var(--gull);border-right-color:transparent;animation:snurr .7s linear infinite" />
                         : <input type="checkbox" checked={!!h} disabled={!!jobber} onChange={(e) => void vippe(p, k, e.currentTarget.checked)} style="accent-color:#f0c46a;width:20px;height:20px;cursor:pointer" />}
-                      {srv && (srv.rolle === 'admin' || srv.kvote) && <span class="mono" style="font-size:10px;color:var(--gull)">{[srv.rolle === 'admin' ? 'ADMIN' : '', srv.kvote ? visGrense(srv.kvote) : ''].filter(Boolean).join(' · ')}</span>}
+                      {srv && (srv.rolle === 'admin' || srv.kvote) && <Pille tone={srv.rolle === 'admin' ? 'gull' : 'demp'}>{[srv.rolle === 'admin' ? 'ADMIN' : '', srv.kvote ? visGrense(srv.kvote) : ''].filter(Boolean).join(' · ')}</Pille>}
                     </label>
                   </td>);
               })}
-              <td style={celle}><button onClick={() => { kjenn(); setEndre(p); }} disabled={!!jobber} style={S.knapp + ';height:32px;font-size:13px'}>Endre</button></td>
+              <td style={celle + ';text-align:right'}><button onClick={() => { kjenn(); setEndre(p); }} disabled={!!jobber} class="k-knapp liten">Endre</button></td>
             </tr>))}</tbody>
         </table>
       </div>)}
-    <span style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-      {!utenKnapp && <button onClick={() => { kjenn(); setInviter(true); }} style={S.gull + ';height:38px'}>+ Inviter person</button>}
-      <span style={S.liten}>Hak av for å dele med en gang. «Endre» velger rolle (medlem eller administrator) og lagringsgrense for Drive og Bilder.</span>
+    <span style={`display:${utenKnapp ? 'none' : 'flex'};gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px`}>
+      {!utenKnapp && <button onClick={() => { kjenn(); setInviter(true); }} class="k-knapp gull">+ Inviter person</button>}
+      {!utenKnapp && <span style={S.liten}>Hak av for å dele med en gang. «Endre» velger rolle og lagringsgrense.</span>}
     </span>
     {endre && <Inviter d={d} person={endre} ferdig={(ok) => { setEndre(null); if (ok) { void last(); endret?.(); } }} />}
     {inviter && <Inviter d={d} ferdig={(ok) => { setInviter(false); if (ok) { void last(); endret?.(); } }} />}

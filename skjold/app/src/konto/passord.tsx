@@ -1,7 +1,8 @@
 // Brukernavn og passord på Skjold-kontoen: et alternativ til passkey når man logger inn (/inn).
 // Med totrinnsbekreftelse må en ny enhet fortsatt bekrefte med passkey, kode eller godkjenning. API: /api/hjem/konto/passord.
 import { useEffect, useState } from 'preact/hooks';
-import { kall, S, visMelding } from './felles';
+import { kall, S, visMelding, tid } from './felles';
+import { IK, Logo, Prikkmeny, Rad, Status } from './ui';
 
 interface Info { brukernavn: string | null; harPassord: boolean; endret: number | null }
 
@@ -25,23 +26,20 @@ export function PassordKort({ epost }: { epost: string }) {
     try { await kall('DELETE', '/api/hjem/konto/passord'); visMelding('Passordet er fjernet'); await last(); } catch (e) { visMelding((e as Error).message); }
   };
   if (!i) return null;
+  const skjema = apen && (
+    <form onSubmit={(e) => { e.preventDefault(); void lagre(); }} style="display:flex;flex-direction:column;gap:8px;max-width:420px">
+      <label style="display:flex;flex-direction:column;gap:4px"><span style={S.liten}>Brukernavn (små bokstaver, tall, . - _)</span><input value={navn} onInput={(e) => setNavn(e.currentTarget.value)} autocomplete="username" class="k-felt" /></label>
+      {i.harPassord && <input type="password" value={gammelt} onInput={(e) => setGammelt(e.currentTarget.value)} placeholder="Nåværende passord" autocomplete="current-password" class="k-felt" />}
+      <input type="password" value={nytt} onInput={(e) => setNytt(e.currentTarget.value)} placeholder={i.harPassord ? 'Nytt passord (tomt = behold)' : 'Passord (minst 10 tegn)'} autocomplete="new-password" class="k-felt" />
+      <input type="password" value={igjen} onInput={(e) => setIgjen(e.currentTarget.value)} placeholder="Gjenta passordet" autocomplete="new-password" class="k-felt" />
+      {feil && <span style="color:var(--rod2);font-size:13.5px">ⓘ {feil}</span>}
+      <span style="display:flex;gap:8px"><button type="submit" disabled={jobber || !navn.trim() || (!i.harPassord && nytt.length < 10)} class={'k-knapp gull' + (jobber ? ' jobber' : '')}>Lagre</button><button type="button" onClick={() => { setApen(false); setFeil(''); }} class="k-knapp">Avbryt</button></span>
+    </form>);
   return (
-    <div style={S.rad + ';flex-direction:column;align-items:stretch;gap:10px'}>
-      <span style="display:flex;align-items:center;gap:12px">
-        <span style="flex:1"><b>Brukernavn og passord</b><br /><span style={S.liten}>{i.harPassord ? `Du kan logge inn som «${i.brukernavn || epost}» med passord. Med totrinnsbekreftelse må nye enheter fortsatt bekrefte.` : 'Logg inn med brukernavn (eller e-post) og passord når du ikke har passkeyen for hånden.'}</span></span>
-        <span class="mono" style={`font-size:11px;color:${i.harPassord ? 'var(--gronn)' : 'var(--demp)'}`}>{i.harPassord ? 'PÅ' : 'AV'}</span>
-      </span>
-      {!apen ? <span style="display:flex;gap:8px;flex-wrap:wrap">
-        <button onClick={() => setApen(true)} style={S.knapp + ';height:36px'}>{i.harPassord ? 'Bytt passord eller brukernavn' : 'Lag brukernavn og passord'}</button>
-        {i.harPassord && <button onClick={() => void fjern()} style={S.knapp + ';height:36px;color:#ff9a8a'}>Fjern passordet</button>}
-      </span> : (
-        <form onSubmit={(e) => { e.preventDefault(); void lagre(); }} style="display:flex;flex-direction:column;gap:8px;max-width:420px">
-          <label style="display:flex;flex-direction:column;gap:4px"><span style={S.liten}>Brukernavn (små bokstaver, tall, . - _)</span><input value={navn} onInput={(e) => setNavn(e.currentTarget.value)} autocomplete="username" style={S.felt} /></label>
-          {i.harPassord && <input type="password" value={gammelt} onInput={(e) => setGammelt(e.currentTarget.value)} placeholder="Nåværende passord" autocomplete="current-password" style={S.felt} />}
-          <input type="password" value={nytt} onInput={(e) => setNytt(e.currentTarget.value)} placeholder={i.harPassord ? 'Nytt passord (tomt = behold)' : 'Passord (minst 10 tegn)'} autocomplete="new-password" style={S.felt} />
-          <input type="password" value={igjen} onInput={(e) => setIgjen(e.currentTarget.value)} placeholder="Gjenta passordet" autocomplete="new-password" style={S.felt} />
-          {feil && <span style="color:#ff9a8a;font-size:13.5px">ⓘ {feil}</span>}
-          <span style="display:flex;gap:8px"><button type="submit" disabled={jobber || !navn.trim() || (!i.harPassord && nytt.length < 10)} class={jobber ? 'jobber' : ''} style={S.gull}>Lagre</button><button type="button" onClick={() => { setApen(false); setFeil(''); }} style={S.knapp}>Avbryt</button></span>
-        </form>)}
-    </div>);
+    <Rad ikon={<Logo d={IK.passord} tone={i.harPassord ? 'gull' : 'demp'} />} tittel="Brukernavn og passord" status={<Status pa={i.harPassord} />}
+      hjelp="Logg inn med brukernavn (eller e-post) og passord når du ikke har passkeyen for hånden. Med totrinnsbekreftelse må nye enheter fortsatt bekrefte."
+      linje={i.harPassord ? `Logg inn som «${i.brukernavn || epost}»${i.endret ? ' · endret ' + tid(i.endret) : ''}` : 'Et alternativ når passkeyen ikke er for hånden'} under={skjema}>
+      {!apen && <button onClick={() => setApen(true)} class="k-knapp">{i.harPassord ? 'Endre' : 'Lag'}</button>}
+      {i.harPassord && <Prikkmeny valg={[{ tekst: 'Bytt passord eller brukernavn', gjor: () => setApen(true) }, { tekst: 'Fjern passordet', fare: true, gjor: () => void fjern() }]} />}
+    </Rad>);
 }
