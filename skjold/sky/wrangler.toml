@@ -60,6 +60,17 @@ new_sqlite_classes = ["Delinger"]
 tag = "v4"
 new_sqlite_classes = ["Register"]
 
+# Skjold Post (e-post fra skjold-lab.com via Proton Mail, se README «Skjold Post»). Ikke hemmelige innstillinger her;
+# hemmelighetene settes med «npx wrangler secret put»:
+#   SMTP_BRUKER  – adressen tokenet hører til, f.eks. ikke-svar@skjold-lab.com
+#   SMTP_TOKEN   – SMTP-tokenet fra Proton for den adressen
+#   SMTP_TOKENS  – (valgfri) flere avsendere for «Send e-post»: JSON {"hei@skjold-lab.com":"<token>"}
+# Uten SMTP_TOKEN virker alt som før, og e-postene hoppes over (det logges).
+[vars]
+SMTP_VERT = "smtp.protonmail.ch"
+SMTP_PORT = "587"
+POST_NAVN = "Skjold"
+
 # Variabler settes i dashbordet (Workers & Pages → skjold-hjem → Settings → Variables and Secrets) eller med
 # «npx wrangler secret put NAVN», og beholdes ved deploy (keep_vars):
 #   ACCESS_TEAM_DOMAIN – Access-teamet, f.eks. «smarthjem» eller «smarthjem.cloudflareaccess.com»

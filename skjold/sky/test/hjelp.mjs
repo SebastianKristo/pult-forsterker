@@ -10,6 +10,7 @@ export function lagMiniflare(ekstra = {}) {
     ...rest,
     modules: true,
     scriptPath: SKRIPT,
+    modulesRules: [{ type: "ESModule", include: ["**/*.js"] }],   // src/post.js m.fl. er ES-moduler, som hos wrangler
     compatibilityDate: "2025-09-01",
     durableObjects: {
       STED: { className: "Sted", useSQLite: true },
