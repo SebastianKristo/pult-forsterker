@@ -59,10 +59,10 @@ before(async () => {
 });
 after(async () => { await mf.dispose(); await mfAv.dispose(); smtp.close(); });
 
-async function lagServer(m, eier = "ola@test.no") {
+async function lagServer(m, eier = "ola@test.no", kind = "skjold-drive") {
   const { nokkel } = (await api(m, "POST", "/api/hjem/konto/autokobling", eier, { navn: "Drive" })).data;
   const r = await m.dispatchFetch(B + "/api/cloud/pair/auto", { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + nokkel },
-    body: JSON.stringify({ kind: "skjold-drive", name: "Drive hjemme", version: "1.0", port: 8484, urls: { remote: "https://drive.eksempel.no", local: ["http://192.168.1.20:8484"] }, redirect_uris: [] }) });
+    body: JSON.stringify({ kind, name: "Drive hjemme", version: "1.0", port: 8484, urls: { remote: "https://drive.eksempel.no", local: ["http://192.168.1.20:8484"] }, redirect_uris: [] }) });
   return r.json();
 }
 const del = async (m, srv, kropp, hemmelighet = srv.server_secret) => {
@@ -171,4 +171,72 @@ test("send e-post: bare tjenesteeieren, med avsenderne som har token", async () 
   // forhåndsvisning av malene
   const mal = await mf.dispatchFetch(B + "/api/hjem/post/mal/del", { headers: { "x-skjold-user": "sjef@skjold.no" } });
   assert.equal(mal.status, 200); assert.match(await mal.text(), /Du har fått tilgang til/);
+});
+
+// ---------- «Glemt passordet?» for brukerne på en server ----------
+const tilbake = async (m, srv, kropp, hemmelighet = srv.server_secret) => {
+  const r = await m.dispatchFetch(B + "/api/cloud/epost/tilbakestill", { method: "POST",
+    headers: { "content-type": "application/json", authorization: "Basic " + Buffer.from(srv.server_id + ":" + hemmelighet).toString("base64") }, body: JSON.stringify(kropp) });
+  return { status: r.status, data: await r.json() };
+};
+const nullstill = { til: "glemt@eksempel.no", navn: "Kari", lenke: "https://drive.eksempel.no/tilbakestill?t=abc123", utloper_min: 30 };
+
+test("tilbakestill: serveren ber Skjold Cloud sende lenken, bygd fra malen med tjenestenavnet", async () => {
+  const srv = await lagServer(mf, "glemt-eier@test.no");
+  const r = await tilbake(mf, srv, nullstill);
+  assert.equal(r.status, 200, JSON.stringify(r.data)); assert.deepEqual(r.data, { sendt: true });
+  const e = await ventPa("glemt@eksempel.no");
+  assert.equal(e.fra, "ikke-svar@skjold-lab.com");
+  assert.match(e.data, /^From: "Skjold Drive" <ikke-svar@skjold-lab\.com>$/m);
+  assert.match(e.data, /^Auto-Submitted: auto-generated$/m);
+  assert.ok(!/^List-Unsubscribe/m.test(e.data));   // sikkerhets-e-post, ikke en deling
+  const t = tekstdel(e.data);
+  assert.match(t, /Hei, Kari\./);
+  assert.match(t, /tilbakestille passordet for brukeren din i Skjold Drive på serveren «Drive hjemme»/);
+  assert.match(t, /https:\/\/drive\.eksempel\.no\/tilbakestill\?t=abc123/);
+  assert.match(t, /30 minutter og kan brukes én gang/);
+  const akt = (await api(mf, "GET", "/api/hjem/konto/aktivitet", "glemt-eier@test.no")).data;
+  const h = akt.find((x) => x.type === "post_passord");
+  assert.ok(h); assert.match(h.tekst, /Skjold Drive \(tilbakestill\) → g\*\*\*@eksempel\.no: sendt/); assert.ok(!h.tekst.includes("abc123"));
+});
+
+test("tilbakestill: tjenestenavnet kommer fra serverens type, og kvitteringen «Passordet ditt er endret»", async () => {
+  const srv = await lagServer(mf, "bilder-eier@test.no", "skjold-bilder");
+  assert.equal((await tilbake(mf, srv, { ...nullstill, til: "bilde@eksempel.no", utloper_min: 99999 })).data.sendt, true);
+  const t = tekstdel((await ventPa("bilde@eksempel.no")).data);
+  assert.match(t, /Skjold Bilder/); assert.match(t, /30 minutter/);   // ugyldig utløp → 30
+  const r = await tilbake(mf, srv, { til: "bilde@eksempel.no", navn: "Ola", hva: "endret", lenke: "https://drive.eksempel.no/" });
+  assert.deepEqual(r.data, { sendt: true });
+  const e = await ventPa("bilde@eksempel.no", 2);
+  assert.match(tekstdel(e.data), /Passordet ditt er endret/); assert.match(tekstdel(e.data), /Alle enheter er logget ut/);
+  // kvitteringen trenger ingen lenke
+  assert.equal((await tilbake(mf, srv, { til: "bilde2@eksempel.no", hva: "endret" })).data.sendt, true);
+});
+
+test("tilbakestill: feil nøkkel, fremmed lenke, manglende lenke og ugyldig mottaker avvises", async () => {
+  const srv = await lagServer(mf, "glemt-feil@test.no");
+  assert.equal((await tilbake(mf, srv, nullstill, "sks_feil")).status, 401);
+  assert.equal((await tilbake(mf, srv, { ...nullstill, lenke: "https://ond.eksempel.no/tilbakestill?t=x" })).status, 400);
+  assert.equal((await tilbake(mf, srv, { ...nullstill, lenke: "https://drive.eksempel.no.ond.no/tilbakestill" })).status, 400);
+  assert.equal((await tilbake(mf, srv, { ...nullstill, lenke: "" })).status, 400);
+  assert.equal((await tilbake(mf, srv, { ...nullstill, hva: "endret", lenke: "https://ond.eksempel.no/" })).status, 400);
+  assert.equal((await tilbake(mf, srv, { ...nullstill, til: "a@b.no, c@d.no" })).status, 400);
+  // lenke til hjemmenettet er tillatt (meldt inn som lokal adresse)
+  assert.equal((await tilbake(mf, srv, { ...nullstill, til: "lan@eksempel.no", lenke: "http://192.168.1.20:8484/tilbakestill?t=x" })).data.sendt, true);
+});
+
+test("tilbakestill: 5 per mottaker og 30 per server i timen", async () => {
+  const srv = await lagServer(mf, "glemt-grense@test.no");
+  const svar = [];
+  for (let i = 0; i < 6; i++) svar.push((await tilbake(mf, srv, { ...nullstill, til: "mange@eksempel.no" })).status);
+  assert.deepEqual(svar, [200, 200, 200, 200, 200, 429]);
+  const srv2 = await lagServer(mf, "glemt-grense2@test.no");
+  let siste;
+  for (let i = 0; i < 31; i++) siste = await tilbake(mf, srv2, { ...nullstill, til: `m${i}@eksempel.no` });
+  assert.equal(siste.status, 429);
+});
+
+test("tilbakestill uten SMTP_TOKEN: sendt:false med grunn", async () => {
+  const srv = await lagServer(mfAv, "glemt-av@test.no");
+  assert.deepEqual((await tilbake(mfAv, srv, nullstill)).data, { sendt: false, grunn: "ikke_satt_opp" });
 });

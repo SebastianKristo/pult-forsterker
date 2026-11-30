@@ -300,7 +300,8 @@ Hva som sendes:
 | «Du har fått tilgang til …» | En server (Drive nå; Notat, Skriv og Bilder senere) deler med en e-postadresse | Mottakeren, også uten Skjold-konto |
 | «Ny innlogging på kontoen» | En ny nettleser eller telefon logger inn (ikke den aller første gangen) | Kontoens e-post. Kan slås av under Sikkerhet |
 | Brev fra «Send e-post» | Tjenesteeieren sender fra `/konto/?side=post` | Hvem som helst (høyst 10 per e-post) |
-| «Kode for innlogging», «Tilbakestill passord», «Bekreft e-postadressen» | Malene finnes, men brukes ikke ennå: innloggingen er Cloudflare Access, og Access sender kodene selv. Det finnes ingen passord å tilbakestille | – |
+| «Tilbakestill passordet» og «Passordet ditt er endret» | En bruker på en koblet server (Drive og Bilder nå) trykker «Glemt passordet?», eller administratoren sender lenken | Brukerens e-post på serveren |
+| «Kode for innlogging», «Bekreft e-postadressen» | Malene finnes, men brukes ikke ennå: innloggingen er Cloudflare Access, og Access sender kodene selv. Skjold-kontoen har ikke passord | – |
 
 Alt er valgfritt: **uten `SMTP_TOKEN` virker alt som før**, og e-postene hoppes over (det står i loggen).
 Innhold og token logges aldri; loggen har mal, maskert mottaker (`k***@eksempel.no`) og om det gikk.
@@ -383,6 +384,28 @@ Spesifikasjon for Notat, Skriv og Bilder (gjøres senere, samme mønster som Dri
 brukeren deler med en e-postadresse, lag (eller gjenbruk) en offentlig lenke med samme rettigheter og kall
 `/api/cloud/epost/del` med `tittel` = dokumentets, albumets eller notatets navn. Er mottakeren en bruker på serveren, del
 med brukeren og send lenken til objektet i web-appen. Vis lenken til brukeren når `sendt` er `false`.
+
+### API for servere: `POST /api/cloud/epost/tilbakestill`
+
+«Glemt passordet?» for brukerne på en koblet server (tjenestenes egne passord; Skjold-kontoen har ingen). Samme
+Basic-autentisering som `/epost/del`.
+
+```json
+{ "til": "kari@eksempel.no", "navn": "Kari", "lenke": "https://drive.eksempel.no/tilbakestill?t=…", "utloper_min": 30 }
+{ "til": "kari@eksempel.no", "navn": "Kari", "hva": "endret", "lenke": "https://drive.eksempel.no/" }
+```
+
+- `hva` er `"tilbakestill"` (standard: malen «Tilbakestill passordet» med knappen «Lag nytt passord») eller `"endret"`
+  (kvitteringen «Passordet ditt er endret»; `lenke` til innloggingen er valgfri).
+- Tjenestenavnet kommer fra serverens type, og serverens navn står i teksten. Avsender er standardadressen
+  (`SMTP_BRUKER`, `ikke-svar@`/`noreply@skjold-lab.com`) med navnet på tjenesten.
+- `lenke` må peke på en adresse serveren har meldt inn. `utloper_min` (5–1440, ellers 30) står bare i teksten; serveren
+  eier tokenet og utløpet.
+- Grenser: 5 per mottaker og 30 per server i timen (begge slagene til sammen, egne tellere fra delingene).
+- Ingen avmelding: e-posten er en sikkerhets-e-post brukeren selv ba om.
+- Svar som `/epost/del`: `{"sendt": true}` eller `{"sendt": false, "grunn": "ikke_satt_opp" | "avvist" | …}`, `429` og `502`.
+- Serveren lager tokenet (32 tilfeldige byte, bare sha256 lagret, 30 minutter, én gang). Se `docs/SKJOLD_POST.md` i
+  skjold-repoet for hele flyten på serveren.
 
 ### Lese e-post (innboksen)
 
