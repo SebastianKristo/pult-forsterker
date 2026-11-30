@@ -4,8 +4,8 @@ import { useEffect, useState } from 'preact/hooks';
 import { kall, S, visMelding } from './felles';
 import { Avatar } from './nye';
 
-interface Person { epost: string; navn: string; servere: { id: string; name: string; rolle: string }[]; steder: { id: string; navn: string }[]; invitert: { laget: number; utloper: number } | null }
-interface Svar { personer: Person[]; servere: { id: string; name: string; kind: string }[]; steder: { id: string; navn: string }[]; post: boolean }
+interface Person { epost: string; navn: string; servere: { id: string; name: string; kind: string; rolle: string; kvote: number | null }[]; steder: { id: string; navn: string }[]; invitert: { laget: number; utloper: number } | null }
+interface Svar { personer: Person[]; servere: { id: string; name: string; kind: string; kvote: boolean }[]; steder: { id: string; navn: string }[]; post: boolean }
 interface Invitert { ok: boolean; sendt: boolean; grunn?: string; lenke: string }
 
 const PRODUKT: Record<string, string> = {
@@ -13,6 +13,25 @@ const PRODUKT: Record<string, string> = {
   'skjold-skriv': 'Skriv', 'skjold-notat': 'Notat', 'skjold-backup': 'Backup', 'skjold-stack': 'Stack'
 };
 const navnPa = (s: { name: string; kind: string }) => { const p = PRODUKT[s.kind]; return p && s.name && s.name !== p && s.name !== 'Skjold ' + p ? `${p} · ${s.name}` : p ? 'Skjold ' + p : s.name; };
+const GB = 1024 ** 3;
+const visGrense = (b: number | null) => (b == null ? '' : b >= 1024 * GB && b % (1024 * GB) === 0 ? b / 1024 / GB + ' TB' : Math.round((b / GB) * 10) / 10 + ' GB');
+const VALG_GB = [5, 10, 25, 50, 100, 250, 500, 1024, 2048];
+type Tilgang = { rolle: 'av' | 'medlem' | 'admin'; kvote: number | null };
+
+/** Lagringsgrense: vanlige størrelser, eller «Egen» med et tall i GB. */
+function Grense({ verdi, endre }: { verdi: number | null; endre: (b: number | null) => void }) {
+  const fast = verdi == null || VALG_GB.includes(verdi / GB);
+  const [egen, setEgen] = useState(!fast);
+  return (
+    <span style="display:flex;gap:6px;align-items:center" onClick={(e) => e.preventDefault()}>
+      <select value={egen ? 'egen' : verdi == null ? '' : String(verdi / GB)} title="Lagringsgrense"
+        onChange={(e) => { const v = e.currentTarget.value; if (v === 'egen') { setEgen(true); endre(verdi ?? 100 * GB); } else { setEgen(false); endre(v ? Number(v) * GB : null); } }}
+        style={S.felt + ';width:auto;height:34px;font-size:13px'}>
+        <option value="">Ingen grense</option>{VALG_GB.map((g) => <option key={g} value={String(g)}>{visGrense(g * GB)}</option>)}<option value="egen">Egen …</option>
+      </select>
+      {egen && <><input type="number" min={1} max={1000000} value={verdi ? Math.round(verdi / GB) : ''} onInput={(e) => { const n = Number(e.currentTarget.value); endre(n > 0 ? Math.round(n * GB) : null); }} style={S.felt + ';width:84px;height:34px;font-size:13px'} /><span style={S.liten}>GB</span></>}
+    </span>);
+}
 const dato = (t: number) => new Date(t * 1000).toLocaleDateString('nb-NO', { day: 'numeric', month: 'short' });
 
 function Valg({ pa, tekst, under, endre }: { pa: boolean; tekst: string; under?: preact.ComponentChildren; endre: (v: boolean) => void }) {
@@ -23,19 +42,23 @@ function Valg({ pa, tekst, under, endre }: { pa: boolean; tekst: string; under?:
     </label>);
 }
 
-function Inviter({ d, ferdig }: { d: Svar; ferdig: (ok: boolean) => void }) {
-  const [epost, setEpost] = useState(''), [melding, setMelding] = useState('');
-  const [sv, setSv] = useState<Record<string, 'av' | 'medlem' | 'admin'>>({}), [st, setSt] = useState<Record<string, boolean>>({});
+function Inviter({ d, ferdig, person }: { d: Svar; ferdig: (ok: boolean) => void; person?: Person }) {
+  const [epost, setEpost] = useState(person?.epost ?? ''), [melding, setMelding] = useState('');
+  const [sv, setSv] = useState<Record<string, Tilgang>>(() => Object.fromEntries((person?.servere ?? []).map((x) => [x.id, { rolle: x.rolle === 'admin' ? 'admin' : 'medlem', kvote: x.kvote ?? null }])));
+  const [st, setSt] = useState<Record<string, boolean>>(() => Object.fromEntries((person?.steder ?? []).map((x) => [x.id, true])));
+  const tg = (id: string): Tilgang => sv[id] ?? { rolle: 'av', kvote: null };
+  const tjenester = () => Object.entries(sv).filter(([, v]) => v.rolle !== 'av').map(([id, v]) => ({ id, rolle: v.rolle === 'admin' ? 'admin' : 'member', admin: v.rolle === 'admin', ...(d.servere.find((s) => s.id === id)?.kvote ? { kvote: v.kvote } : {}) }));
   const [jobber, setJobber] = useState(false), [feil, setFeil] = useState(''), [svar, setSvar] = useState<Invitert | null>(null);
   const ok = /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(epost.trim());
   const send = async () => {
     setJobber(true); setFeil('');
     try {
-      setSvar(await kall<Invitert>('POST', '/api/hjem/konto/personer', {
-        epost: epost.trim(), melding: melding.trim(),
-        servere: Object.entries(sv).filter(([, v]) => v !== 'av').map(([id, v]) => ({ id, admin: v === 'admin' })),
-        steder: Object.entries(st).filter(([, v]) => v).map(([id]) => id)
-      }));
+      const steder = Object.entries(st).filter(([, v]) => v).map(([id]) => id);
+      if (person) {
+        await kall('PUT', `/api/hjem/konto/personer/${encodeURIComponent(person.epost)}`, { servere: tjenester(), steder });
+        kjenn([10, 60, 18]); visMelding('Tilgangen til ' + (person.navn || person.epost) + ' er lagret'); ferdig(true); return;
+      }
+      setSvar(await kall<Invitert>('POST', '/api/hjem/konto/personer', { epost: epost.trim(), melding: melding.trim(), servere: tjenester(), steder }));
       kjenn([10, 60, 18]);
     } catch (e) { kjenn([30, 50, 30]); setFeil((e as Error).message); } finally { setJobber(false); }
   };
@@ -52,24 +75,28 @@ function Inviter({ d, ferdig }: { d: Svar; ferdig: (ok: boolean) => void }) {
           {!svar.sendt && <div style="display:flex;gap:8px;align-items:center"><input readOnly value={svar.lenke} style={S.felt + ';font-family:var(--mono,monospace);font-size:12.5px'} onFocus={(e) => e.currentTarget.select()} /><button onClick={() => kopier(svar.lenke)} style={S.gull}>Kopier</button></div>}
           <button onClick={() => ferdig(true)} style={S.gull + ';align-self:flex-start'}>Ferdig</button>
         </> : <>
-          <b style="font-size:20px">Inviter person</b>
-          <span style={S.liten}>Velg hva personen skal få tilgang til. Skjold lager kontoen, deler alt og sender en invitasjon på e-post. Personen logger inn med passkey i alle Skjold-appene.</span>
-          <input value={epost} onInput={(e) => setEpost(e.currentTarget.value)} placeholder="E-postadressen til personen" type="email" autoFocus style={S.felt} />
+          <b style="font-size:20px">{person ? 'Tilgang for ' + (person.navn || person.epost) : 'Inviter person'}</b>
+          <span style={S.liten}>{person ? person.epost + ' · Kryss av det personen skal ha. Det du tar bort, mister personen med en gang. Ingen e-post sendes.' : 'Velg hva personen skal få tilgang til. Skjold lager kontoen, deler alt og sender en invitasjon på e-post. Personen logger inn med passkey i alle Skjold-appene.'}</span>
+          {!person && <input value={epost} onInput={(e) => setEpost(e.currentTarget.value)} placeholder="E-postadressen til personen" type="email" autoFocus style={S.felt} />}
           {d.servere.length > 0 && <>
             <b style="font-size:14px;margin-top:4px">Tjenester</b>
             {d.servere.map((s) => (
-              <Valg key={s.id} pa={(sv[s.id] || 'av') !== 'av'} tekst={navnPa(s)} endre={(v) => setSv({ ...sv, [s.id]: v ? 'medlem' : 'av' })}
-                under={(sv[s.id] || 'av') !== 'av' && <select value={sv[s.id]} onClick={(e) => e.preventDefault()} onChange={(e) => setSv({ ...sv, [s.id]: e.currentTarget.value as 'medlem' | 'admin' })} style={S.felt + ';width:auto;height:34px;font-size:13px'}><option value="medlem">Medlem</option><option value="admin">Administrator</option></select>} />))}
+              <Valg key={s.id} pa={tg(s.id).rolle !== 'av'} tekst={navnPa(s)} endre={(v) => setSv({ ...sv, [s.id]: { ...tg(s.id), rolle: v ? 'medlem' : 'av' } })}
+                under={tg(s.id).rolle !== 'av' && <span style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
+                  {s.kvote && <Grense verdi={tg(s.id).kvote} endre={(k) => setSv({ ...sv, [s.id]: { ...tg(s.id), kvote: k } })} />}
+                  <select value={tg(s.id).rolle} onClick={(e) => e.preventDefault()} onChange={(e) => setSv({ ...sv, [s.id]: { ...tg(s.id), rolle: e.currentTarget.value as 'medlem' | 'admin' } })} style={S.felt + ';width:auto;height:34px;font-size:13px'}><option value="medlem">Medlem</option><option value="admin">Administrator</option></select>
+                </span>} />))}
+            {d.servere.some((s) => s.kvote) && <span style={S.liten}>Lagringsgrensen gjelder Drive og Bilder. Den når serveren innen fem minutter.</span>}
           </>}
           {d.steder.length > 0 && <>
             <b style="font-size:14px;margin-top:4px">Hjem (Skjold-enhetene)</b>
             {d.steder.map((s) => <Valg key={s.id} pa={!!st[s.id]} tekst={s.navn} endre={(v) => setSt({ ...st, [s.id]: v })} />)}
           </>}
           {!d.servere.length && !d.steder.length && <span style={S.liten}>Du har ingen tjenester eller hjem å dele ennå. Personen får bare en Skjold-konto.</span>}
-          <textarea value={melding} onInput={(e) => setMelding(e.currentTarget.value)} placeholder="Melding (valgfritt), f.eks. «Her er bildene fra hytta»" rows={2} maxLength={500} style={S.felt + ';height:auto;padding:12px 14px'} />
-          {!d.post && <span style={S.liten}>E-post fra Skjold er ikke satt opp. Du får en lenke du kan sende selv.</span>}
+          {!person && <textarea value={melding} onInput={(e) => setMelding(e.currentTarget.value)} placeholder="Melding (valgfritt), f.eks. «Her er bildene fra hytta»" rows={2} maxLength={500} style={S.felt + ';height:auto;padding:12px 14px'} />}
+          {!person && !d.post && <span style={S.liten}>E-post fra Skjold er ikke satt opp. Du får en lenke du kan sende selv.</span>}
           {feil && <span style="color:#ff9a8a;font-size:13.5px">ⓘ {feil}</span>}
-          <div style="display:flex;gap:8px"><button onClick={() => { kjenn(); void send(); }} disabled={!ok || jobber} class={jobber ? 'jobber' : ''} style={S.gull}>{jobber ? 'Inviterer …' : d.post ? 'Send invitasjon' : 'Del og lag lenke'}</button><button onClick={() => ferdig(false)} style={S.knapp}>Avbryt</button></div>
+          <div style="display:flex;gap:8px"><button onClick={() => { kjenn(); void send(); }} disabled={(!person && !ok) || jobber} class={jobber ? 'jobber' : ''} style={S.gull}>{person ? (jobber ? 'Lagrer …' : 'Lagre') : jobber ? 'Inviterer …' : d.post ? 'Send invitasjon' : 'Del og lag lenke'}</button><button onClick={() => ferdig(false)} style={S.knapp}>Avbryt</button></div>
         </>}
       </div>
     </div>);
@@ -79,7 +106,7 @@ function Inviter({ d, ferdig }: { d: Svar; ferdig: (ok: boolean) => void }) {
 const kjenn = (ms: number | number[] = 12) => { try { navigator.vibrate?.(ms); } catch { /* ingen vibrasjon */ } };
 
 export function Personer({ start = false }: { start?: boolean }) {
-  const [d, setD] = useState<Svar | null>(null), [inviter, setInviter] = useState(start), [feil, setFeil] = useState('');
+  const [d, setD] = useState<Svar | null>(null), [inviter, setInviter] = useState(start), [feil, setFeil] = useState(''), [endre, setEndre] = useState<Person | null>(null);
   // Hvilken knapp jobber eller er nettopp ferdig: «<epost>|send» / «<epost>|fjern»
   const [jobber, setJobber] = useState(''), [ferdig, setFerdig] = useState('');
   const vis = (n: string) => { setFerdig(n); setTimeout(() => setFerdig((x) => (x === n ? '' : x)), 2200); };
@@ -104,7 +131,8 @@ export function Personer({ start = false }: { start?: boolean }) {
     catch (e) { kjenn([30, 50, 30]); visMelding((e as Error).message); }
     finally { setJobber(''); }
   };
-  return (
+  // Vinduene ligger utenfor .inn: animasjonen der gir en transform, og da plasseres position:fixed feil.
+  return (<>
     <div class="inn" style="display:flex;flex-direction:column;gap:18px">
       <div style="display:flex;align-items:flex-end;gap:14px;flex-wrap:wrap">
         <div style="flex:1;min-width:240px"><h1 style="margin:0;font-size:28px">Personer</h1><p style={S.liten}>Alle du deler tjenester og hjem med. Inviter nye personer her, så får de konto, tilgang og en e-post i ett steg.</p></div>
@@ -120,14 +148,17 @@ export function Personer({ start = false }: { start?: boolean }) {
             <span style="flex:1;min-width:200px">
               <b style="font-size:15px">{p.navn || p.epost.split('@')[0]}</b>{p.invitert && <span class="mono" style="margin-left:8px;font-size:10.5px;letter-spacing:.12em;color:var(--gull)">INVITERT {dato(p.invitert.laget).toUpperCase()}</span>}<br />
               <span style={S.liten}>{p.epost}</span><br />
-              <span style={S.liten}>{[...p.servere.map((s) => s.name + (s.rolle === 'admin' ? ' (admin)' : '')), ...p.steder.map((s) => 'Hjem: ' + s.navn)].join(' · ') || 'Bare invitert'}</span>
+              <span style={S.liten}>{[...p.servere.map((s) => s.name + ([s.rolle === 'admin' ? 'admin' : '', s.kvote ? visGrense(s.kvote) : ''].filter(Boolean).join(', ').replace(/^(.+)$/, ' ($1)'))), ...p.steder.map((s) => 'Hjem: ' + s.navn)].join(' · ') || 'Bare invitert'}</span>
             </span>
+            <button onClick={() => { kjenn(); setEndre(p); }} disabled={!!jobber || !d} style={S.gull + ';height:34px'}>Endre</button>
             <button onClick={() => void nyLenke(p)} disabled={!!jobber} class={jobber === p.epost + '|send' ? 'jobber' : ferdig === p.epost + '|send' ? 'ferdig' : ''} style={S.knapp + ';height:34px'}>
               {jobber === p.epost + '|send' ? 'Sender …' : ferdig === p.epost + '|send' ? '✓ Sendt' : p.invitert ? 'Send på nytt' : 'Send invitasjon'}</button>
             <button onClick={() => void fjern(p)} disabled={!!jobber} class={jobber === p.epost + '|fjern' ? 'jobber' : ''} style={S.knapp + ';height:34px;color:#ff9a8a'}>{jobber === p.epost + '|fjern' ? 'Fjerner …' : 'Fjern'}</button>
           </div>))}
       </div>
-      <span style={S.liten}>Vil du endre hva én person har tilgang til, bruker du «Inviter person» med samme e-post (det legger til), eller «Del» på tjenesten i Skjold Cloud.</span>
+      <span style={S.liten}>Trykk «Endre» for å velge tjenester, hjem, rolle og lagringsgrense for én person.</span>
+    </div>
+      {endre && d && <Inviter d={d} person={endre} ferdig={(ok) => { setEndre(null); if (ok) void last(); }} />}
       {inviter && d && <Inviter d={d} ferdig={(ok) => { setInviter(false); if (ok) void last(); }} />}
-    </div>);
+  </>);
 }

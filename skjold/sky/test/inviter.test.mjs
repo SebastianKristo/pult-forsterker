@@ -79,3 +79,37 @@ test("inviter: lenken krever riktig opphav", async () => {
   const r = await mf.dispatchFetch(B + "/api/inn/invitasjon", { method: "POST", headers: { "content-type": "application/json", origin: "https://ond.eksempel.no" }, body: "{}" });
   assert.equal(r.status, 403);
 });
+
+test("personer: endre tilgang og lagringsgrense; grensen følger medlemslisten til serveren", async () => {
+  const bilder = await (async () => {
+    const { nokkel } = (await api(mf, "POST", "/api/hjem/konto/autokobling", "ola@test.no", { navn: "B" })).data;
+    const r = await mf.dispatchFetch(B + "/api/cloud/pair/auto", { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + nokkel },
+      body: JSON.stringify({ kind: "skjold-bilder", name: "Bilder", version: "1.0", redirect_uris: [], remote: { enabled: false }, urls: { remote: "", local: ["http://192.168.1.20:2283"] } }) });
+    return r.json();
+  })();
+  const medl = async (srv) => {
+    const r = await mf.dispatchFetch(B + "/api/cloud/servers/" + srv.server_id + "/members", { headers: { authorization: "Basic " + Buffer.from(srv.server_id + ":" + srv.server_secret).toString("base64") } });
+    const j = await r.json(); return Array.isArray(j) ? j : j.members;
+  };
+  await api(mf, "POST", "/api/hjem/konto/personer", "ola@test.no", { epost: "mia@test.no", servere: [{ id: drive.server_id }] });
+  assert.ok(!("quota_bytes" in (await medl(drive)).find((x) => x.email === "mia@test.no")));   // ikke styrt fra Cloud
+  // for lav grense avvises
+  assert.equal((await api(mf, "PUT", "/api/hjem/konto/personer/mia%40test.no", "ola@test.no", { servere: [{ id: drive.server_id, kvote: 1000 }] })).status, 400);
+  const GB = 1024 ** 3;
+  const r = await api(mf, "PUT", "/api/hjem/konto/personer/mia%40test.no", "ola@test.no", { servere: [{ id: drive.server_id, rolle: "admin", kvote: 50 * GB }, { id: bilder.server_id, kvote: 20 * GB }], steder: [hjem.id] });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const md = (await medl(drive)).find((x) => x.email === "mia@test.no"), mb = (await medl(bilder)).find((x) => x.email === "mia@test.no");
+  assert.equal(md.role, "admin"); assert.equal(md.quota_bytes, 50 * GB); assert.equal(mb.quota_bytes, 20 * GB);
+  assert.ok(!("quota_bytes" in (await medl(drive)).find((x) => x.role === "owner")));
+  const l = (await api(mf, "GET", "/api/hjem/konto/personer", "ola@test.no")).data;
+  const mia = l.personer.find((x) => x.epost === "mia@test.no");
+  assert.equal(mia.servere.length, 2); assert.equal(mia.steder.length, 1);
+  assert.ok(l.servere.find((s) => s.id === bilder.server_id).kvote);
+  // ingen grense, og Bilder og hjemmet tas bort
+  await api(mf, "PUT", "/api/hjem/konto/personer/mia%40test.no", "ola@test.no", { servere: [{ id: drive.server_id, rolle: "member", kvote: null }], steder: [] });
+  const md2 = (await medl(drive)).find((x) => x.email === "mia@test.no");
+  assert.equal(md2.quota_bytes, null); assert.equal(md2.role, "member");
+  assert.ok(!(await medl(bilder)).some((x) => x.email === "mia@test.no"));
+  const mia2 = (await api(mf, "GET", "/api/hjem/konto/personer", "ola@test.no")).data.personer.find((x) => x.epost === "mia@test.no");
+  assert.equal(mia2.servere.length, 1); assert.equal(mia2.steder.length, 0);
+});
