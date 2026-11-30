@@ -112,3 +112,33 @@ test("to Skjold Backup hos samme eier: den andre får backup-sted-2 i stedet for
   assert.equal(hytta.data.remote.enabled, true);
   assert.equal(hytta.data.remote.hostname, "backup-sted-2.skjold-lab.com");
 });
+
+test("Skjold Kontor kobler seg selv: kontor.skjold-lab.com, tunnelen til motoren på port 9980, og flisen heter Skjold Kontor", async () => {
+  const { nokkel } = (await api(mf, "POST", "/api/hjem/konto/autokobling", "sjef@skjold.no", { navn: "Kontor" })).data;
+  const k = { kind: "skjold-kontor", name: "Skjold Kontor", version: "26.04.6.2.1", port: 9980, upstream: "127.0.0.1",
+    urls: { remote: "", local: ["http://192.168.1.20:9980"] }, redirect_uris: [], remote: { name: "kontor" } };
+  const før = kall.length;
+  const r = await auto(nokkel, { ...k, instance_id: "instans-kontor-1" });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.remote.enabled, true);
+  assert.equal(r.data.remote.hostname, "kontor.skjold-lab.com");   // samme som Drive gjetter fra drive.skjold-lab.com
+  assert.equal(r.data.remote.url, "https://kontor.skjold-lab.com");
+  assert.equal(r.data.remote.tunnel_token, "TUNNELTOKEN");
+  assert.equal(r.data.oidc, null);   // Kontor har ingen egen innlogging
+  assert.ok(kall.slice(før).some((x) => x.m === "PUT" && x.p.endsWith("/configurations")));
+  const fliser = (await api(mf, "GET", "/api/hjem/konto/tjenester", "sjef@skjold.no")).data.tjenester;
+  const flis = fliser.find((t) => t.id === r.data.server_id);
+  assert.equal(flis.navn, "Skjold Kontor"); assert.equal(flis.type, "dokumenter"); assert.equal(flis.url, "https://kontor.skjold-lab.com");
+  // Ny container med samme instans (samme /data): samme adresse igjen, og bare én Kontor i Cloud.
+  const r2 = await auto(nokkel, { ...k, instance_id: "instans-kontor-1" });
+  assert.equal(r2.data.remote.hostname, "kontor.skjold-lab.com");
+  const servere = (await api(mf, "GET", "/api/hjem/konto/servere", "sjef@skjold.no")).data.servere;
+  assert.equal(servere.filter((x) => x.kind === "skjold-kontor").length, 1);
+  // Adressene oppdateres med serverens egen nøkkel, og Cloud-adressen beholdes.
+  const put = await mf.dispatchFetch(B + "/api/cloud/servers/" + r2.data.server_id, { method: "PUT",
+    headers: { "content-type": "application/json", authorization: "Basic " + btoa(r2.data.server_id + ":" + r2.data.server_secret) },
+    body: JSON.stringify({ name: "Skjold Kontor", version: "26.04.6.2.1", port: 9980, urls: { remote: "", local: ["http://192.168.1.21:9980"] }, redirect_uris: [] }) });
+  assert.equal(put.status, 200);
+  const etter = (await api(mf, "GET", "/api/hjem/konto/servere", "sjef@skjold.no")).data.servere.find((x) => x.id === r2.data.server_id);
+  assert.equal(etter.remote.url, "https://kontor.skjold-lab.com");
+});
