@@ -20,16 +20,17 @@ const TYPER: Record<string, Type> = {
   musikk: { n: 'Musikk', farge: '#d9a441', ik: 'M9 18V6l10-2v12M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM19 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z' },
   medier: { n: 'Medier', farge: '#b04a9a', ik: 'M3 5h18v12H3zM8 21h8M10 9l5 3-5 3z' },
   bilder: { n: 'Bilder', farge: '#e0705a', ik: 'M4 5h16v14H4zM4 15l4-4 4 4 3-3 5 5M15 9.5h.01' },
+  filer: { n: 'Filer', farge: '#4a8fe0', ik: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z' },
   dokumenter: { n: 'Dokumenter', farge: '#7a8cff', ik: 'M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6' },
   smarthjem: { n: 'Smarthjem', farge: '#e0952a', ik: 'M3 11l9-7 9 7M5 10v10h14V10M10 20v-5h4v5' },
   nettverk: { n: 'Nettverk', farge: '#2fa39a', ik: 'M12 20h.01M8.5 16.5a5 5 0 0 1 7 0M5 13a10 10 0 0 1 14 0M2 9.5a15 15 0 0 1 20 0' },
   annet: { n: 'Annet', farge: '#6b6b70', ik: 'M5 12h.01M12 12h.01M19 12h.01' },
 };
-const REKKE = ['homelab', 'backup', 'musikk', 'medier', 'bilder', 'dokumenter', 'smarthjem', 'nettverk', 'annet'];
+const REKKE = ['homelab', 'backup', 'musikk', 'medier', 'bilder', 'filer', 'dokumenter', 'smarthjem', 'nettverk', 'annet'];
 
 /** Hurtigvalg: vanlige tjenester med standard port og type. */
 const FORSLAG: [string, string, string][] = [
-  ['Skjold Musikk', 'musikk', ':4747'], ['Skjold Media', 'medier', ''], ['Skjold Bilder', 'bilder', ':2283'], ['Immich', 'bilder', ':2283'], ['Skjold Skriv', 'dokumenter', ':8080'], ['Skjold Notat', 'dokumenter', ''], ['Skjold Stack', 'homelab', ':7575'], ['Hytte Backup', 'backup', ':8090'], ['Proxmox', 'homelab', ':8006'], ['Proxmox Backup', 'backup', ':8007'],
+  ['Skjold Musikk', 'musikk', ':4747'], ['Skjold Media', 'medier', ''], ['Skjold Bilder', 'bilder', ':2283'], ['Skjold Drive', 'filer', ':8484'], ['Immich', 'bilder', ':2283'], ['Skjold Skriv', 'dokumenter', ':8080'], ['Skjold Notat', 'dokumenter', ''], ['Skjold Stack', 'homelab', ':7575'], ['Hytte Backup', 'backup', ':8090'], ['Proxmox', 'homelab', ':8006'], ['Proxmox Backup', 'backup', ':8007'],
   ['Portainer', 'homelab', ':9443'], ['Unraid', 'homelab', ''], ['TrueNAS', 'homelab', ''], ['Home Assistant', 'smarthjem', ':8123'],
   ['Homey', 'smarthjem', ''], ['Navidrome', 'musikk', ':4533'], ['Lyrion', 'musikk', ':9000'], ['Jellyfin', 'medier', ':8096'],
   ['Plex', 'medier', ':32400'], ['UniFi', 'nettverk', ''], ['Nextcloud', 'backup', ''],
@@ -39,7 +40,7 @@ const FORSLAG: [string, string, string][] = [
 function logoFor(navn = ''): string | null {
   const n = navn.toLowerCase();
   for (const [re, l] of [[/musikk|klang/, 'musikk'], [/media/, 'media'], [/bilder/, 'bilder'], [/skriv|kobling/, 'skriv'], [/notat|marg/, 'notat'],
-    [/stack|labdeck/, 'stack'], [/hytte/, 'hytte'], [/skjold-hjem/, 'hjem']] as [RegExp, string][]) if (re.test(n)) return l;
+    [/stack|labdeck/, 'stack'], [/drive/, 'drive'], [/hytte/, 'hytte'], [/skjold-hjem/, 'hjem']] as [RegExp, string][]) if (re.test(n)) return l;
   return null;
 }
 
@@ -396,6 +397,7 @@ export function CloudDashbord({ konto, steder, admin, tilKonto }: { konto: Cloud
   const skriv = navngitt('skriv') || navngitt('kobling'), notat = navngitt('notat') || navngitt('marg');
   const bilder = navngitt('skjold bilder') || forst('bilder');
   const stack = navngitt('skjold stack') || navngitt('labdeck');
+  const drive = navngitt('skjold drive') || forst('filer');
   const navn = konto.navn || konto.epost.split('@')[0] || '';
   const enheter = steder.reduce((a, x) => a + (x.enheter || 0), 0), paNett = steder.reduce((a, x) => a + (x.online || 0), 0);
   const IK = {
@@ -409,6 +411,7 @@ export function CloudDashbord({ konto, steder, admin, tilKonto }: { konto: Cloud
     ...(musikk ? [{ navn: 'Musikk', href: musikk.url, farge: '#d9a441', ik: TYPER.musikk!.ik, ny: true, logo: 'musikk' }] : []),
     ...(media ? [{ navn: 'Media', href: media.url, farge: '#b04a9a', ik: TYPER.medier!.ik, ny: true, logo: 'media' }] : []),
     ...(bilder ? [{ navn: 'Bilder', href: bilder.url, farge: '#e0705a', ik: TYPER.bilder!.ik, ny: true, logo: 'bilder' }] : []),
+    ...(drive ? [{ navn: 'Drive', href: drive.url, farge: '#4a8fe0', ik: TYPER.filer!.ik, ny: true, logo: 'drive' }] : []),
     ...(stack ? [{ navn: 'Stack', href: stack.url, farge: '#e8c46a', ik: IK.grid, ny: true, logo: 'stack' }] : []),
     ...(skriv ? [{ navn: 'Skriv', href: skriv.url, farge: '#7a8cff', ik: TYPER.dokumenter!.ik, ny: true, logo: 'skriv' }] : []),
     ...(notat ? [{ navn: 'Notat', href: notat.url, farge: '#5fb3a1', ik: 'M5 4h14v16H5zM8 8h8M8 12h8M8 16h5', ny: true, logo: 'notat' }] : []),
@@ -417,7 +420,7 @@ export function CloudDashbord({ konto, steder, admin, tilKonto }: { konto: Cloud
     { navn: 'Apper', href: '/konto/?side=apper', farge: '#2fa39a', ik: IK.apper },
     { navn: 'Koble til', href: '/koble', farge: '#e0952a', ik: IK.koble },
     ...(admin ? [{ navn: 'Valhalla', href: '/valhalla/', farge: '#e8564a', ik: IK.valhalla }] : []),
-    ...tj.filter((t) => t !== musikk && t !== media && t !== skriv && t !== notat && t !== bilder && t !== stack).map((t) => ({ navn: t.navn, href: t.url, farge: (TYPER[t.type] ?? TYPER.annet!).farge, ik: (TYPER[t.type] ?? TYPER.annet!).ik, ny: true, logo: /hytte/i.test(t.navn) ? 'hytte' : undefined })),
+    ...tj.filter((t) => t !== musikk && t !== media && t !== skriv && t !== notat && t !== bilder && t !== stack && t !== drive).map((t) => ({ navn: t.navn, href: t.url, farge: (TYPER[t.type] ?? TYPER.annet!).farge, ik: (TYPER[t.type] ?? TYPER.annet!).ik, ny: true, logo: /hytte/i.test(t.navn) ? 'hytte' : undefined })),
   ];
   const treff = sok.trim() ? appListe.filter((a) => a.navn.toLowerCase().includes(sok.trim().toLowerCase())) : null;
   const ny = (): Tjeneste => ({ id: '', navn: '', url: '', type: 'homelab', notat: '', sted: '' });
