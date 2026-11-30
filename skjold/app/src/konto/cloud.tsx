@@ -345,8 +345,8 @@ function App({ navn, href, farge, ik, ny = false, logo }: { navn: string; href: 
     </a>);
 }
 
-/** Generisk navn («Skjold») fra en server blir tjenestens navn ut fra notatet, f.eks. «Skjold Media». */
-const visNavn = (t: Tjeneste) => (/^skjold$/i.test(t.navn.trim()) && /^Skjold [A-ZÆØÅ][a-zæøå]+/.test(t.notat || '') ? (t.notat || '').match(/^Skjold [A-ZÆØÅ][a-zæøå]+/)![0] : t.navn);
+/** Generisk navn («Skjold», eller container-ID-en Docker gir som vertsnavn) fra en server blir tjenestens navn ut fra notatet, f.eks. «Skjold Media». */
+const visNavn = (t: Tjeneste) => (/^(skjold|[0-9a-f]{12}|[0-9a-f]{64})$/i.test(t.navn.trim()) && /^Skjold [A-ZÆØÅ][a-zæøå]+/.test(t.notat || '') ? (t.notat || '').match(/^Skjold [A-ZÆØÅ][a-zæøå]+/)![0] : t.navn);
 
 function StatusRad({ t, skjold }: { t: Tjeneste; skjold: boolean }) {
   const st = useStatus(t.url, t.id);
