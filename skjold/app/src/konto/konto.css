@@ -17,6 +17,15 @@ input:focus { outline: none; border-color: var(--gull2) !important; }
 .puls { width: 8px; height: 8px; border-radius: 4px; background: var(--gull); animation: puls 1.2s ease-in-out infinite; display: inline-block; }
 @keyframes puls { 50% { opacity: .25; transform: scale(.7); } }
 button:disabled { opacity: .55; cursor: default; }
+/* Trykkfølelse: knappen krymper litt og blir lysere mens den holdes inne */
+button { transition: transform .12s ease, filter .12s ease, background-color .15s ease, opacity .15s ease; -webkit-tap-highlight-color: transparent; }
+button:not(:disabled):hover { filter: brightness(1.12); }
+button:not(:disabled):active { transform: scale(.95); filter: brightness(1.3); }
+button.jobber { cursor: progress; }
+button.jobber::before { content: ""; display: inline-block; width: 13px; height: 13px; margin-right: 8px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: snurr .7s linear infinite; vertical-align: -2px; }
+button.ferdig { background: #16301f !important; border-color: #2e6b45 !important; color: #8fe0a8 !important; }
+@keyframes snurr { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { button { transition: none; } button:not(:disabled):active { transform: none; } button.jobber::before { animation: none; } }
 
 /* ---------- Skjold Cloud-dashbordet ---------- */
 .cloud { min-height: 100vh; background: radial-gradient(1200px 600px at 15% -10%, rgba(240,196,106,.16), transparent 60%), radial-gradient(900px 600px at 100% 0%, rgba(59,111,216,.14), transparent 60%), var(--bg); }

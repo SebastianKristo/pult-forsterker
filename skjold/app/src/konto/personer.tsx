@@ -36,7 +36,8 @@ function Inviter({ d, ferdig }: { d: Svar; ferdig: (ok: boolean) => void }) {
         servere: Object.entries(sv).filter(([, v]) => v !== 'av').map(([id, v]) => ({ id, admin: v === 'admin' })),
         steder: Object.entries(st).filter(([, v]) => v).map(([id]) => id)
       }));
-    } catch (e) { setFeil((e as Error).message); } finally { setJobber(false); }
+      kjenn([10, 60, 18]);
+    } catch (e) { kjenn([30, 50, 30]); setFeil((e as Error).message); } finally { setJobber(false); }
   };
   const kopier = (t: string) => void navigator.clipboard?.writeText(t).then(() => visMelding('Lenken er kopiert'));
   return (
@@ -68,33 +69,46 @@ function Inviter({ d, ferdig }: { d: Svar; ferdig: (ok: boolean) => void }) {
           <textarea value={melding} onInput={(e) => setMelding(e.currentTarget.value)} placeholder="Melding (valgfritt), f.eks. «Her er bildene fra hytta»" rows={2} maxLength={500} style={S.felt + ';height:auto;padding:12px 14px'} />
           {!d.post && <span style={S.liten}>E-post fra Skjold er ikke satt opp. Du får en lenke du kan sende selv.</span>}
           {feil && <span style="color:#ff9a8a;font-size:13.5px">ⓘ {feil}</span>}
-          <div style="display:flex;gap:8px"><button onClick={() => void send()} disabled={!ok || jobber} style={S.gull}>{jobber ? 'Inviterer …' : d.post ? 'Send invitasjon' : 'Del og lag lenke'}</button><button onClick={() => ferdig(false)} style={S.knapp}>Avbryt</button></div>
+          <div style="display:flex;gap:8px"><button onClick={() => { kjenn(); void send(); }} disabled={!ok || jobber} class={jobber ? 'jobber' : ''} style={S.gull}>{jobber ? 'Inviterer …' : d.post ? 'Send invitasjon' : 'Del og lag lenke'}</button><button onClick={() => ferdig(false)} style={S.knapp}>Avbryt</button></div>
         </>}
       </div>
     </div>);
 }
 
+/** Kort vibrasjon der det finnes (Android); iOS Safari har ingen, der er det bare den synlige trykkfølelsen. */
+const kjenn = (ms: number | number[] = 12) => { try { navigator.vibrate?.(ms); } catch { /* ingen vibrasjon */ } };
+
 export function Personer({ start = false }: { start?: boolean }) {
   const [d, setD] = useState<Svar | null>(null), [inviter, setInviter] = useState(start), [feil, setFeil] = useState('');
+  // Hvilken knapp jobber eller er nettopp ferdig: «<epost>|send» / «<epost>|fjern»
+  const [jobber, setJobber] = useState(''), [ferdig, setFerdig] = useState('');
+  const vis = (n: string) => { setFerdig(n); setTimeout(() => setFerdig((x) => (x === n ? '' : x)), 2200); };
   const last = async () => { try { setD(await kall<Svar>('GET', '/api/hjem/konto/personer')); } catch (e) { setFeil((e as Error).message); } };
   useEffect(() => { void last(); }, []);
   const nyLenke = async (p: Person) => {
+    const n = p.epost + '|send';
+    kjenn(); setJobber(n);
     try {
       const r = await kall<Invitert>('POST', `/api/hjem/konto/personer/${encodeURIComponent(p.epost)}/invitasjon`);
+      setJobber(''); kjenn([10, 60, 18]); vis(n);
       if (r.sendt) visMelding('Ny invitasjon er sendt til ' + p.epost);
       else { void navigator.clipboard?.writeText(r.lenke); prompt('E-post er ikke satt opp. Send denne lenken selv (den er kopiert):', r.lenke); }
       await last();
-    } catch (e) { visMelding((e as Error).message); }
+    } catch (e) { setJobber(''); kjenn([30, 50, 30]); visMelding((e as Error).message); }
   };
   const fjern = async (p: Person) => {
+    kjenn();
     if (!confirm(`Fjerne ${p.navn || p.epost}? Personen mister tilgangen til alle tjenestene og hjemmene dine. Kontoen deres slettes ikke.`)) return;
-    try { await kall('DELETE', `/api/hjem/konto/personer/${encodeURIComponent(p.epost)}`); visMelding('Fjernet'); await last(); } catch (e) { visMelding((e as Error).message); }
+    setJobber(p.epost + '|fjern');
+    try { await kall('DELETE', `/api/hjem/konto/personer/${encodeURIComponent(p.epost)}`); kjenn([10, 60, 18]); visMelding('Fjernet ' + (p.navn || p.epost)); await last(); }
+    catch (e) { kjenn([30, 50, 30]); visMelding((e as Error).message); }
+    finally { setJobber(''); }
   };
   return (
     <div class="inn" style="display:flex;flex-direction:column;gap:18px">
       <div style="display:flex;align-items:flex-end;gap:14px;flex-wrap:wrap">
         <div style="flex:1;min-width:240px"><h1 style="margin:0;font-size:28px">Personer</h1><p style={S.liten}>Alle du deler tjenester og hjem med. Inviter nye personer her, så får de konto, tilgang og en e-post i ett steg.</p></div>
-        <button onClick={() => setInviter(true)} disabled={!d} style={S.gull}>+ Inviter person</button>
+        <button onClick={() => { kjenn(); setInviter(true); }} disabled={!d} style={S.gull}>+ Inviter person</button>
       </div>
       <div style={S.kort}>
         {feil && <span style="color:#ff9a8a;font-size:13.5px">ⓘ {feil}</span>}
@@ -108,8 +122,9 @@ export function Personer({ start = false }: { start?: boolean }) {
               <span style={S.liten}>{p.epost}</span><br />
               <span style={S.liten}>{[...p.servere.map((s) => s.name + (s.rolle === 'admin' ? ' (admin)' : '')), ...p.steder.map((s) => 'Hjem: ' + s.navn)].join(' · ') || 'Bare invitert'}</span>
             </span>
-            <button onClick={() => void nyLenke(p)} style={S.knapp + ';height:34px'}>{p.invitert ? 'Send på nytt' : 'Send invitasjon'}</button>
-            <button onClick={() => void fjern(p)} style={S.knapp + ';height:34px;color:#ff9a8a'}>Fjern</button>
+            <button onClick={() => void nyLenke(p)} disabled={!!jobber} class={jobber === p.epost + '|send' ? 'jobber' : ferdig === p.epost + '|send' ? 'ferdig' : ''} style={S.knapp + ';height:34px'}>
+              {jobber === p.epost + '|send' ? 'Sender …' : ferdig === p.epost + '|send' ? '✓ Sendt' : p.invitert ? 'Send på nytt' : 'Send invitasjon'}</button>
+            <button onClick={() => void fjern(p)} disabled={!!jobber} class={jobber === p.epost + '|fjern' ? 'jobber' : ''} style={S.knapp + ';height:34px;color:#ff9a8a'}>{jobber === p.epost + '|fjern' ? 'Fjerner …' : 'Fjern'}</button>
           </div>))}
       </div>
       <span style={S.liten}>Vil du endre hva én person har tilgang til, bruker du «Inviter person» med samme e-post (det legger til), eller «Del» på tjenesten i Skjold Cloud.</span>
