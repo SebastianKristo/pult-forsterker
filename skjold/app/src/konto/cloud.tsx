@@ -414,7 +414,8 @@ export function CloudDashbord({ konto, steder, admin, tilKonto }: { konto: Cloud
     ...(media ? [{ navn: 'Media', href: media.url, farge: '#b04a9a', ik: TYPER.medier!.ik, ny: true, logo: 'media' }] : []),
     ...(bilder ? [{ navn: 'Bilder', href: bilder.url, farge: '#e0705a', ik: TYPER.bilder!.ik, ny: true, logo: 'bilder' }] : []),
     ...(drive ? [{ navn: 'Drive', href: drive.url, farge: '#e0705a', ik: TYPER.filer!.ik, ny: true, logo: 'drive' }] : []),
-    ...(kontor ? [{ navn: 'Kontor', href: kontor.url, farge: '#c9913d', ik: TYPER.dokumenter!.ik, ny: true, logo: 'kontor' }] : []),
+    // Kontor-motoren (kontor.…) har ingen egen forside – den svarer bare «OK». Startvinduet ligger i Drive (/kontor/ny).
+    ...(kontor ? [{ navn: 'Kontor', href: drive ? drive.url.replace(/\/+$/, '') + '/kontor/ny' : kontor.url, farge: '#c9913d', ik: TYPER.dokumenter!.ik, ny: true, logo: 'kontor' }] : []),
     ...(stack ? [{ navn: 'Stack', href: stack.url, farge: '#e8c46a', ik: IK.grid, ny: true, logo: 'stack' }] : []),
     ...(skriv ? [{ navn: 'Skriv', href: skriv.url, farge: '#7a8cff', ik: TYPER.dokumenter!.ik, ny: true, logo: 'skriv' }] : []),
     ...(notat ? [{ navn: 'Notat', href: notat.url, farge: '#5fb3a1', ik: 'M5 4h14v16H5zM8 8h8M8 12h8M8 16h5', ny: true, logo: 'notat' }] : []),
