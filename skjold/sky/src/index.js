@@ -2831,6 +2831,9 @@ async function cloudApi(req, env, url) {
     const status = r.error === "authorization_pending" ? 428 : r.error === "slow_down" ? 429 : 400;
     return svar({ error: r.error }, status);
   }
+  // Auto-kobling mellom serverne på samme konto (naboer og tjenestetoken): egen blokk nederst i fila.
+  const nabo = /^\/api\/cloud\/servers\/(srv_[a-z0-9]+)\/(naboer|tjenestetoken)$/.exec(p);
+  if (nabo) return naboApi(req, env, iss, nabo[1], nabo[2], url);
   if (p === "/api/cloud/epost/del") return postDel(req, env, url, reg, svar);
   const m = /^\/api\/cloud\/servers\/(srv_[a-z0-9]+)(\/remote|\/members)?$/.exec(p);
   if (m) {
@@ -3415,4 +3418,82 @@ async function postApi(req, env, epost, rolle, url) {
     return r.sendt ? json({ ok: true, sendt: true }) : json({ feil: "E-posten ble ikke sendt: " + (r.melding || r.grunn), grunn: r.grunn }, 502);
   }
   return feil(404, "finnes ikke");
+}
+
+// ---------- Skjold Cloud: auto-kobling mellom serverne på samme konto ----------
+// Serverne som er koblet til samme Skjold-konto finner og stoler på hverandre uten nøkler eller adresser å skrive inn.
+//   GET  /api/cloud/servers/<id>/naboer[?kind=a,b]   de andre serverne på kontoen: id, type, navn, adresser, sist sett
+//   POST /api/cloud/servers/<id>/tjenestetoken       { til: <server_id>, scope } → kortlevd JWT (5 min) til den serveren
+// Begge krever serverens egen nøkkel (Basic server_id:server_secret). Ingen hemmeligheter i svarene.
+// Tokenet signeres med den samme ES256-nøkkelen som OIDC (JWKS på /.well-known/jwks.json), men kan ikke forveksles
+// med et OIDC-token: typ = "skjold-tjeneste" og aud = "skjold-server:<til>". Mottakeren sjekker signatur, iss, aud,
+// typ, utløp og scope (se docs/tjenestetoken.md i skjold-repoet).
+const TJENESTE_TOKEN_SEK = 300;
+const TJENESTE_TOKEN_PER_TIME = 240;      // per server (Backup spør høyst noen ganger i timen; Musikk-status hvert 30. s gjenbruker tokenet)
+const TJENESTE_TYP = "skjold-tjeneste";
+// Faste scopes: hvem som kan be om dem (fra) og hvem de gjelder (til). "*" = alle typer.
+const TJENESTE_SCOPES = {
+  "backup.les": { fra: ["skjold-backup"], til: "*", tekst: "lese status og databasekopier" },
+  "musikk.klynge": { fra: ["skjold-musikk"], til: ["skjold-musikk"], tekst: "klyngen i Skjold Musikk" },
+  "drive.snarvei": { fra: ["skjold-notat", "skjold-skriv"], til: ["skjold-drive"], tekst: "snarveier i Skjold Drive" },
+};
+const tjenesteScopeOk = (scope, fra, til) => {
+  const s = TJENESTE_SCOPES[scope];
+  return !!s && s.fra.includes(fra) && (s.til === "*" || s.til.includes(til));
+};
+/** 100.64.0.0/10 (Tailscale CGNAT) eller *.ts.net. */
+function tailscaleUrl(u) {
+  try {
+    const h = new URL(u).hostname;
+    const m = /^100\.(\d+)\.\d+\.\d+$/.exec(h);
+    return (m && +m[1] >= 64 && +m[1] <= 127) || /\.ts\.net$/i.test(h);
+  } catch { return false; }
+}
+function naboVisning(srv) {
+  const local = (srv.urls && srv.urls.local) || [];
+  return { id: srv.id, server_id: srv.id, kind: srv.kind, name: srv.name, navn: srv.name, produkt: SERVERTYPER[srv.kind]?.navn || srv.kind,
+    version: srv.version || "", urls: { remote: (srv.urls && srv.urls.remote) || "", local: local.filter((u) => !tailscaleUrl(u)), tailscale: local.filter(tailscaleUrl) },
+    sist_sett: srv.sist ? new Date(srv.sist * 1000).toISOString() : null };
+}
+async function naboApi(req, env, iss, id, hva, url) {
+  const reg = registerStub(env);
+  const svar = (data, status = 200) => json(data, status, { "cache-control": "no-store" });
+  const basic = /^Basic\s+(.+)$/i.exec(req.headers.get("authorization") || "");
+  let bid = "", hemmelighet = "";
+  try { [bid, hemmelighet] = basic ? atob(basic[1].trim()).split(":") : []; } catch { /* ugyldig */ }
+  const fra = (await (await intern(reg, "/cloud/server-hent", { id })).json()).server;
+  if (!fra || bid !== id || !hemmelighet || !likTid(await sha256hex(hemmelighet), fra.hemmelighet)) {
+    return new Response(JSON.stringify({ error: "invalid_client" }), { status: 401, headers: { "content-type": "application/json", "www-authenticate": 'Basic realm="Skjold Cloud"' } });
+  }
+  if ((await kontoRolle(env, fra.eier)).sperret) return svar({ error: "access_denied", error_description: "kontoen er sperret" }, 403);
+  const naa = Math.floor(Date.now() / 1000);
+  // «Sist sett»: serveren snakker med Skjold Cloud. Skrives høyst hvert 5. minutt.
+  if (!fra.sist || naa - fra.sist > 300) { fra.sist = naa; await intern(reg, "/cloud/server-lagre", { server: fra }); }
+  const alle = (await (await intern(reg, "/cloud/servere", { eier: fra.eier })).json()).servere.filter((x) => x.id !== fra.id);
+
+  if (hva === "naboer") {
+    if (req.method !== "GET") return svar({ error: "method_not_allowed" }, 405);
+    const kinds = String(url.searchParams.get("kind") || "").split(",").map((x) => x.trim()).filter(Boolean);
+    return svar({ servers: alle.filter((x) => !kinds.length || kinds.includes(x.kind)).map(naboVisning) });
+  }
+
+  if (req.method !== "POST") return svar({ error: "method_not_allowed" }, 405);
+  const b = await lesJson(req);
+  const scope = String(b.scope || "");
+  if (!TJENESTE_SCOPES[scope]) return svar({ error: "invalid_scope", error_description: "ukjent scope: " + scope.slice(0, 40) }, 400);
+  const til = alle.find((x) => x.id === String(b.til || ""));
+  // En server på en annen konto (eller som ikke finnes) ser lik ut: 404, så ingen kan prøve seg fram.
+  if (!til) return svar({ error: "unknown_server", error_description: "fant ikke serveren på kontoen din" }, 404);
+  if (!tjenesteScopeOk(scope, fra.kind, til.kind)) {
+    return svar({ error: "invalid_scope", error_description: `${SERVERTYPER[fra.kind]?.navn || fra.kind} kan ikke få «${scope}» til ${SERVERTYPER[til.kind]?.navn || til.kind}` }, 403);
+  }
+  const rl = await (await intern(reg, "/cloud/tell", { nokkel: "tt|" + fra.id, maks: TJENESTE_TOKEN_PER_TIME })).json();
+  if (!rl.ok) return svar({ error: "slow_down", error_description: "for mange tokens – prøv igjen om en time" }, 429);
+  const claims = { iss, aud: "skjold-server:" + til.id, sub: "skjold-server:" + fra.id, typ: TJENESTE_TYP, kind_fra: fra.kind, kind_til: til.kind,
+    konto: await oidcSub(env, fra.eier), scope, iat: naa, nbf: naa - 30, exp: naa + TJENESTE_TOKEN_SEK, jti: tilfeldig(16, ALFANUM) };
+  const token = await jwtLag(env, claims);
+  // Aktivitetsloggen til kontoen: én linje per par og scope i timen (ikke for hvert token).
+  const ny = await (await intern(reg, "/cloud/tell", { nokkel: "ttl|" + fra.id + "|" + til.id + "|" + scope, maks: 1 })).json();
+  if (ny.ok) await logg(env, "cloud_tjenestetoken", fra.eier, { tekst: `${fra.name} → ${til.name} (${scope})` });
+  return svar({ token, token_type: "Bearer", expires_in: TJENESTE_TOKEN_SEK, scope, aud: claims.aud, til: naboVisning(til) });
 }
