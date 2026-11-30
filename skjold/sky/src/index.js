@@ -2616,7 +2616,7 @@ async function cloudApi(req, env, url) {
       await alleFliser(env, tidligere, true);
     }
     const fjern = tunnelPa(env) && rolle.valhalla && !!TUNNEL_PREFIKS[info.kind] && !(b.remote && b.remote.enabled === false);
-    const { srv, svar: s2 } = await kobleServer(env, reg, iss, nokkel.eier, info, { fjern, navn, provFlere: !navn || !!tidligere });
+    const { srv, svar: s2 } = await kobleServer(env, reg, iss, nokkel.eier, info, { fjern, navn, provFlere: true });   // automatisk kobling skal ikke stoppe på et opptatt navn
     if (instans) { srv.instans = instans; await intern(reg, "/cloud/server-lagre", { server: srv }); }
     await intern(reg, "/cloud/autonokkel-brukt", { hash });
     await logg(env, "cloud_server_koblet", nokkel.eier, { ...kilde(req), tekst: info.name + " (automatisk, nøkkel «" + nokkel.navn + "»)" });
@@ -2775,7 +2775,10 @@ async function kobleServer(env, reg, iss, epost, d, valg = {}, tidligere = null)
     // Tjenesteeieren får det korte navnet (musikk.skjold-lab.com) når hen ikke har bedt om noe annet.
     const kandidater = !valg.navn && (await kontoRolle(env, epost)).eier ? [KORT] : [];
     kandidater.push(grunn);
-    if (valg.provFlere) for (let n = 2; n <= 5; n++) kandidater.push(grunn.slice(0, 27) + "-" + n);
+    // Er navnet det korte (f.eks. «backup» for Skjold Backup) og opptatt av en annen server hos samme eier, får den
+    // neste «sted-2», «sted-3» … (backup-sted-2.skjold-lab.com). Navnet kan byttes i Skjold Cloud etterpå.
+    const base = tunnelNavnInn(d.kind, grunn) === KORT ? "sted" : grunn.slice(0, 27);
+    if (valg.provFlere) for (let n = 2; n <= 5; n++) kandidater.push(base + "-" + n);
     for (const k of kandidater) {
       if (tunnelToken) break;
       try { tunnelToken = await fjerntilgangPa(env, reg, srv, k); srv.remote.feil = undefined; }
