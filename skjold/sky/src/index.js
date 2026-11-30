@@ -2529,7 +2529,7 @@ const KOBLE_SEK = 600, KOBLE_INTERVALL = 3, KOBLE_MAKS_PER_TIME = 20;
 const SERVERTYPER = { "skjold-media": { navn: "Skjold Media", type: "medier" }, "skjold-musikk": { navn: "Skjold Musikk", type: "musikk" },
   "skjold-skriv": { navn: "Skjold Skriv", type: "dokumenter" }, "skjold-notat": { navn: "Skjold Notat", type: "dokumenter" },
   "skjold-bilder": { navn: "Skjold Bilder", type: "bilder" }, "skjold-stack": { navn: "Skjold Stack", type: "homelab" },
-  "skjold-drive": { navn: "Skjold Drive", type: "filer" } };
+  "skjold-drive": { navn: "Skjold Drive", type: "filer" }, "skjold-backup": { navn: "Skjold Backup", type: "backup" } };
 const gyldigUrl = (u) => { try { const x = new URL(String(u)); return /^https?:$/.test(x.protocol) && !x.username && !x.password; } catch { return false; } };
 
 /** Rens det serveren melder om seg selv (start og oppdatering). Gir feiltekst eller verdiene. */
@@ -2854,7 +2854,7 @@ const tunnelPa = (env) => !!(env.CF_API_TOKEN && env.CF_ACCOUNT_ID);
 const tunnelSone = (env) => String(env.MEDIA_TUNNEL_ZONE || "skjold-lab.com").toLowerCase();
 /** Prefikset i adressen per tjeneste: media-<navn>, skriv-<navn> … Tjenester som ikke står her, får ikke tunnel. */
 const TUNNEL_PREFIKS = { "skjold-media": "media", "skjold-skriv": "skriv", "skjold-notat": "notat", "skjold-bilder": "bilder",
-  "skjold-musikk": "musikk", "skjold-stack": "stack", "skjold-drive": "drive" };
+  "skjold-musikk": "musikk", "skjold-stack": "stack", "skjold-drive": "drive", "skjold-backup": "backup" };
 const tunnelPrefiks = (kind) => TUNNEL_PREFIKS[kind] || "media";
 /** Det korte navnet («@»): bare prefikset, f.eks. musikk.skjold-lab.com. Forbeholdt tjenesteeieren (OWNER_EMAILS). */
 const KORT = "@";
