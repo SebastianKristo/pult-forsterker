@@ -9,10 +9,11 @@ import { kall, S, melding, visMelding } from './felles';
 import { Aktivitet, Avatar, BildeKutt, GodkjennHer, GodkjennVarsel, Nokler, Okter, harWebauthn, loggInnMedNokkel, type Nokkel } from './nye';
 import { VedlikeholdBanner, type Vedlikehold } from '../lib/vedlikehold';
 import { Apper, CloudDashbord } from './cloud';
+import { SendEpost } from './post';
 
 interface Meg { epost: string; valhalla: boolean; eier: boolean; tofa: boolean; tofaOk: boolean; vedlikehold?: Vedlikehold | null; som?: { admin: string; utloper: number } }
 interface Sted { id: string; navn: string; rolle: 'eier' | 'medlem'; enheter: number; online: number; medlemmer?: string[] }
-interface Konto { epost: string; navn: string; bilde: string; opprettet: number; tofa: { aktiv: boolean; kodeapp: boolean; reservekoderIgjen: number; passkeys: Nokkel[] }; steder: { id: string; navn: string }[]; sync: { del: string; storrelse: number; endret: number }[] }
+interface Konto { epost: string; navn: string; bilde: string; opprettet: number; varselInnlogging?: boolean; tofa: { aktiv: boolean; kodeapp: boolean; reservekoderIgjen: number; passkeys: Nokkel[] }; steder: { id: string; navn: string }[]; sync: { del: string; storrelse: number; endret: number }[] }
 
 const qs = new URLSearchParams(location.search);
 const dato = (t: number) => (t ? new Date(t * 1000).toLocaleDateString('nb-NO', { day: 'numeric', month: 'long', year: 'numeric' }) : '–');
@@ -108,6 +109,12 @@ function Sikkerhet({ k, last }: { k: Konto; last: () => void }) {
         </div>}
       </div>
       <Nokler liste={k.tofa.passkeys} last={last} />
+      <div style={S.kort}>
+        <span style="font-size:17px;font-weight:600">Varsler på e-post</span>
+        <div style={S.rad + ';border-top:none'}><span style="flex:1"><b>Ny innlogging</b><br /><span style={S.liten}>Få en e-post til {k.epost} når kontoen brukes fra en ny nettleser eller telefon.</span></span>
+          <button onClick={() => void kall('PATCH', '/api/hjem/konto', { varselInnlogging: k.varselInnlogging === false }).then(() => { visMelding(k.varselInnlogging === false ? 'Varselet er på' : 'Varselet er av'); last(); }).catch((e) => visMelding((e as Error).message))}
+            style={k.varselInnlogging === false ? S.gull : S.knapp}>{k.varselInnlogging === false ? 'Slå på' : 'Slå av'}</button></div>
+      </div>
       <Okter />
       <Aktivitet />
     </div>);
@@ -144,7 +151,8 @@ function App() {
     <CloudDashbord konto={k} steder={steder} admin={meg.valhalla} tilKonto={(s) => setSide(s)} />
     <GodkjennVarsel /><Melding t={msg} /></>);
   const fornavn = (k.navn || k.epost.split('@')[0] || '').split(' ')[0];
-  const MENY: [string, string, string][] = [['hjem', 'Oversikt', 'M3 11l9-7 9 7M5 10v10h14V10'], ['info', 'Personlig info', 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0'], ['sikkerhet', 'Sikkerhet', 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z'], ['deling', 'Hjem og deling', 'M4 10l8-6 8 6v10H4zM9 20v-6h6v6'], ['cloud', 'Skjold Cloud', 'M7 18h10a4 4 0 0 0 .5-7.97A6 6 0 0 0 6 9.5 4.25 4.25 0 0 0 7 18z'], ['apper', 'Tilkoblede apper', 'M14 10a4 4 0 1 0-3.9 4.9L8 17v3h3v-2h2l1.2-1.2A4 4 0 0 0 14 10zM15.5 8.5h.01'], ['data', 'Data og personvern', 'M4 6h16v12H4zM4 10h16']];
+  const MENY: [string, string, string][] = [['hjem', 'Oversikt', 'M3 11l9-7 9 7M5 10v10h14V10'], ['info', 'Personlig info', 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0'], ['sikkerhet', 'Sikkerhet', 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z'], ['deling', 'Hjem og deling', 'M4 10l8-6 8 6v10H4zM9 20v-6h6v6'], ['cloud', 'Skjold Cloud', 'M7 18h10a4 4 0 0 0 .5-7.97A6 6 0 0 0 6 9.5 4.25 4.25 0 0 0 7 18z'], ['apper', 'Tilkoblede apper', 'M14 10a4 4 0 1 0-3.9 4.9L8 17v3h3v-2h2l1.2-1.2A4 4 0 0 0 14 10zM15.5 8.5h.01'], ['data', 'Data og personvern', 'M4 6h16v12H4zM4 10h16'],
+    ...(meg.eier && !meg.som ? [['post', 'Send e-post', 'M4 6h16v12H4zM4 7l8 6 8-6'] as [string, string, string]] : [])];
   const lagHjem = async () => { try { await kall('POST', '/api/hjem/steder', { navn: nyttHjem.trim() || 'Hjem' }); setNyttHjem(''); visMelding('Hjemmet er laget'); await last(); } catch (e) { visMelding((e as Error).message); } };
   let innhold;
   if (side === 'velkommen') innhold = (
@@ -177,6 +185,7 @@ function App() {
     </div>);
   else if (side === 'sikkerhet') innhold = <Sikkerhet k={k} last={() => void last()} />;
   else if (side === 'apper') innhold = <Apper />;
+  else if (side === 'post' && meg.eier) innhold = <SendEpost />;
   else if (side === 'deling') innhold = (
     <div class="inn" style="display:flex;flex-direction:column;gap:18px">
       <div><h1 style="margin:0;font-size:28px">Hjem og deling</h1><p style={S.liten}>Hjemmene du eier eller er medlem av. Del et hjem i Skjold-appen eller web-UI-et (Skjold-hjem → hjemmet → Delt med).</p></div>
