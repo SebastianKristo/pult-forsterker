@@ -85,7 +85,7 @@ test("vanlig bruker: ingen fjerntilgang", async () => {
 
 test("Skjold Skriv får sin egen adresse: skriv-<navn>, og samme navn kan brukes av Media", async () => {
   const { side, svar } = await kobl("sjef@skjold.no", { fjern: "1", navn: "hytta" }, { kind: "skjold-skriv", name: "Skriv på Hytta", port: 8080 });
-  assert.match(side, /https:\/\/skriv-<input/);
+  assert.match(side, /const p="skriv"/);   // adressen vises mens man skriver
   assert.equal(svar.remote.enabled, true);
   assert.equal(svar.remote.hostname, "skriv-hytta.skjold-lab.com");
   assert.equal(svar.remote.url, "https://skriv-hytta.skjold-lab.com");
