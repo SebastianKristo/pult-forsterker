@@ -46,7 +46,7 @@ function logoFor(navn = ''): string | null {
 
 function Ikon({ type, px = 44, navn }: { type: string; px?: number; navn?: string }) {
   const logo = logoFor(navn);
-  if (logo) return <img src={'/logo/tjenester/' + logo + '.png'} alt="" width={px} height={px} style={`width:${px}px;height:${px}px;flex-shrink:0;border-radius:${px * 0.28}px;object-fit:cover;background:#141415`} />;
+  if (logo) return <img src={'/logo/tjenester/' + logo + '.png?v=4'} alt="" width={px} height={px} style={`width:${px}px;height:${px}px;flex-shrink:0;border-radius:${px * 0.28}px;object-fit:cover;background:#141415`} />;
   const t = TYPER[type] ?? TYPER.annet!;
   return <span style={`width:${px}px;height:${px}px;flex-shrink:0;border-radius:${px * 0.28}px;display:flex;align-items:center;justify-content:center;background:${t.farge}22;border:1px solid ${t.farge}55;color:${t.farge}`}>
     <svg width={px * 0.5} height={px * 0.5} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d={t.ik} /></svg></span>;
@@ -340,7 +340,7 @@ function Autokobling() {
 function App({ navn, href, farge, ik, ny = false, logo }: { navn: string; href: string; farge: string; ik: string; ny?: boolean; logo?: string }) {
   return (
     <a href={href} target={ny ? '_blank' : undefined} rel={ny ? 'noopener noreferrer' : undefined} class="ca">
-      {logo ? <img class="ca-ik" src={'/logo/tjenester/' + logo + '.png'} alt="" style="object-fit:cover;background:#141415" />
+      {logo ? <img class="ca-ik" src={'/logo/tjenester/' + logo + '.png?v=4'} alt="" style="object-fit:cover;background:#141415" />
         : <span class="ca-ik" style={`background:linear-gradient(145deg,${farge},${farge}aa)`}><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#0b0b0c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d={ik} /></svg></span>}
       <span class="ca-n">{navn}</span>
     </a>);
