@@ -35,7 +35,17 @@ const FORSLAG: [string, string, string][] = [
   ['Plex', 'medier', ':32400'], ['UniFi', 'nettverk', ''], ['Nextcloud', 'backup', ''],
 ];
 
-function Ikon({ type, px = 44 }: { type: string; px?: number }) {
+/** Logoen til en Skjold-tjeneste ut fra navnet (eller null for andre tjenester). */
+function logoFor(navn = ''): string | null {
+  const n = navn.toLowerCase();
+  for (const [re, l] of [[/musikk|klang/, 'musikk'], [/media/, 'media'], [/bilder/, 'bilder'], [/skriv|kobling/, 'skriv'], [/notat|marg/, 'notat'],
+    [/stack|labdeck/, 'stack'], [/hytte/, 'hytte'], [/skjold-hjem/, 'hjem']] as [RegExp, string][]) if (re.test(n)) return l;
+  return null;
+}
+
+function Ikon({ type, px = 44, navn }: { type: string; px?: number; navn?: string }) {
+  const logo = logoFor(navn);
+  if (logo) return <img src={'/logo/tjenester/' + logo + '.png'} alt="" width={px} height={px} style={`width:${px}px;height:${px}px;flex-shrink:0;border-radius:${px * 0.28}px;object-fit:cover;background:#141415`} />;
   const t = TYPER[type] ?? TYPER.annet!;
   return <span style={`width:${px}px;height:${px}px;flex-shrink:0;border-radius:${px * 0.28}px;display:flex;align-items:center;justify-content:center;background:${t.farge}22;border:1px solid ${t.farge}55;color:${t.farge}`}>
     <svg width={px * 0.5} height={px * 0.5} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d={t.ik} /></svg></span>;
@@ -63,7 +73,7 @@ function Flis({ t, skjold, rediger }: { t: Tjeneste; skjold: boolean; rediger?: 
   return (
     <div style={S.kort + ';flex-direction:row;align-items:center;gap:14px;padding:16px 18px;position:relative'}>
       <a href={t.url} target="_blank" rel="noopener noreferrer" style="position:absolute;inset:0;border-radius:20px" aria-label={'Åpne ' + t.navn} />
-      <Ikon type={t.type} />
+      <Ikon type={t.type} navn={t.navn} />
       <span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px">
         <b style="font-size:15.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{t.navn}</b>
         <span style={S.liten + ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis'}>{t.notat || vert(t.url)}</span>
@@ -329,7 +339,7 @@ function StatusRad({ t, skjold }: { t: Tjeneste; skjold: boolean }) {
   const farge = { sjekker: '#6b6b70', oppe: '#6fcf7f', nede: '#e8564a', lokal: '#8b8b86' }[st];
   return (
     <a href={t.url} target="_blank" rel="noopener noreferrer" class="cr">
-      <Ikon type={t.type} px={34} />
+      <Ikon type={t.type} px={34} navn={t.navn} />
       <span style="flex:1;min-width:0;display:flex;flex-direction:column"><b style="font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{t.navn}</b>
         <span style={S.liten + ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis'}>{[t.deltAv ? 'Delt av ' + t.deltAv : '', t.sted, t.notat || vert(t.url)].filter(Boolean).join(' · ')}</span></span>
       {skjold && <span class="mono" style="font-size:9.5px;letter-spacing:.08em;color:var(--gull)">SKJOLD-ID</span>}
