@@ -3821,7 +3821,7 @@ async function medlemsliste(env, srv, iss) {
     const c = await oidcClaims(env, x.epost, sub, iss, ["profile", "email"]);
     // quota_bytes bare når eieren har satt lagringsgrensen i Cloud (tall, eller null = ingen grense). Mangler feltet,
     // bestemmer serveren selv (Drive/Bilder lar en lokal grense stå).
-    const kv = x.rolle !== "owner" && Object.prototype.hasOwnProperty.call(x, "kvote") ? { quota_bytes: x.kvote ?? null } : {};
+    const kv = x.rolle === "owner" ? {} : typeof x.kvote === "number" ? { quota_bytes: x.kvote } : x.kvote === null && x.kvoteValgt ? { quota_bytes: null } : {};
     ut.push({ sub, name: c.name, email: x.epost, picture: c.picture || null, role: x.rolle, ...kv, added_at: new Date((x.lagtTil || srv.laget) * 1000).toISOString() });
   }
   return ut;
@@ -3892,9 +3892,13 @@ async function servereApi(req, env, epost, del, b) {
 /** Tjenestene med lagringsgrense per person (Drive og Bilder følger quota_bytes fra medlemslisten). */
 const MED_KVOTE = new Set(["skjold-drive", "skjold-bilder"]);
 const KVOTE_MAKS = 1024 ** 5;   // 1 PB
-/** kvote fra brukeren: undefined = ikke endre, null/0/"" = ingen grense, tall = byte. Gir {feil} ved ugyldig verdi. */
+/**
+ * kvote fra brukeren: undefined = ikke endre, "tjeneste" = ikke styrt fra Cloud (tjenesten bestemmer, en lokal grense
+ * blir stående), null/0/"" = ingen grense, tall = byte. Gir {feil} ved ugyldig verdi.
+ */
 function lesKvote(v) {
   if (v === undefined) return { kvote: undefined };
+  if (v === "tjeneste") return { kvote: "tjeneste" };
   if (v === null || v === "" || v === 0) return { kvote: null };
   const n = Math.round(Number(v));
   if (!Number.isFinite(n) || n < 100 * 1024 ** 2 || n > KVOTE_MAKS) return { feil: "lagringsgrensen må være mellom 100 MB og 1 PB" };
@@ -3910,13 +3914,16 @@ async function delServer(env, reg, epost, srv, hvem, admin, kvoteInn) {
   const rolle = admin ? "admin" : "member";
   const { kvote, feil: kf } = lesKvote(MED_KVOTE.has(srv.kind) ? kvoteInn : undefined);
   if (kf) return feil(400, kf);
-  const kv = kvote !== undefined ? { kvote } : {};
-  const uendret = gml && gml.rolle === rolle && (kvote === undefined || gml.kvote === kvote);
+  // kvoteValgt: «Ingen grense» er et bevisst valg (eldre oppføringer med kvote: null kom av en feil i tabellen og
+  // skal ikke overskrive en grense satt i tjenesten).
+  const kv = kvote !== undefined && kvote !== "tjeneste" ? { kvote, kvoteValgt: true } : {};
+  const uendret = gml && gml.rolle === rolle && (kvote === undefined || gml.kvote === kvote || (kvote === "tjeneste" && !("kvote" in gml)));
   if (uendret) return null;
-  srv.medlemmer = gml ? liste.map((x) => (x.epost === e ? { ...x, rolle, ...kv } : x)) : [...liste, { epost: e, rolle, ...kv, lagtTil: Math.floor(Date.now() / 1000) }];
+  const utenKvote = ({ kvote: _k, kvoteValgt: _v, ...x }) => x;   // «tjeneste»: Cloud slutter å styre grensen
+  srv.medlemmer = gml ? liste.map((x) => (x.epost === e ? { ...(kvote === "tjeneste" ? utenKvote(x) : x), rolle, ...kv } : x)) : [...liste, { epost: e, rolle, ...kv, lagtTil: Math.floor(Date.now() / 1000) }];
   await intern(reg, "/cloud/server-lagre", { server: srv });
   await cloudFlis(env, e, srv, false, srv.eier);
-  await logg(env, "cloud_deling", epost, { tekst: srv.name + " → " + e + (admin ? " (administrator)" : "") + (kvote !== undefined ? ", grense: " + (kvote ? Math.round(kvote / 1024 ** 3) + " GB" : "ingen") : "") });
+  await logg(env, "cloud_deling", epost, { tekst: srv.name + " → " + e + (admin ? " (administrator)" : "") + (kvote !== undefined ? ", grense: " + (kvote === "tjeneste" ? "styres i tjenesten" : kvote ? Math.round(kvote / 1024 ** 3) + " GB" : "ingen") : "") });
   return null;
 }
 async function fjernFraServer(env, reg, epost, srv, e) {
@@ -3980,7 +3987,7 @@ async function personerApi(req, env, epost, del, b, url) {
     const [sv, st, inv] = await Promise.all([servere(), eideSteder(env, epost), intern(reg, "/inv-liste", { av: epost }).then((r) => r.json())]);
     const p = new Map();
     const hent = (e) => { if (!p.has(e)) p.set(e, { epost: e, navn: "", servere: [], steder: [], invitert: null }); return p.get(e); };
-    for (const s of sv) for (const x of s.medlemmer || []) if (x.epost !== epost) hent(x.epost).servere.push({ id: s.id, name: s.name, kind: s.kind, rolle: x.rolle, kvote: x.kvote ?? null });
+    for (const s of sv) for (const x of s.medlemmer || []) if (x.epost !== epost) hent(x.epost).servere.push({ id: s.id, name: s.name, kind: s.kind, rolle: x.rolle, ...(typeof x.kvote === "number" || (x.kvote === null && x.kvoteValgt) ? { kvote: x.kvote } : {}) });
     for (const s of st) for (const e of s.medlemmer) if (e !== epost) hent(e).steder.push({ id: s.id, navn: s.navn });
     for (const x of inv.invitasjoner || []) if (x.epost !== epost) hent(x.epost).invitert = { laget: x.laget, utloper: x.exp };
     const personer = await Promise.all([...p.values()].slice(0, 200).map(async (x) => {
