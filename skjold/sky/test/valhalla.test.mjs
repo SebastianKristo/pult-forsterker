@@ -51,7 +51,7 @@ test("Valhalla: bare tjenesteeieren og admins; oversikt, kontoer, hjem, sperring
   await api(mf, "POST", "/api/valhalla/kontoer/ola%40test.no", "sjef@skjold.no", { admin: true });
   assert.equal((await api(mf, "GET", "/api/valhalla/oversikt", "ola@test.no")).status, 200);
   assert.equal((await api(mf, "POST", "/api/valhalla/kontoer/kari%40test.no", "ola@test.no", { admin: true })).status, 403);
-  assert.equal((await api(mf, "POST", "/api/valhalla/kontoer/sjef%40skjold.no", "ola@test.no", { sperret: true })).status, 400);
+  assert.equal((await api(mf, "POST", "/api/valhalla/kontoer/sjef%40skjold.no", "ola@test.no", { sperret: true })).status, 403);   // admins kan ikke endre tjenesteeieren
   // slett hjemmet fra Valhalla: borte for medlemmene
   assert.equal((await api(mf, "DELETE", `/api/valhalla/steder/${s.id}`, "sjef@skjold.no")).status, 200);
   assert.equal((await api(mf, "GET", "/api/hjem/steder", "ola@test.no")).data.length, 0);

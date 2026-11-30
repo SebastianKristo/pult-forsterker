@@ -11,6 +11,8 @@ ikke nås direkte. Kontrakten (API og meldingsformat) står i [`docs/SKJOLD_HJEM
 - Web-UI-et (`skjold/app`) legges ut som statiske filer fra `../app/dist` (bygges før deploy). Alt utenom `/api/*` og
   `/enhet/*` serveres derfra.
 - Durable Objects er SQLite-baserte (`new_sqlite_classes`) og virker på gratisplanen.
+- **Sikkerhet:** trusselmodell, vern mot gjetting (låsing per IP og konto), CSRF, sikkerhetshoder og det eieren må
+  sette opp i Cloudflare står i [`SIKKERHET.md`](SIKKERHET.md).
 
 ## Deling av hjem og Skjold Lab Valhalla
 
