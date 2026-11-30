@@ -2241,7 +2241,9 @@ function gyldigRedirect(u) {
   try { x = new URL(String(u || "")); } catch { return false; }
   if (x.hash || x.username || x.password) return false;
   if (x.protocol === "https:") return true;
-  if (x.protocol !== "http:") return false;
+  // Apper på mobil (RFC 8252 §7.1): eget skjema, enten Skjold-appens («skjoldbilder:», «skjold-musikk:») eller omvendt
+  // domene («no.kristo.skjold.bilder:»). Farlige skjemaer (javascript:, data:, file: …) avvises.
+  if (x.protocol !== "http:") return /^(skjold[a-z0-9+.-]*|[a-z][a-z0-9-]*(\.[a-z0-9-]+)+):$/.test(x.protocol);
   const h = x.hostname.replace(/^\[|\]$/g, "");
   return h === "localhost" || h === "::1" || /\.(local|lan|home\.arpa|internal)$/i.test(h) || /^127\./.test(h) || privatIp(h) || !h.includes(".");
 }

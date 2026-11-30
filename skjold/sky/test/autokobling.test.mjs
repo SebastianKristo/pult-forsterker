@@ -94,3 +94,10 @@ test("eieren bytter adressen i Skjold Cloud uten ny tunnel", async () => {
   assert.equal(tilbake.hostname, "bilder.skjold-lab.com");
   assert.equal((await api(mf, "PUT", "/api/hjem/konto/servere/" + r.data.server_id + "/adresse", "ola@test.no", { navn: "x-y-z" })).status, 404);
 });
+
+test("app-adresser (RFC 8252) godtas som redirect_uri, farlige skjemaer avvises", async () => {
+  const start = (r) => mf.dispatchFetch(B + "/api/cloud/pair/start", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ kind: "skjold-bilder", name: "Bilder", port: 2283, urls: { remote: "", local: [] }, redirect_uris: r }) });
+  assert.equal((await start(["skjoldbilder://auth", "no.kristo.skjold.bilder:/auth", "http://192.168.1.20:2283/api/auth/skjold/callback"])).status, 200);
+  for (const farlig of ["javascript:alert(1)", "data:text/html,x", "file:///etc/passwd", "vbscript:x"]) assert.equal((await start([farlig])).status, 400, farlig);
+});
