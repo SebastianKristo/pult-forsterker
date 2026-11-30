@@ -13,7 +13,7 @@ import { SendEpost } from './post';
 
 interface Meg { epost: string; valhalla: boolean; eier: boolean; tofa: boolean; tofaOk: boolean; vedlikehold?: Vedlikehold | null; som?: { admin: string; utloper: number } }
 interface Sted { id: string; navn: string; rolle: 'eier' | 'medlem'; enheter: number; online: number; medlemmer?: string[] }
-interface Konto { epost: string; navn: string; bilde: string; opprettet: number; varselInnlogging?: boolean; tofa: { aktiv: boolean; kodeapp: boolean; reservekoderIgjen: number; passkeys: Nokkel[] }; steder: { id: string; navn: string }[]; sync: { del: string; storrelse: number; endret: number }[] }
+interface Konto { epost: string; navn: string; bilde: string; opprettet: number; varselInnlogging?: boolean; tofa: { aktiv: boolean; kodeapp: boolean; reservekoderIgjen: number; passkeys: Nokkel[] }; steder: { id: string; navn: string }[]; sync: { del: string; storrelse: number; endret: number }[]; passkeyRot?: string | null }
 
 const qs = new URLSearchParams(location.search);
 const dato = (t: number) => (t ? new Date(t * 1000).toLocaleDateString('nb-NO', { day: 'numeric', month: 'long', year: 'numeric' }) : '–');
@@ -108,7 +108,7 @@ function Sikkerhet({ k, last }: { k: Konto; last: () => void }) {
           <div style="display:flex;gap:8px"><button onClick={() => { void navigator.clipboard?.writeText(koder.join('\n')); visMelding('Kopiert'); }} style={S.knapp}>Kopier</button><button onClick={() => window.print()} style={S.knapp}>Skriv ut</button><button onClick={() => setKoder(null)} style={S.gull}>Jeg har tatt vare på dem</button></div>
         </div>}
       </div>
-      <Nokler liste={k.tofa.passkeys} last={last} />
+      <Nokler liste={k.tofa.passkeys} last={last} rot={k.passkeyRot} />
       <div style={S.kort}>
         <span style="font-size:17px;font-weight:600">Varsler på e-post</span>
         <div style={S.rad + ';border-top:none'}><span style="flex:1"><b>Ny innlogging</b><br /><span style={S.liten}>Få en e-post til {k.epost} når kontoen brukes fra en ny nettleser eller telefon.</span></span>
@@ -142,7 +142,7 @@ function App() {
   useEffect(() => { if (!vh?.aktiv) return; const id = setInterval(() => void last(), 30000); return () => clearInterval(id); }, [vh?.aktiv]);
   const lagreBilde = async (bilde: string) => { setKutt(null); try { await kall('PATCH', '/api/hjem/konto', { bilde }); visMelding('Profilbildet er lagret'); await last(); } catch (e) { visMelding((e as Error).message); } };
   const velgBilde = () => { const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*'; i.onchange = () => { if (i.files?.[0]) setKutt(i.files[0]); }; i.click(); };
-  if (feil) return <div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:20px;text-align:center"><Logo k={1.3} /><h1 style="margin:8px 0 0">Skjold-konto</h1><p style={S.liten}>{feil}</p><a href="/" style={S.gull + ';display:inline-flex;align-items:center;text-decoration:none'}>Logg inn</a></div>;
+  if (feil) return <div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:20px;text-align:center"><Logo k={1.3} /><h1 style="margin:8px 0 0">Skjold-konto</h1><p style={S.liten}>{feil}</p><a href={'/inn?neste=' + encodeURIComponent(location.pathname + location.search)} style={S.gull + ';display:inline-flex;align-items:center;text-decoration:none'}>Logg inn</a></div>;
   if (meg?.tofa && !meg.tofaOk) return <Bekreft ferdig={() => void last()} v={vh} />;
   if (vh?.aktiv && !k) return <div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:20px"><Logo k={1.3} /><div style="max-width:560px;width:100%"><VedlikeholdBanner v={vh} /></div></div>;
   if (!meg || !k) return <div style="min-height:100vh;display:flex;align-items:center;justify-content:center"><Logo k={1.3} /></div>;

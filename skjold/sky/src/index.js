@@ -138,8 +138,14 @@ export async function verifiserAccess(req, env) {
   return epost || null;
 }
 
-/** Hvem er brukeren? Access-JWT når ACCESS_TEAM_DOMAIN + ACCESS_AUD er satt; ellers bare med DEV_INSECURE=1. */
+/**
+ * Hvem er brukeren? Først Access (e-postkoden), så Skjold-innloggingen med universell passkey (__Host-skjold_id).
+ * Access-JWT når ACCESS_TEAM_DOMAIN + ACCESS_AUD er satt; ellers bare med DEV_INSECURE=1.
+ */
 async function bruker(req, env) {
+  return (await accessBruker(req, env)) || (await idBruker(req, env));
+}
+async function accessBruker(req, env) {
   if (env.ACCESS_TEAM_DOMAIN && env.ACCESS_AUD) {
     try {
       return await verifiserAccess(req, env);
@@ -270,7 +276,19 @@ export default {
       return json(vh.aktiv ? vh : { aktiv: false }, 200, { "access-control-allow-origin": "*" });
     }
 
-    // --- «Logg inn med Skjold» (OIDC). /oauth/authorize krever Access-innlogging; resten kalles server-til-server ---
+    // --- innlogging med universell passkey, uten e-postkode (/inn og /api/inn/ slipper forbi Access) ---
+    if (p === "/inn" || p === "/inn/") {
+      const neste = tryggNeste(url.searchParams.get("neste"));
+      if (await bruker(req, env)) return new Response(null, { status: 302, headers: { location: neste, "cache-control": "no-store" } });
+      return html(innSide({ tittel: "Logg inn på Skjold", tekst: "Med passkeyen din, eller med en engangskode på e-post.", neste, auto: url.searchParams.get("passkey") === "1", epostLenke: "/epost-inn?neste=" + encodeURIComponent(neste) }));
+    }
+    if (p.startsWith("/api/inn/")) return innApi(req, env, url, ctx);
+    // E-postkoden (Access): denne stien ligger alltid bak Access, også om resten slipper forbi
+    if (p === "/epost-inn") {
+      if (!(await accessBruker(req, env))) return feilside("Innlogging med e-postkode er ikke satt opp her (Cloudflare Access).", 401);
+      return new Response(null, { status: 302, headers: { location: tryggNeste(url.searchParams.get("neste")), "cache-control": "no-store" } });
+    }
+    // --- «Logg inn med Skjold» (OIDC). /oauth/authorize: Access eller passkey; resten kalles server-til-server ---
     if (p.startsWith("/.well-known/") || p.startsWith("/oauth/")) return oidc(req, env, url, ctx);
     // --- Skjold Cloud-dashbordet ligger på kontosiden ---
     if (p === "/cloud" || p === "/cloud/") return new Response(null, { status: 302, headers: { location: "/konto/?side=cloud" } });
@@ -431,8 +449,130 @@ async function oktBekreftet(env, epost, okt, metode) {
   OKT_CACHE.delete(epost + "|" + okt.sid);
   await logg(env, "bekreftet", epost, { tekst: metode });
 }
-const rpId = (url) => url.hostname;
-const opphav = (url) => url.origin;
+// ---------- Passkeys: én universell passkey for hele Skjold ----------
+// rpId er hoveddomenet (PASSKEY_RP_ID, f.eks. skjold-lab.com) når Cloud ligger under det. Da virker samme passkey på
+// hjem., og «Logg inn med Skjold» gir den til alle tjenestene (Drive, Bilder, Media …). Ellers vertsnavnet, som før.
+// Eldre nøkler har ingen lagret rpId: de ble laget med vertsnavnet og sjekkes mot det.
+export function passkeyRp(env, url) {
+  const rot = String(env.PASSKEY_RP_ID || "").trim().toLowerCase().replace(/^\.+|\.+$/g, "");
+  const h = url.hostname.toLowerCase();
+  return rot && (h === rot || h.endsWith("." + rot)) ? rot : h;
+}
+/** Opphavene Cloud godtar i en passkey-signatur: Cloud selv, og ellers bare de som står i PASSKEY_ORIGINS (https). */
+const passkeyOpphav = (env, url) => [url.origin, ...String(env.PASSKEY_ORIGINS || "").split(/[,\s]+/).filter((o) => /^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(o))];
+/**
+ * Er opphavet i signaturen lov for denne rpId-en? Det må stå i listen over Cloud sine egne opphav OG ligge på rpId-en
+ * eller et underdomene av den. Et vilkårlig underdomene av skjold-lab.com godtas ALDRI: Skjold Cloud deler ut
+ * underdomener (fjerntilgang) til andres servere, og de kan be nettleseren om en signatur med samme rpId.
+ */
+export function opphavTillatt(opphavet, rpId, egne) {
+  if (typeof opphavet !== "string" || !egne.includes(opphavet)) return false;
+  let h;
+  try { h = new URL(opphavet).hostname.toLowerCase(); } catch { return false; }
+  const rp = String(rpId || "").toLowerCase();
+  return !!rp && (h === rp || h.endsWith("." + rp));
+}
+/** Det Konto-objektet trenger for å sjekke en passkey: rpId for nye nøkler, vertsnavnet (eldre) og godkjente opphav. */
+const pkRamme = (env, url) => ({ rpId: passkeyRp(env, url), vert: url.hostname.toLowerCase(), egne: passkeyOpphav(env, url) });
+/** Bare feltene fra nettleseren som skal videre til Konto-objektet (aldri utfordringen eller rammen). */
+const pkSvar = (b) => ({ id: String(b.id || ""), clientDataJSON: String(b.clientDataJSON || ""), authenticatorData: String(b.authenticatorData || ""), signature: String(b.signature || "") });
+
+// ---------- Innlogging med passkey, uten e-postkode (Access) ----------
+// Den universelle passkeyen er to faktorer (enheten + Face ID/Touch ID/PIN), så den gir en bekreftet Skjold-økt med en
+// gang. Identiteten ligger i en egen signert cookie, __Host-skjold_id (kan ikke settes av underdomener), knyttet til
+// økten: «Logg ut» og «Logg ut overalt» stopper den innen ett minutt. Varer 30 dager, så passkey igjen (ett trykk).
+// Stiene /inn, /api/inn/ og /oauth/authorize må slippe forbi Access (se README «Universell passkey»).
+const ID_COOKIE = "__Host-skjold_id";
+const ID_DAGER = 30;
+const INN_MAKS_PER_TIME = 60;   // passkey-forsøk per IP i timen
+async function idCookie(env, epost, sid) {
+  const exp = Math.floor(Date.now() / 1000) + ID_DAGER * 86400;
+  const e = b64url(new TextEncoder().encode(epost));
+  return `${ID_COOKIE}=${e}.${sid}.${exp}.${await oktSign(env, "id|" + epost + "|" + sid + "|" + exp)}; Path=/; Max-Age=${ID_DAGER * 86400}; HttpOnly; Secure; SameSite=Lax`;
+}
+async function idBruker(req, env) {
+  const c = cookie(req, ID_COOKIE);
+  if (!c) return null;
+  const [e, sid, exp, sig] = c.split(".");
+  if (!e || !sid || !sig || !(Number(exp) > Date.now() / 1000)) return null;
+  let epost;
+  try { epost = new TextDecoder().decode(fraB64url(e)); } catch { return null; }
+  if (!gyldigEpost(epost) || !likTid(sig, await oktSign(env, "id|" + epost + "|" + sid + "|" + exp))) return null;
+  // økten må finnes og være bekreftet
+  const n = epost + "|" + sid, hit = OKT_CACHE.get(n);
+  if (hit && Date.now() - hit.t < 60000) return hit.bekreftet ? epost : null;
+  const r = await (await intern(kontoStub(env, epost), "/okt/sjekk", { sid })).json();
+  if (!r.finnes) return null;
+  OKT_CACHE.set(n, { t: Date.now(), bekreftet: r.bekreftet });
+  return r.bekreftet ? epost : null;
+}
+/** Bare stier på Cloud selv (ingen åpen videresending): /konto/, /oauth/authorize?…, /koble … */
+function tryggNeste(n, standard = "/konto/") {
+  const x = String(n || "");
+  return x.startsWith("/") && !x.startsWith("//") && !x.includes("\\") && !/[\u0000-\u001f]/.test(x) && x.length < 4000 ? x : standard;
+}
+
+/**
+ *   POST /api/inn/passkey/start  → {challenge, rpId, timeout, userVerification: "required", allowCredentials: []}
+ *   POST /api/inn/passkey        {id, clientDataJSON, authenticatorData, signature, userHandle?} → {ok, epost}
+ *                                 + Set-Cookie: skjold_okt (bekreftet) og __Host-skjold_id
+ * Nøkkelen finnes fra credential-id (oppdagbar passkey), så brukeren trenger ikke skrive e-posten.
+ */
+async function innApi(req, env, url, ctx) {
+  const p = url.pathname, reg = registerStub(env);
+  if (req.method !== "POST") return feil(405, "bruk POST");
+  // Bare fra Cloud sine egne sider (hindrer at et annet nettsted logger deg inn på sin egen konto)
+  if (req.headers.get("origin") !== url.origin) return feil(403, "feil opphav");
+  const ip = await sha256hex("skjold-ip:" + (req.headers.get("cf-connecting-ip") || "lokal"));
+  const rl = await (await intern(reg, "/cloud/tell", { nokkel: "pi|" + ip, maks: INN_MAKS_PER_TIME })).json();
+  if (!rl.ok) return feil(429, "for mange forsøk – prøv igjen om en time");
+  if (p === "/api/inn/passkey/start") {
+    const utf = b64url(crypto.getRandomValues(new Uint8Array(32)));
+    await intern(reg, "/pk-utf-ny", { utf });
+    return json({ challenge: utf, rpId: passkeyRp(env, url), timeout: 60000, userVerification: "required", allowCredentials: [] });
+  }
+  if (p !== "/api/inn/passkey") return feil(404, "finnes ikke");
+  const b = await lesJson(req), svar = pkSvar(b);
+  const utf = utfordringI(svar.clientDataJSON);
+  if (!/^[A-Za-z0-9_-]{43}$/.test(utf) || !(await (await intern(reg, "/pk-utf-bruk", { utf })).json()).ok) return feil(400, "utfordringen er utløpt – prøv igjen");
+  const { epost } = await (await intern(reg, "/pk-hent", { id: svar.id })).json();
+  if (!epost) { await logg(env, "passkey_inn_feil", "", { ...kilde(req), tekst: "ukjent passkey" }); return feil(401, "Skjold kjenner ikke denne passkeyen. Lag en universell passkey under Sikkerhet på Skjold-kontoen først."); }
+  // userHandle (user.id fra registreringen) må høre til samme konto, når nettleseren sender den
+  if (b.userHandle && String(b.userHandle) !== b64url((await sha256(new TextEncoder().encode(epost))).slice(0, 16))) return feil(401, "passkeyen hører til en annen konto");
+  const rolle = await kontoRolle(env, epost);
+  if (rolle.sperret) { await logg(env, "sperret_forsok", epost, { ...kilde(req), tekst: "passkey" }); return feil(403, "kontoen er sperret – kontakt Skjold Lab"); }
+  const r = await intern(kontoStub(env, epost), "/konto/passkey/verifiser", { ...svar, utf, ...pkRamme(env, url) });
+  if (!r.ok) { await logg(env, "bekreft_feil", epost, { ...kilde(req), tekst: "passkey avvist (uten e-post)" }); return r; }
+  // Er nettleseren allerede logget inn med e-postkoden (Access) som en annen konto, blandes de ikke
+  const fra = await accessBruker(req, env);
+  if (fra && fra !== epost) return feil(409, "passkeyen hører til en annen Skjold-konto enn den du er logget inn med");
+  const okt = await hentOkt(req, env, epost, rolle, ctx);
+  await oktBekreftet(env, epost, okt, "universell passkey");
+  const h = new Headers({ "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  h.append("set-cookie", okt.cookie || (await oktCookie(env, epost, okt.sid)));
+  h.append("set-cookie", await idCookie(env, epost, okt.sid));
+  return new Response(JSON.stringify({ ok: true, epost }), { status: 200, headers: h });
+}
+
+/** Innloggingssiden for passkey (uten Access). `auto`: start passkeyen med en gang (appene ber om det med login_hint=passkey). */
+function innSide({ tittel, tekst, neste, auto, epostLenke, merke = "SKJOLD CLOUD" }) {
+  const js = `const N=${JSON.stringify(neste).replace(/</g, "\\u003c")},A=${auto ? 1 : 0};
+const u=(b)=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');
+const f=(s)=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'==='.slice((s.length+3)%4)),(c)=>c.charCodeAt(0));
+const k=document.getElementById('pk'),m=document.getElementById('f');
+async function inn(){k.disabled=true;m.textContent='';try{
+const p=(s,b)=>fetch(s,{method:'POST',headers:{'content-type':'application/json'},credentials:'same-origin',body:JSON.stringify(b)}).then(async(r)=>{const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.feil||'Innloggingen virket ikke');return j;});
+const o=await p('/api/inn/passkey/start',{});
+const c=await navigator.credentials.get({publicKey:{challenge:f(o.challenge),rpId:o.rpId,timeout:o.timeout,userVerification:'required',allowCredentials:[]}});
+if(!c)throw new Error('Avbrutt');const r=c.response;
+await p('/api/inn/passkey',{id:c.id,clientDataJSON:u(r.clientDataJSON),authenticatorData:u(r.authenticatorData),signature:u(r.signature),userHandle:r.userHandle?u(r.userHandle):''});
+location.replace(N);}catch(e){m.textContent=e.name==='NotAllowedError'?'Avbrutt. Trykk på knappen for å prøve igjen.':e.message;k.disabled=false;}}
+k.onclick=inn;if(!window.PublicKeyCredential){k.disabled=true;m.textContent='Nettleseren støtter ikke passkeys.';}else if(A)inn();`;
+  return side(tittel, `<span class="m">${esc(merke)}</span><h1>${esc(tittel)}</h1><p>${tekst}</p>
+<button class="g" id="pk">Logg inn med passkey</button>${epostLenke ? `<a class="b" href="${esc(epostLenke)}">Logg inn med e-postkode</a>` : ""}
+<small id="f" style="color:#ff9a8a"></small><small>Passkeyen låses opp med Face ID, Touch ID, fingeren eller PIN. Den samme passkeyen virker i alle Skjold-tjenestene.</small>
+<script>${js}</script>`);
+}
 
 /** Bekreftelse av en ny økt: kode (TOTP/reserve), passkey/sikkerhetsnøkkel, eller godkjenning fra en innlogget enhet. */
 async function bekreftApi(req, env, epost, url, okt) {
@@ -443,10 +583,11 @@ async function bekreftApi(req, env, epost, url, okt) {
     await oktBekreftet(env, epost, okt, "kode");
     return json({ ok: true });
   }
-  if (p === "/passkey/login-start") return intern(k, "/konto/passkey/login-start", { rpId: rpId(url) });
+  if (p === "/passkey/login-start") return intern(k, "/konto/passkey/login-start", pkRamme(env, url));
   if (p === "/passkey/login") {
-    const r = await intern(k, "/konto/passkey/login", { ...b, rpId: rpId(url), opphav: opphav(url) });
+    const r = await intern(k, "/konto/passkey/login", { ...pkSvar(b), ...pkRamme(env, url) });
     if (!r.ok) { await logg(env, "bekreft_feil", epost, { ...kilde(req), tekst: "passkey avvist" }); return r; }
+    await intern(registerStub(env), "/pk-sett", { id: (await r.json()).id, epost });   // eldre nøkler kommer i oppslaget også
     await oktBekreftet(env, epost, okt, "passkey");
     return json({ ok: true });
   }
@@ -468,7 +609,8 @@ async function kontoApi(req, env, epost, url, okt) {
     const info = await (await intern(k, "/konto/info", { epost })).json();
     const { steder } = await (await intern(k, "/liste")).json();
     const sync = await (await intern(k, "/sync/oversikt", {})).json();
-    return json({ ...info, epost, steder, sync: sync.deler || [] });
+    const rp = passkeyRp(env, url);   // universelle passkeys: rpId-en nye nøkler får (null når den bare er vertsnavnet)
+    return json({ ...info, epost, steder, sync: sync.deler || [], passkeyRot: rp !== url.hostname.toLowerCase() ? rp : null });
   }
   if (del === "/" && m === "PATCH") {
     if (b.bilde !== undefined && b.bilde !== "" && !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(String(b.bilde))) return feil(400, "ugyldig bilde");
@@ -524,17 +666,20 @@ async function kontoApi(req, env, epost, url, okt) {
     return json(svar);
   }
   // passkeys og sikkerhetsnøkler (WebAuthn)
-  if (del === "/passkey/start" && m === "POST") return intern(k, "/konto/passkey/start", { epost, rpId: rpId(url), type: b.type });
+  if (del === "/passkey/start" && m === "POST") return intern(k, "/konto/passkey/start", { epost, ...pkRamme(env, url), type: b.type });
   if (del === "/passkey/registrer" && m === "POST") {
-    const r = await intern(k, "/konto/passkey/registrer", { ...b, rpId: rpId(url), opphav: opphav(url) });
+    const r = await intern(k, "/konto/passkey/registrer", { clientDataJSON: String(b.clientDataJSON || ""), attestationObject: String(b.attestationObject || ""), navn: b.navn, ...pkRamme(env, url) });
     if (!r.ok) return r;
     const svar = await r.json(); await tofaFlagg(svar);
+    await intern(reg, "/pk-sett", { id: svar.ny, epost });   // oppslaget for innlogging med passkey uten e-post
     await logg(env, "passkey_ny", epost, { tekst: String(b.navn || "") });
     return json(svar);
   }
   if (del.startsWith("/passkey/") && m === "DELETE") {
-    const r = await intern(k, "/konto/passkey/slett", { id: decodeURIComponent(del.slice(9)) });
+    const id = decodeURIComponent(del.slice(9));
+    const r = await intern(k, "/konto/passkey/slett", { id });
     if (!r.ok) return r;
+    await intern(reg, "/pk-slett", { id, epost });
     const svar = await r.json(); await tofaFlagg(svar);
     await logg(env, "passkey_fjernet", epost);
     return json(svar);
@@ -646,12 +791,33 @@ function derTilRaa(der) {
 }
 async function sha256(bytes) { return new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)); }
 const likeBytes = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
-/** Sjekk clientDataJSON: type, utfordring og opphav. */
-function sjekkKlient(cdj, type, utfordring, opphavet) {
+/** Sjekk clientDataJSON: type, utfordring og opphav (se opphavTillatt). */
+function sjekkKlient(cdj, type, utfordring, rp, egne) {
   const c = JSON.parse(new TextDecoder().decode(cdj));
   if (c.type !== type) throw new Error("feil type");
-  if (c.challenge !== utfordring) throw new Error("feil utfordring");
-  if (c.origin !== opphavet) throw new Error("feil opphav: " + c.origin);
+  if (typeof utfordring !== "string" || !utfordring || c.challenge !== utfordring) throw new Error("feil utfordring");
+  if (c.crossOrigin === true) throw new Error("ikke tillatt i en ramme fra et annet nettsted");
+  if (!opphavTillatt(c.origin, rp, Array.isArray(egne) ? egne : [egne])) throw new Error("feil opphav: " + c.origin);
+}
+/** Utfordringen i clientDataJSON (for innlogging uten e-post, der utfordringen ligger i registeret). */
+function utfordringI(cdjB64) {
+  try { return String(JSON.parse(new TextDecoder().decode(fraB64url(cdjB64))).challenge || ""); } catch { return ""; }
+}
+/** Sjekk en passkey-signatur (webauthn.get) mot nøkkelen n. Gir authenticatorData. Kaster ved feil. */
+async function sjekkPaastand(n, b, utf, rp, egne, krevUv) {
+  const cdj = fraB64url(b.clientDataJSON), adB = fraB64url(b.authenticatorData), sig = fraB64url(b.signature);
+  sjekkKlient(cdj, "webauthn.get", utf, rp, egne);
+  const ad = lesAuthData(adB);
+  if (!likeBytes(ad.rpIdHash, await sha256(new TextEncoder().encode(rp)))) throw new Error("feil rpId");
+  if (!ad.up) throw new Error("mangler brukerbekreftelse");
+  if (krevUv && !ad.uv) throw new Error("passkeyen må låses opp med Face ID, Touch ID, fingeren eller PIN");
+  const data = new Uint8Array([...adB, ...(await sha256(cdj))]);
+  const ok = n.alg === -7
+    ? await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, await crypto.subtle.importKey("jwk", n.jwk, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]), derTilRaa(sig), data)
+    : await crypto.subtle.verify({ name: "RSASSA-PKCS1-v1_5" }, await crypto.subtle.importKey("jwk", n.jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]), sig, data);
+  if (!ok) throw new Error("ugyldig signatur");
+  if (ad.teller && n.teller && ad.teller <= n.teller) throw new Error("telleren gikk ikke opp – mulig kopiert nøkkel");
+  return ad;
 }
 
 /** Hendelsesloggen i Valhalla (registeret): hvem gjorde hva, når og hvorfra. Feil i loggingen stopper aldri handlingen. */
@@ -993,7 +1159,7 @@ Konto.prototype.konto = async function (sti, b) {
     return "feil";
   };
   const svarFeil = (r) => (r === "låst" ? feil(429, "for mange feil koder – prøv igjen om 15 minutter") : feil(401, "feil kode"));
-  const nokkelListe = () => nokler.map((n) => ({ id: n.id, navn: n.navn, type: n.type, opprettet: n.opprettet, sist: n.sist || null }));
+  const nokkelListe = () => nokler.map((n) => ({ id: n.id, navn: n.navn, type: n.type, opprettet: n.opprettet, sist: n.sist || null, rpId: n.rpId || null }));
   if (sti === "/info") {
     if (!(await st.get("profil"))) await st.put("profil", profil);
     return json({ navn: profil.navn, bilde: profil.bilde || "", opprettet: profil.opprettet, varselInnlogging: profil.varselInnlogging !== false,
@@ -1040,62 +1206,65 @@ Konto.prototype.konto = async function (sti, b) {
     t.aktiv = false; delete t.hemmelighet; t.backup = []; await lagreT(); await st.delete("passkeys");
     return json({ aktiv: false, tofaAktiv: false });
   }
-  // --- passkeys / sikkerhetsnøkler (WebAuthn)
+  // --- passkeys / sikkerhetsnøkler (WebAuthn). Hver nøkkel husker rpId-en sin (universell = hoveddomenet).
+  // b.rpId: rpId for nye nøkler og innlogging (hoveddomenet eller vertsnavnet); b.vert: vertsnavnet (eldre nøkler);
+  // b.egne: opphavene Cloud godtar. Kalles bare fra Workeren (intern), aldri direkte fra nettleseren.
+  const nokkelRp = (n) => n.rpId || b.vert;
   if (sti === "/passkey/start") {
     const utf = b64url(crypto.getRandomValues(new Uint8Array(32)));
-    await st.put("webauthn", { utf, t: naa, type: b.type === "nokkel" ? "nokkel" : "passkey" });
+    await st.put("webauthn", { utf, t: naa, type: b.type === "nokkel" ? "nokkel" : "passkey", rpId: b.rpId });
     const brukerId = b64url((await sha256(new TextEncoder().encode(String(b.epost)))).slice(0, 16));
     return json({ challenge: utf, rp: { name: "Skjold", id: b.rpId }, user: { id: brukerId, name: b.epost, displayName: profil.navn || b.epost },
       pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }], timeout: 60000, attestation: "none",
-      excludeCredentials: nokler.map((n) => ({ type: "public-key", id: n.id })),
+      excludeCredentials: nokler.filter((n) => nokkelRp(n) === b.rpId).map((n) => ({ type: "public-key", id: n.id })),
       authenticatorSelection: b.type === "nokkel" ? { authenticatorAttachment: "cross-platform", residentKey: "discouraged", userVerification: "discouraged" }
-        : { residentKey: "preferred", userVerification: "preferred" } });
+        : { residentKey: "required", requireResidentKey: true, userVerification: "required" } });
   }
   if (sti === "/passkey/registrer") {
     const w = await st.get("webauthn");
     if (!w || naa - w.t > 300) return feil(400, "utfordringen er utløpt – prøv igjen");
     await st.delete("webauthn");
+    const rp = w.rpId || b.vert;
     try {
       const cdj = fraB64url(b.clientDataJSON);
-      sjekkKlient(cdj, "webauthn.create", w.utf, b.opphav);
+      sjekkKlient(cdj, "webauthn.create", w.utf, rp, b.egne);
       const att = cbor(fraB64url(b.attestationObject)).v;
       const ad = lesAuthData(att.get("authData"));
-      if (!likeBytes(ad.rpIdHash, await sha256(new TextEncoder().encode(b.rpId)))) throw new Error("feil rpId");
+      if (!likeBytes(ad.rpIdHash, await sha256(new TextEncoder().encode(rp)))) throw new Error("feil rpId");
       if (!ad.up || !ad.credId) throw new Error("mangler brukerbekreftelse");
       const n = coseTilJwk(ad.cose);
       if (nokler.length >= 10) throw new Error("høyst 10 nøkler");
-      nokler.push({ id: b64url(ad.credId), ...n, teller: ad.teller, navn: String(b.navn || (w.type === "nokkel" ? "Sikkerhetsnøkkel" : "Passkey")).slice(0, 40), type: w.type, opprettet: naa });
+      const id = b64url(ad.credId);
+      nokler.push({ id, ...n, teller: ad.teller, navn: String(b.navn || (w.type === "nokkel" ? "Sikkerhetsnøkkel" : "Passkey")).slice(0, 40), type: w.type, opprettet: naa, rpId: rp });
       await st.put("passkeys", nokler);
-      return json({ ok: true, tofaAktiv: true, passkeys: nokkelListe() });
+      return json({ ok: true, tofaAktiv: true, ny: id, passkeys: nokkelListe() });
     } catch (e) { return feil(400, "kunne ikke registrere nøkkelen: " + e.message); }
   }
   if (sti === "/passkey/login-start") {
-    if (!nokler.length) return feil(400, "ingen passkey eller sikkerhetsnøkkel er registrert");
+    // Én rpId per forsøk (nettleseren tar bare én): universelle nøkler først, eldre (bare vertsnavnet) som reserve.
+    const grupper = [b.rpId, b.vert].filter((r, i, a) => r && a.indexOf(r) === i).map((rp) => ({ rpId: rp, allowCredentials: nokler.filter((n) => nokkelRp(n) === rp).map((n) => ({ type: "public-key", id: n.id })) })).filter((g) => g.allowCredentials.length);
+    if (!grupper.length) return feil(400, "ingen passkey eller sikkerhetsnøkkel er registrert");
     const utf = b64url(crypto.getRandomValues(new Uint8Array(32)));
     await st.put("webauthn-inn", { utf, t: naa });
-    return json({ challenge: utf, rpId: b.rpId, timeout: 60000, userVerification: "preferred", allowCredentials: nokler.map((n) => ({ type: "public-key", id: n.id })) });
+    return json({ challenge: utf, ...grupper[0], timeout: 60000, userVerification: "preferred", ...(grupper[1] ? { andre: grupper[1] } : {}) });
   }
-  if (sti === "/passkey/login") {
-    const w = await st.get("webauthn-inn");
-    if (!w || naa - w.t > 300) return feil(400, "utfordringen er utløpt – prøv igjen");
-    await st.delete("webauthn-inn");
+  if (sti === "/passkey/login" || sti === "/passkey/verifiser") {
+    // /passkey/login: bekreftelse av en økt (utfordringen ligger her). /passkey/verifiser: innlogging uten e-post
+    // (Workeren har allerede brukt opp utfordringen i registeret og sender den med; brukerverifisering kreves).
+    let utf = b.utf;
+    if (sti === "/passkey/login") {
+      const w = await st.get("webauthn-inn");
+      if (!w || naa - w.t > 300) return feil(400, "utfordringen er utløpt – prøv igjen");
+      await st.delete("webauthn-inn");
+      utf = w.utf;
+    }
     const n = nokler.find((x) => x.id === b.id);
     if (!n) return feil(401, "ukjent nøkkel");
     try {
-      const cdj = fraB64url(b.clientDataJSON), adB = fraB64url(b.authenticatorData), sig = fraB64url(b.signature);
-      sjekkKlient(cdj, "webauthn.get", w.utf, b.opphav);
-      const ad = lesAuthData(adB);
-      if (!likeBytes(ad.rpIdHash, await sha256(new TextEncoder().encode(b.rpId)))) throw new Error("feil rpId");
-      if (!ad.up) throw new Error("mangler brukerbekreftelse");
-      const data = new Uint8Array([...adB, ...(await sha256(cdj))]);
-      const ok = n.alg === -7
-        ? await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, await crypto.subtle.importKey("jwk", n.jwk, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]), derTilRaa(sig), data)
-        : await crypto.subtle.verify({ name: "RSASSA-PKCS1-v1_5" }, await crypto.subtle.importKey("jwk", n.jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]), sig, data);
-      if (!ok) throw new Error("ugyldig signatur");
-      if (ad.teller && n.teller && ad.teller <= n.teller) throw new Error("telleren gikk ikke opp – mulig kopiert nøkkel");
+      const ad = await sjekkPaastand(n, b, utf, nokkelRp(n), b.egne, sti === "/passkey/verifiser");
       n.teller = ad.teller; n.sist = naa;
       await st.put("passkeys", nokler);
-      return json({ ok: true });
+      return json({ ok: true, id: n.id });
     } catch (e) { return feil(401, "nøkkelen ble ikke godtatt: " + e.message); }
   }
   if (sti === "/passkey/slett") {
@@ -1103,7 +1272,7 @@ Konto.prototype.konto = async function (sti, b) {
     const rest = nokler.filter((x) => x.id !== b.id);
     if (rest.length === før) return feil(404, "ukjent nøkkel");
     await st.put("passkeys", rest);
-    return json({ ok: true, tofaAktiv: !!t.aktiv || rest.length > 0, passkeys: rest.map((n) => ({ id: n.id, navn: n.navn, type: n.type, opprettet: n.opprettet, sist: n.sist || null })) });
+    return json({ ok: true, tofaAktiv: !!t.aktiv || rest.length > 0, passkeys: rest.map((n) => ({ id: n.id, navn: n.navn, type: n.type, opprettet: n.opprettet, sist: n.sist || null, rpId: n.rpId || null })) });
   }
   // --- godkjenn innlogging fra en annen enhet («Er det deg?» med tre tall)
   const foresp = (await st.get("foresp")) || {};
@@ -2130,6 +2299,24 @@ export class Register extends DurableObject {
       return json({ ok: true });
     }
     if (sti === "/bruker-slett") { await st.delete("k:" + String(b.epost || "").toLowerCase()); return json({ ok: true }); }
+    // --- passkeys: credential-id → konto (innlogging uten e-post), og engangsutfordringer for den innloggingen
+    if (sti === "/pk-sett") { if (b.id && b.epost) await st.put("pk:" + String(b.id).slice(0, 400), String(b.epost).toLowerCase()); return json({ ok: true }); }
+    if (sti === "/pk-hent") return json({ epost: (await st.get("pk:" + String(b.id || "").slice(0, 400))) || null });
+    if (sti === "/pk-slett") {
+      const k = "pk:" + String(b.id || "").slice(0, 400);
+      if ((await st.get(k)) === String(b.epost || "").toLowerCase()) await st.delete(k);
+      return json({ ok: true });
+    }
+    if (sti === "/pk-utf-ny") {
+      await st.put("pu:" + b.utf, naa + 300);
+      for (const [k, exp] of await st.list({ prefix: "pu:", limit: 200 })) if (exp < naa) await st.delete(k);   // rydd opp
+      return json({ ok: true });
+    }
+    if (sti === "/pk-utf-bruk") {   // engangs: finnes og ikke utløpt
+      const k = "pu:" + String(b.utf || ""), exp = await st.get(k);
+      if (exp) await st.delete(k);
+      return json({ ok: !!exp && exp >= naa });
+    }
     // --- hendelsesloggen (Valhalla): én nøkkel per hendelse, de nyeste LOGG_MAKS beholdes
     const nr = (n) => "l:" + String(n).padStart(12, "0");
     if (sti === "/logg-skriv") {
@@ -2360,14 +2547,21 @@ async function oidcClaims(env, epost, sub, iss, scopes) {
 async function oidcAuthorize(req, env, url, iss, ctx) {
   const reg = registerStub(env);
   const q = req.method === "POST" ? new URLSearchParams(await req.text()) : url.searchParams;
-  const epost = await bruker(req, env);
-  if (!epost) return feilside("Logg inn på Skjold-hjem først, og prøv igjen.", 401);
-  const rolle = await kontoRolle(env, epost);
-  if (rolle.sperret) return feilside("Skjold-kontoen er sperret. Kontakt Skjold Lab.", 403);
   const klientId = q.get("client_id") || "", redirect = q.get("redirect_uri") || "";
   const k = (await (await intern(reg, "/oidc/klient-hent", { id: klientId })).json()).klient;
   if (!k) return feilside("Ukjent app (client_id). Appen må registreres under Tilkoblede apper på Skjold-kontoen.");
   if (!k.redirects.includes(redirect)) return feilside("Adressen appen vil sende deg tilbake til (redirect_uri), er ikke registrert for «" + k.navn + "».");
+  // Universell passkey: appen ber om den med login_hint=passkey (eller prompt=passkey). Da starter passkeyen med en gang.
+  const passkeyHint = q.get("login_hint") === "passkey" || String(q.get("prompt") || "").split(" ").includes("passkey");
+  const herfra = "/oauth/authorize?" + new URLSearchParams([...q.entries()].filter(([n]) => !["svar", "csrf"].includes(n))).toString();
+  const epost = await bruker(req, env);
+  if (!epost) {
+    if (req.method === "POST") return feilside("Logg inn på Skjold først, og prøv igjen.", 401);
+    return html(innSide({ tittel: "Logg inn med Skjold", merke: "LOGG INN MED SKJOLD", neste: herfra, auto: passkeyHint, epostLenke: "/epost-inn?neste=" + encodeURIComponent(herfra),
+      tekst: `Du fortsetter til «${esc(k.navn)}» etterpå.` }), 401);
+  }
+  const rolle = await kontoRolle(env, epost);
+  if (rolle.sperret) return feilside("Skjold-kontoen er sperret. Kontakt Skjold Lab.", 403);
   const state = q.get("state") || "";
   if (q.get("response_type") !== "code") return tilbake(redirect, { error: "unsupported_response_type", state });
   const scopes = [...new Set(String(q.get("scope") || "").split(/\s+/).filter((s) => OIDC_SCOPES.includes(s)))];
@@ -2377,8 +2571,9 @@ async function oidcAuthorize(req, env, url, iss, ctx) {
   const okt = await hentOkt(req, env, epost, rolle, ctx);
   const medOkt = (r) => { if (okt.cookie) r.headers.append("set-cookie", okt.cookie); return r; };
   if (!okt.bekreftet) {
-    const neste = "/oauth/authorize?" + new URLSearchParams([...q.entries()].filter(([n]) => !["svar", "csrf"].includes(n))).toString();
-    return medOkt(html(side("Bekreft at det er deg", `<span class="m">LOGG INN MED SKJOLD</span><h1>Bekreft at det er deg</h1><p>Kontoen din har totrinnsbekreftelse. Bekreft innloggingen først, så fortsetter du til «${esc(k.navn)}».</p><a class="b" href="/konto/?neste=${encodeURIComponent(neste)}">Bekreft</a>`)));
+    // Universell passkey her og nå, eller de andre måtene (kode, godkjenning fra en annen enhet) på kontosiden
+    return medOkt(html(innSide({ tittel: "Bekreft at det er deg", merke: "LOGG INN MED SKJOLD", neste: herfra, auto: passkeyHint, epostLenke: "",
+      tekst: `Kontoen din har totrinnsbekreftelse. Bekreft innloggingen først, så fortsetter du til «${esc(k.navn)}». <a style="color:#f0c46a" href="/konto/?neste=${esc(encodeURIComponent(herfra))}">Andre måter</a>` })));
   }
   const nonce = q.get("nonce") || "", csrf = await oktSign(env, "oidc|" + epost + "|" + klientId + "|" + okt.sid);
   const prompt = String(q.get("prompt") || "");

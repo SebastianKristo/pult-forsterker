@@ -19,9 +19,13 @@ export async function registrerNokkel(type: 'passkey' | 'nokkel', navn: string) 
   const r = c.response as AuthenticatorAttestationResponse;
   return kall('POST', '/api/hjem/konto/passkey/registrer', { clientDataJSON: tilB64u(r.clientDataJSON), attestationObject: tilB64u(r.attestationObject), navn });
 }
+type Tillatte = { rpId: string; allowCredentials: { type: 'public-key'; id: string }[] };
+/** Bekreft med passkey. Universelle nøkler (rpId = hoveddomenet) først; eldre nøkler (bare Skjold Cloud) som reserve. */
 export async function loggInnMedNokkel() {
-  const o = await kall<{ challenge: string; rpId: string; timeout: number; userVerification: UserVerificationRequirement; allowCredentials: { type: 'public-key'; id: string }[] }>('POST', '/api/hjem/konto/passkey/login-start', {});
-  const c = (await navigator.credentials.get({ publicKey: { ...o, challenge: fraB64u(o.challenge), allowCredentials: o.allowCredentials.map((x) => ({ ...x, id: fraB64u(x.id) })) } })) as PublicKeyCredential | null;
+  const o = await kall<Tillatte & { challenge: string; timeout: number; userVerification: UserVerificationRequirement; andre?: Tillatte }>('POST', '/api/hjem/konto/passkey/login-start', {});
+  const hent = (g: Tillatte) => navigator.credentials.get({ publicKey: { challenge: fraB64u(o.challenge), timeout: o.timeout, userVerification: o.userVerification, rpId: g.rpId, allowCredentials: g.allowCredentials.map((x) => ({ ...x, id: fraB64u(x.id) })) } }) as Promise<PublicKeyCredential | null>;
+  let c: PublicKeyCredential | null;
+  try { c = await hent(o); } catch (e) { if (!o.andre || (e as Error).name !== 'NotAllowedError') throw e; c = await hent(o.andre); }
   if (!c) throw new Error('avbrutt');
   const r = c.response as AuthenticatorAssertionResponse;
   return kall('POST', '/api/hjem/konto/passkey/login', { id: c.id, clientDataJSON: tilB64u(r.clientDataJSON), authenticatorData: tilB64u(r.authenticatorData), signature: tilB64u(r.signature) });
@@ -89,28 +93,32 @@ export function GodkjennVarsel() {
     </div>);
 }
 
-export interface Nokkel { id: string; navn: string; type: 'passkey' | 'nokkel'; opprettet: number; sist: number | null }
-export function Nokler({ liste, last }: { liste: Nokkel[]; last: () => void }) {
+export interface Nokkel { id: string; navn: string; type: 'passkey' | 'nokkel'; opprettet: number; sist: number | null; rpId?: string | null }
+/** `rot`: rpId-en for universelle passkeys (f.eks. skjold-lab.com), eller null når Cloud ikke ligger under hoveddomenet. */
+export function Nokler({ liste, last, rot }: { liste: Nokkel[]; last: () => void; rot?: string | null }) {
   const [opptatt, setOpptatt] = useState(false);
   const legg = async (type: 'passkey' | 'nokkel') => {
-    const navn = prompt(type === 'nokkel' ? 'Navn på sikkerhetsnøkkelen (f.eks. YubiKey)' : 'Navn på passkeyen (f.eks. iPhone)', type === 'nokkel' ? 'Sikkerhetsnøkkel' : 'Passkey');
+    const navn = prompt(type === 'nokkel' ? 'Navn på sikkerhetsnøkkelen (f.eks. YubiKey)' : 'Navn på passkeyen (f.eks. iPhone)', type === 'nokkel' ? 'Sikkerhetsnøkkel' : rot ? 'Skjold-passkey' : 'Passkey');
     if (navn === null) return;
     setOpptatt(true);
     try { await registrerNokkel(type, navn); visMelding(type === 'nokkel' ? 'Sikkerhetsnøkkelen er lagt til' : 'Passkeyen er lagt til'); last(); } catch (e) { visMelding(webauthnFeil(e)); }
     setOpptatt(false);
   };
+  const universell = (n: Nokkel) => !!rot && n.rpId === rot;
+  const harUniversell = liste.some((n) => n.type === 'passkey' && universell(n));
   const ikon = (t: string) => t === 'nokkel' ? 'M15 7a4 4 0 1 1-3.9 4.9L4 19v2h3v-2h2v-2h2l1.1-1.1A4 4 0 0 1 15 7zM16 10h.01' : 'M12 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 20a6 6 0 0 1 12 0M18 11h4M20 9v4';
   return (
     <div style={S.kort}>
       <span style="font-size:17px;font-weight:600">Passkeys og sikkerhetsnøkler</span>
       <span style={S.liten}>Bekreft med fingeren, ansiktet eller en fysisk nøkkel (YubiKey o.l.) i stedet for en kode. Teller som totrinnsbekreftelse.</span>
+      {rot && <span style={S.liten}>En <b>universell passkey</b> virker i hele Skjold: på Skjold Cloud og med «Logg inn med Skjold» i Drive, Bilder, Media, Musikk og de andre tjenestene. Du trenger bare én.</span>}
       {liste.map((n) => <div key={n.id} style={S.rad}>
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--gull)" stroke-width="1.7" stroke-linecap="round"><path d={ikon(n.type)} /></svg>
-        <span style="flex:1;min-width:0"><b>{n.navn}</b><br /><span style={S.liten}>{n.type === 'nokkel' ? 'Sikkerhetsnøkkel' : 'Passkey'} · lagt til {tid(n.opprettet)}{n.sist ? ' · sist brukt ' + tid(n.sist) : ''}</span></span>
+        <span style="flex:1;min-width:0"><b>{n.navn}</b><br /><span style={S.liten}>{n.type === 'nokkel' ? 'Sikkerhetsnøkkel' : 'Passkey'}{rot ? (universell(n) ? ' · Universell (alle Skjold-tjenestene)' : ' · Bare Skjold Cloud') : ''} · lagt til {tid(n.opprettet)}{n.sist ? ' · sist brukt ' + tid(n.sist) : ''}</span></span>
         <button onClick={() => { if (confirm('Fjerne «' + n.navn + '»?')) void kall('DELETE', '/api/hjem/konto/passkey/' + encodeURIComponent(n.id)).then(() => { visMelding('Fjernet'); last(); }).catch((e) => visMelding((e as Error).message)); }} style={S.knapp + ';color:#ff9a8a'}>Fjern</button>
       </div>)}
       {!harWebauthn() ? <span style={S.liten}>Denne nettleseren støtter ikke passkeys.</span> :
-        <div style="display:flex;gap:8px;flex-wrap:wrap"><button disabled={opptatt} onClick={() => void legg('passkey')} style={S.gull}>Legg til passkey</button><button disabled={opptatt} onClick={() => void legg('nokkel')} style={S.knapp}>Legg til sikkerhetsnøkkel</button></div>}
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><button disabled={opptatt} onClick={() => void legg('passkey')} style={S.gull}>{rot && !harUniversell ? 'Lag universell passkey' : 'Legg til passkey'}</button><button disabled={opptatt} onClick={() => void legg('nokkel')} style={S.knapp}>Legg til sikkerhetsnøkkel</button></div>}
     </div>);
 }
 

@@ -57,7 +57,8 @@ ikke nås direkte. Kontrakten (API og meldingsformat) står i [`docs/SKJOLD_HJEM
     `…/2fa/bekreft {kode}`. `…/2fa/av` og `…/2fa/nye-koder` krever en kode. 8 feil låser i 15 minutter.
   - **Passkey / sikkerhetsnøkkel (WebAuthn):** `…/passkey/start {type: passkey|nokkel}` → `…/passkey/registrer`
     (attestasjon `none`, ES256 og RS256), `…/passkey/login-start` → `…/passkey/login` (signatur og teller sjekkes),
-    `DELETE …/passkey/<id>`. rpId er vertsnavnet (hjem.skjold-lab.com).
+    `DELETE …/passkey/<id>`. rpId er hoveddomenet (`PASSKEY_RP_ID`, se «Universell passkey» under); hver nøkkel
+    husker sin rpId. `login-start` gir de universelle først og eventuelt `andre: {rpId, allowCredentials}` for eldre nøkler.
   - **Godkjenn fra en innlogget enhet:** den nye økten kaller `…/godkjenn/start` og viser et tall; bekreftede enheter
     (appen, konto-siden) ser `GET …/godkjenn/ventende` med tre tall og svarer `POST …/godkjenn/<rid> {svar}`.
     Feil tall eller «avvis» avviser. Forespørselen varer 3 minutter.
@@ -69,6 +70,40 @@ ikke nås direkte. Kontrakten (API og meldingsformat) står i [`docs/SKJOLD_HJEM
   fortsatt virker lokalt. Enhetenes WebSocket-kobling påvirkes ikke.
 - Økt-nøkkelen er `SESSION_SECRET` hvis den er satt, ellers en tilfeldig nøkkel som registeret lager én gang.
 - Valhalla kan tilbakestille totrinnsbekreftelsen for en konto som har mistet telefonen og reservekodene.
+
+## Universell passkey (én passkey for hele Skjold)
+
+Brukeren lager **én** passkey på `/konto` → Sikkerhet (**Lag universell passkey**). Den virker for Skjold Cloud og,
+via «Logg inn med Skjold», i Drive, Bilder, Media, Musikk, Skriv, Notat, Stack, Backup, Kontor og appene.
+
+- **rpId = hoveddomenet** (`PASSKEY_RP_ID = "skjold-lab.com"` i `wrangler.toml`). Ligger Cloud ikke under det (f.eks.
+  det gamle domenet), brukes vertsnavnet som før. Nøkkelen lagres med sin rpId. Eldre nøkler uten lagret rpId ble laget
+  med vertsnavnet (`hjem.skjold-lab.com`) og sjekkes mot det, så de virker som før – men bare på hjem. og bare som
+  bekreftelse. `/konto` viser «Universell (alle Skjold-tjenestene)» eller «Bare Skjold Cloud» per nøkkel.
+- **Nye passkeys** krever oppdagbar nøkkel (`residentKey: required`) og brukerverifisering (Face ID, Touch ID, PIN).
+- **Opphav:** signaturen må være laget på Cloud selv (`url.origin`) eller en adresse i `PASSKEY_ORIGINS` (https, under
+  rpId). Andre underdomener godtas aldri: Skjold Cloud gir ut underdomener (fjerntilgang) til andres servere, og de kan
+  be nettleseren om en signatur for samme rpId. Signaturer fra rammer på andre nettsteder (`crossOrigin`) avvises.
+- **Innlogging med passkey, uten e-postkode** (passkeyen er to faktorer: enheten og biometri/PIN):
+  - `GET /inn?neste=/sti` – innloggingssiden (passkey, eller «Logg inn med e-postkode» → `/epost-inn`). `&passkey=1`
+    starter passkeyen med en gang.
+  - `POST /api/inn/passkey/start` → `{challenge, rpId, userVerification: "required", allowCredentials: []}`.
+    `POST /api/inn/passkey {id, clientDataJSON, authenticatorData, signature, userHandle?}`. Nøkkelen finnes fra
+    credential-id (registeret `pk:<id>` → konto). Krever `Origin` = Cloud, brukerverifisering, en engangsutfordring
+    (5 min) og at kontoen ikke er sperret. Høyst 60 forsøk per IP i timen.
+  - Svaret setter `skjold_okt` (økten, bekreftet med «universell passkey») og `__Host-skjold_id`
+    (`epost.sid.utløp.HMAC`, HttpOnly, Secure, SameSite=Lax, uten Domain, 30 dager). Workeren godtar den som
+    identitet når Access mangler. Den gjelder bare så lenge økten finnes: **Logg ut** og **Logg ut overalt** stopper den.
+  - `GET /epost-inn?neste=/sti` – skal alltid ligge bak Access (e-postkoden) og sender så videre.
+- **Logg inn med Skjold:** uten innlogging viser `/oauth/authorize` passkey-siden i stedet for en feil. Appen ber om
+  passkey med `login_hint=passkey` (eller `prompt=passkey`): da starter Face ID/Touch ID med en gang, og appen får koden
+  rett etterpå (samtykket gis bare første gang). En ubekreftet økt kan bekreftes med passkeyen på samme side.
+
+**Access (eieren gjør dette én gang):** legg disse stiene til i Bypass-applikasjonen «Skjold-hjem OIDC»:
+`inn`, `api/inn/` og `oauth/authorize`. Workeren sjekker selv Access-JWT-en (cookien `CF_Authorization`) eller
+`__Host-skjold_id` på `/oauth/authorize`, så den er like godt beskyttet. `/epost-inn` skal **ikke** være med.
+Uten endringen virker alt som før (Access spør om e-postkoden først). Se `docs/UNIVERSELL_PASSKEY.md` i skjold-repoet
+for vurderingen og trinn 2 (hele Cloud med passkey først).
 
 ## Legge ut
 
@@ -133,7 +168,9 @@ innlogginger på dine andre enheter». Et eldre samtykke uten scopet gir samtykk
 **Access-unntak (én gang):** Medieserveren og andre klienter kaller token-, userinfo- og nøkkeladressene direkte, uten
 nettleser. De må derfor slippe forbi Access. Lag en tredje Access-applikasjon, «Skjold-hjem OIDC», på samme domene med
 handling **Bypass** for *Everyone*, og disse stiene: `.well-known/`, `oauth/token`, `oauth/userinfo`, `oauth/jwks`,
-`oauth/bilde/`, `oauth/revoke` og `oauth/app/` (de to siste trengs for «Godkjenn innlogging» i appene). `/oauth/authorize` skal **ikke** være med: den skal ligge bak Access som resten, så brukeren logger inn.
+`oauth/bilde/`, `oauth/revoke` og `oauth/app/` (de to siste trengs for «Godkjenn innlogging» i appene). For universell
+passkey kommer `inn`, `api/inn/` og `oauth/authorize` i tillegg (se «Universell passkey»); før det skal
+`/oauth/authorize` ligge bak Access som resten.
 
 ## Skjold Cloud
 
