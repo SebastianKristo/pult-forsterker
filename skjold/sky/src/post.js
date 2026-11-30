@@ -332,6 +332,27 @@ export const MALER = {
     });
     return { emne: `${fra} har delt «${tittel}» med deg`, ...r };
   },
+  /** «Inviter person» fra Skjold-kontoen: {fraNavn, til, ting?: string[], lenke, melding?, dager?} */
+  invitasjon(d) {
+    const fra = utenLinjeskift(d.fraNavn).slice(0, 60) || "Noen";
+    const ting = (d.ting || []).map((x) => utenLinjeskift(x).slice(0, 60)).filter(Boolean).slice(0, 12);
+    const r = ramme({
+      merkelapp: "Skjold-konto",
+      tittel: `${fra} har invitert deg til Skjold`,
+      forhånd: ting.length ? `Du har fått tilgang til ${ting.join(", ")}.` : `${fra} har laget en Skjold-konto til deg.`,
+      avsnitt: [
+        ting.length ? `${fra} har gitt deg tilgang til ${ting.join(", ")}.` : `${fra} har laget en Skjold-konto til deg.`,
+        "Trykk på knappen for å komme i gang. Etterpå lager du en passkey. Da logger du inn med Face ID, Touch ID, fingeren eller PIN i alle Skjold-appene, uten passord.",
+        ...(d.melding ? [`Melding fra ${fra}:`] : []),
+      ],
+      sitat: d.melding ? String(d.melding).slice(0, 500) : "",
+      knapp: { tekst: "Kom i gang", url: d.lenke },
+      notis: `Lenken virker i ${d.dager || 7} dager og kan brukes én gang. Del den ikke med andre: den logger deg inn.`,
+      bunn: [`Du får denne e-posten fordi ${fra} inviterte ${d.til} til Skjold. Kjenner du ikke avsenderen, kan du se bort fra den.`,
+        "Svar ikke på denne e-posten – den blir ikke lest.", BUNN_KONTO],
+    });
+    return { emne: `${fra} har invitert deg til Skjold`, ...r };
+  },
   /** {kode, minutter?} */
   kode(d) {
     const r = ramme({ merkelapp: "Skjold-konto", tittel: "Kode for innlogging", forhånd: `Koden din er ${d.kode}`,

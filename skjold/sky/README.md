@@ -107,6 +107,19 @@ via «Logg inn med Skjold», i Drive, Bilder, Media, Musikk, Skriv, Notat, Stack
 Uten endringen virker alt som før (Access spør om e-postkoden først). Se `docs/UNIVERSELL_PASSKEY.md` i skjold-repoet
 for vurderingen og trinn 2 (hele Cloud med passkey først).
 
+### Inviter person
+
+Kontosiden har **Personer → Inviter person** (`/konto/?side=inviter`). Eieren skriver e-posten, krysser av tjenester
+(koblede servere, som medlem eller administrator) og hjem, og trykker «Send invitasjon». Skyen deler alt og sender
+malen «invitasjon» fra standardavsenderen (noreply@). Uten Skjold Post får eieren lenken og sender den selv.
+
+- `GET|POST /api/hjem/konto/personer`, `POST /api/hjem/konto/personer/<epost>/invitasjon`, `DELETE /api/hjem/konto/personer/<epost>`.
+- Lenken er `/inviter/<token>`: engangs, 7 dager, bare hashen lagres, ny lenke erstatter den gamle. `GET` bare viser
+  siden (e-postskannere åpner lenker); knappen kaller `POST /api/inn/invitasjon`.
+- Lenken logger bare inn en **ny** konto (aldri brukt, uten passkey og totrinn), og personen bes lage en passkey.
+  En konto som er i bruk, sendes til `/inn`. Lenken er aldri en vei forbi passkey eller totrinn.
+- Access: `/inviter/` må slippe forbi Access, som `inn` og `api/inn/` (gjelder bare når Access dekker hele domenet).
+
 ## Legge ut
 
 ```sh
