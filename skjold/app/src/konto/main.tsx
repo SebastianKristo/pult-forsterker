@@ -6,10 +6,11 @@ import { useEffect, useState } from 'preact/hooks';
 import { qrMatrix } from '../lib/qr';
 import './konto.css';
 import { kall, S, melding, visMelding } from './felles';
-import { Aktivitet, Avatar, BildeKutt, GodkjennHer, GodkjennVarsel, Nokler, Okter, harWebauthn, loggInnMedNokkel, type Nokkel } from './nye';
+import { Aktivitet, Avatar, BildeKutt, GodkjennHer, GodkjennVarsel, Nokler, Okter, harWebauthn, loggInnMedNokkel, registrerNokkel, type Nokkel } from './nye';
 import { VedlikeholdBanner, type Vedlikehold } from '../lib/vedlikehold';
 import { Apper, CloudDashbord } from './cloud';
 import { SendEpost } from './post';
+import { Personer } from './personer';
 
 interface Meg { epost: string; valhalla: boolean; eier: boolean; tofa: boolean; tofaOk: boolean; vedlikehold?: Vedlikehold | null; som?: { admin: string; utloper: number } }
 interface Sted { id: string; navn: string; rolle: 'eier' | 'medlem'; enheter: number; online: number; medlemmer?: string[] }
@@ -151,11 +152,27 @@ function App() {
     <CloudDashbord konto={k} steder={steder} admin={meg.valhalla} tilKonto={(s) => setSide(s)} />
     <GodkjennVarsel /><Melding t={msg} /></>);
   const fornavn = (k.navn || k.epost.split('@')[0] || '').split(' ')[0];
-  const MENY: [string, string, string][] = [['hjem', 'Oversikt', 'M3 11l9-7 9 7M5 10v10h14V10'], ['info', 'Personlig info', 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0'], ['sikkerhet', 'Sikkerhet', 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z'], ['deling', 'Hjem og deling', 'M4 10l8-6 8 6v10H4zM9 20v-6h6v6'], ['cloud', 'Skjold Cloud', 'M7 18h10a4 4 0 0 0 .5-7.97A6 6 0 0 0 6 9.5 4.25 4.25 0 0 0 7 18z'], ['apper', 'Tilkoblede apper', 'M14 10a4 4 0 1 0-3.9 4.9L8 17v3h3v-2h2l1.2-1.2A4 4 0 0 0 14 10zM15.5 8.5h.01'], ['data', 'Data og personvern', 'M4 6h16v12H4zM4 10h16'],
+  const MENY: [string, string, string][] = [['hjem', 'Oversikt', 'M3 11l9-7 9 7M5 10v10h14V10'], ['info', 'Personlig info', 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0'], ['sikkerhet', 'Sikkerhet', 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z'], ['deling', 'Hjem og deling', 'M4 10l8-6 8 6v10H4zM9 20v-6h6v6'], ['personer', 'Personer', 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21a7 7 0 0 1 14 0M16 3.5a4 4 0 0 1 0 7.5M22 21a7 7 0 0 0-4.5-6.5'], ['cloud', 'Skjold Cloud', 'M7 18h10a4 4 0 0 0 .5-7.97A6 6 0 0 0 6 9.5 4.25 4.25 0 0 0 7 18z'], ['apper', 'Tilkoblede apper', 'M14 10a4 4 0 1 0-3.9 4.9L8 17v3h3v-2h2l1.2-1.2A4 4 0 0 0 14 10zM15.5 8.5h.01'], ['data', 'Data og personvern', 'M4 6h16v12H4zM4 10h16'],
     ...(meg.eier && !meg.som ? [['post', 'Send e-post', 'M4 6h16v12H4zM4 7l8 6 8-6'] as [string, string, string]] : [])];
   const lagHjem = async () => { try { await kall('POST', '/api/hjem/steder', { navn: nyttHjem.trim() || 'Hjem' }); setNyttHjem(''); visMelding('Hjemmet er laget'); await last(); } catch (e) { visMelding((e as Error).message); } };
   let innhold;
-  if (side === 'velkommen') innhold = (
+  const invitert = qs.has('invitert');
+  if (side === 'velkommen' && invitert) innhold = (
+    <div class="inn" style="display:flex;flex-direction:column;gap:18px">
+      <div style={S.kort + ';background:linear-gradient(135deg,#1c170d,#141415 60%);border-color:#3a2e17;padding:30px'}>
+        <span class="mono" style="font-size:11px;letter-spacing:.18em;color:var(--gull)">VELKOMMEN TIL SKJOLD</span>
+        <h1 style="margin:0;font-size:30px;letter-spacing:-.01em">Du er inne{fornavn ? ', ' + fornavn : ''}</h1>
+        <p style={S.liten + ';font-size:14px'}>Gjør de to stegene under, så logger du inn med Face ID, Touch ID eller PIN i alle Skjold-appene.</p>
+      </div>
+      {[['1', 'Hva heter du?', <div style="display:flex;gap:8px"><input value={navn} onInput={(e) => setNavn(e.currentTarget.value)} placeholder="Navnet ditt" style={S.felt} /><button onClick={() => void kall('PATCH', '/api/hjem/konto', { navn }).then(() => { visMelding('Lagret'); void last(); })} style={S.gull}>Lagre</button></div>, !!k.navn],
+        ['2', 'Lag passkeyen din', k.tofa.passkeys.length ? <span style={S.liten}>Passkeyen er laget. Den virker i alle Skjold-tjenestene.</span> : <><span style={S.liten}>Uten passkey kommer du ikke inn igjen etter 30 dager. Den lagres i iCloud-nøkkelringen, Google Passordbehandling eller passordbehandleren din.</span><button onClick={() => void registrerNokkel('passkey', 'Passkey').then(() => { visMelding('Passkeyen er laget'); void last(); }).catch((e) => visMelding((e as Error).message))} style={S.gull + ';align-self:flex-start'}>Lag passkey</button></>, k.tofa.passkeys.length > 0]].map(([n, t, c, ok]) => (
+        <div key={String(n)} style={S.kort + ';flex-direction:row;gap:16px;align-items:flex-start'}>
+          <span style={`width:34px;height:34px;flex-shrink:0;border-radius:17px;display:flex;align-items:center;justify-content:center;font-weight:700;${ok ? 'background:var(--gronn);color:#0b0b0c' : 'background:#1c170d;border:1px solid #5a4420;color:var(--gull)'}`}>{ok ? '✓' : n}</span>
+          <span style="display:flex;flex-direction:column;gap:10px;flex:1;min-width:0"><b style="font-size:16px">{t}</b>{c}</span>
+        </div>))}
+      <div style="display:flex;gap:10px"><button onClick={() => setSide('cloud')} style={S.gull}>Se tjenestene mine</button></div>
+    </div>);
+  else if (side === 'velkommen') innhold = (
     <div class="inn" style="display:flex;flex-direction:column;gap:18px">
       <div style={S.kort + ';background:linear-gradient(135deg,#1c170d,#141415 60%);border-color:#3a2e17;padding:30px'}>
         <span class="mono" style="font-size:11px;letter-spacing:.18em;color:var(--gull)">VELKOMMEN TIL SKJOLD</span>
@@ -185,10 +202,11 @@ function App() {
     </div>);
   else if (side === 'sikkerhet') innhold = <Sikkerhet k={k} last={() => void last()} />;
   else if (side === 'apper') innhold = <Apper />;
+  else if (side === 'personer' || side === 'inviter') innhold = <Personer start={side === 'inviter'} />;
   else if (side === 'post' && meg.eier) innhold = <SendEpost />;
   else if (side === 'deling') innhold = (
     <div class="inn" style="display:flex;flex-direction:column;gap:18px">
-      <div><h1 style="margin:0;font-size:28px">Hjem og deling</h1><p style={S.liten}>Hjemmene du eier eller er medlem av. Del et hjem i Skjold-appen eller web-UI-et (Skjold-hjem → hjemmet → Delt med).</p></div>
+      <div><h1 style="margin:0;font-size:28px">Hjem og deling</h1><p style={S.liten}>Hjemmene du eier eller er medlem av. Vil du gi noen tilgang til et hjem eller en tjeneste, bruk «Inviter person».</p><button onClick={() => setSide('inviter')} style={S.gull + ';margin-top:6px'}>+ Inviter person</button></div>
       <div style={S.kort}>
         {steder.map((x, i) => <div key={x.id} style={S.rad + (i ? '' : ';border-top:none')}><span style="flex:1"><b>{x.navn}</b><br /><span style={S.liten}>{x.rolle === 'eier' ? 'Du eier' : 'Medlem'} · {x.enheter} enheter, {x.online} på nett · delt med {(x.medlemmer?.length ?? 1) - 1}</span></span><a href="/?app" style="font-size:13.5px">Åpne ›</a></div>)}
         {!steder.length && <span style={S.liten}>Ingen hjem ennå.</span>}

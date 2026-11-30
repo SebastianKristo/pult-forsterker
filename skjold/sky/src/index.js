@@ -403,6 +403,7 @@ export default {
       return html(innSide({ tittel: "Logg inn på Skjold", tekst: "Med passkeyen din, eller med en engangskode på e-post.", neste, auto: url.searchParams.get("passkey") === "1", epostLenke: "/epost-inn?neste=" + encodeURIComponent(neste) }));
     }
     if (p.startsWith("/api/inn/")) return innApi(req, env, url, ctx);
+    if (p.startsWith("/inviter/") && (req.method === "GET" || req.method === "HEAD")) return invitasjonSide(env, url);
     // E-postkoden (Access): denne stien ligger alltid bak Access, også om resten slipper forbi
     if (p === "/epost-inn") {
       if (!(await accessBruker(req, env))) return feilside("Innlogging med e-postkode er ikke satt opp her (Cloudflare Access).", 401);
@@ -659,6 +660,7 @@ async function innApi(req, env, url, ctx) {
     await intern(reg, "/pk-utf-ny", { utf });
     return json({ challenge: utf, rpId: passkeyRp(env, url), timeout: 60000, userVerification: "required", allowCredentials: [] });
   }
+  if (p === "/api/inn/invitasjon") return brukInvitasjon(req, env, ctx);
   if (p !== "/api/inn/passkey") return feil(404, "finnes ikke");
   const laast = await vernSjekk(env, req);
   if (laast) return laast;
@@ -684,6 +686,52 @@ async function innApi(req, env, url, ctx) {
   h.append("set-cookie", okt.cookie || (await oktCookie(env, epost, okt.sid)));
   h.append("set-cookie", await idCookie(env, epost, okt.sid));
   return new Response(JSON.stringify({ ok: true, epost }), { status: 200, headers: h });
+}
+
+/**
+ * POST /api/inn/invitasjon {token} – engangslenken fra «Inviter person». En ny konto logges inn og sendes videre til
+ * å lage en passkey. En konto som allerede er i bruk (har logget inn før, har passkey eller totrinn) må logge inn som
+ * vanlig: lenken brukes opp, og svaret peker på /inn.
+ */
+async function brukInvitasjon(req, env, ctx) {
+  const laast = await vernSjekk(env, req);
+  if (laast) return laast;
+  const t = String((await lesJson(req)).token || ""), reg = registerStub(env);
+  const inv = /^[A-Za-z0-9_-]{43}$/.test(t) ? await (await intern(reg, "/inv-bruk", { hash: await sha256hex("inv:" + t) })).json() : { ok: false };
+  if (!inv.ok) { await vernFeil(env, req, "inn/invitasjon"); return feil(410, "Invitasjonen er brukt eller utløpt. Be den som inviterte deg om å sende en ny."); }
+  const epost = inv.epost, vanlig = { ok: true, epost, inn: true, neste: "/inn?neste=" + encodeURIComponent("/konto/?side=cloud") };
+  const fra = await accessBruker(req, env) || await idBruker(req, env);
+  if (fra) return json(fra === epost ? { ok: true, epost, neste: "/konto/?side=cloud" } : { ...vanlig, annen: fra });
+  const kjent = await (await intern(reg, "/bruker-les", { epost })).json();
+  const info = await (await intern(kontoStub(env, epost), "/konto/info", { epost })).json();
+  const rolle = await kontoRolle(env, epost);
+  if (rolle.sperret) return feil(403, "kontoen er sperret – kontakt Skjold Lab");
+  if ((kjent.sist || 0) > 0 && kjent.finnes !== false || rolle.tofa || rolle.eier || (info.tofa?.passkeys || []).length || info.tofa?.aktiv) {
+    await logg(env, "invitasjon_brukt", epost, { ...kilde(req), tekst: "eksisterende konto – vanlig innlogging" });
+    return json(vanlig);
+  }
+  const okt = await hentOkt(req, env, epost, rolle, ctx);
+  await oktBekreftet(env, epost, okt, "invitasjon fra " + inv.av);
+  const h = new Headers({ "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  h.append("set-cookie", okt.cookie || (await oktCookie(env, epost, okt.sid)));
+  h.append("set-cookie", await idCookie(env, epost, okt.sid));
+  return new Response(JSON.stringify({ ok: true, epost, neste: "/konto/?velkommen=1&invitert=1" }), { status: 200, headers: h });
+}
+
+/** GET /inviter/<token> – viser invitasjonen. Lenken brukes først når personen trykker (e-postskannere åpner lenker). */
+async function invitasjonSide(env, url) {
+  const t = url.pathname.slice("/inviter/".length);
+  const inv = /^[A-Za-z0-9_-]{43}$/.test(t) ? await (await intern(registerStub(env), "/inv-se", { hash: await sha256hex("inv:" + t) })).json() : { ok: false };
+  if (!inv.ok) return html(side("Invitasjon til Skjold", `<span class="m">SKJOLD</span><h1>Invitasjonen virker ikke lenger</h1><p>Den er brukt eller utløpt. Be den som inviterte deg om å sende en ny.</p><a class="b" href="/inn">Logg inn</a>`), 410);
+  const info = await (await intern(kontoStub(env, inv.av), "/konto/info", { epost: inv.av })).json();
+  const fra = info.navn || inv.av;
+  const js = `const k=document.getElementById('g'),m=document.getElementById('f');
+k.onclick=async()=>{k.disabled=true;m.textContent='';try{const r=await fetch('/api/inn/invitasjon',{method:'POST',headers:{'content-type':'application/json'},credentials:'same-origin',body:JSON.stringify({token:${JSON.stringify(t)}})});
+const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.feil||'Det gikk ikke');location.replace(j.neste);}catch(e){m.textContent=e.message;k.disabled=false;}};`;
+  return html(side("Invitasjon til Skjold", `<span class="m">SKJOLD</span><h1>${esc(fra)} har invitert deg</h1>
+<p>Invitasjonen gjelder <b>${esc(inv.epost)}</b>. Trykk på knappen, så lager du en passkey og er i gang.</p>
+<button class="g" id="g">Kom i gang</button><small id="f" style="color:#ff9a8a"></small>
+<small>Har du allerede en Skjold-konto, logger du inn som vanlig.</small><script>${js}</script>`));
 }
 
 /** Innloggingssiden for passkey (uten Access). `auto`: start passkeyen med en gang (appene ber om det med login_hint=passkey). */
@@ -764,6 +812,7 @@ async function kontoApi(req, env, epost, url, okt) {
   }
   if (del === "/apper" || del.startsWith("/apper/")) return apperApi(req, env, epost, del, b);
   if (del === "/servere" || del.startsWith("/servere/")) return servereApi(req, env, epost, del, b);
+  if (del === "/personer" || del.startsWith("/personer/")) return personerApi(req, env, epost, del, b, url);
   if (del === "/autokobling" || del.startsWith("/autokobling/")) return autokoblingApi(req, env, epost, del, b);
   // Skjold Cloud: dashbordet med lenker til tjenestene dine (homelab, hyttebackup, musikk, medier …)
   if (del === "/tjenester" && m === "GET") return intern(k, "/konto/tjenester", {});
@@ -992,7 +1041,7 @@ async function lesSom(req, env, admin) {
   if (!mål || !(Number(exp) > Date.now() / 1000) || !likTid(sig || "", await oktSign(env, "som|" + admin + "|" + mål + "|" + exp))) return null;
   return { epost: mål, utloper: Number(exp) };
 }
-const somSperret = (p, m) => /^\/api\/hjem\/konto\/(2fa|passkey|godkjenn)\b/.test(p) || /^\/api\/hjem\/post\b/.test(p) || p === "/api/hjem/konto/logg-ut-overalt"
+const somSperret = (p, m) => /^\/api\/hjem\/konto\/(2fa|passkey|godkjenn)\b/.test(p) || /^\/api\/hjem\/post\b/.test(p) || (/^\/api\/hjem\/konto\/personer\b/.test(p) && m !== "GET") || p === "/api/hjem/konto/logg-ut-overalt"
   || (p.startsWith("/api/hjem/konto/okter/") && m === "DELETE") || (p === "/api/hjem/konto" && m === "DELETE");
 
 const gyldigEpost = (e) => /^[^@\s]{1,64}@[^@\s]{1,190}\.[a-z]{2,}$/i.test(String(e || ""));
@@ -2504,6 +2553,28 @@ export class Register extends DurableObject {
       if ((await st.get(k)) === String(b.epost || "").toLowerCase()) await st.delete(k);
       return json({ ok: true });
     }
+    // --- invitasjoner («Inviter person»): «iv:<hash>» → {epost, av, laget, exp}. Bare hashen av lenken lagres.
+    if (sti === "/inv-ny") {
+      const e = String(b.epost || "").toLowerCase(), av = String(b.av || "").toLowerCase();
+      for (const [k, v] of await st.list({ prefix: "iv:", limit: 1000 })) if (v.exp < naa || (v.epost === e && v.av === av)) await st.delete(k);   // én gyldig per person
+      await st.put("iv:" + String(b.hash), { epost: e, av, laget: naa, exp: Number(b.exp) || naa + 7 * 86400 });
+      return json({ ok: true });
+    }
+    if (sti === "/inv-se" || sti === "/inv-bruk") {
+      const k = "iv:" + String(b.hash || ""), v = await st.get(k);
+      if (v && sti === "/inv-bruk") await st.delete(k);
+      return json(v && v.exp >= naa ? { ok: true, epost: v.epost, av: v.av } : { ok: false });
+    }
+    if (sti === "/inv-liste") {
+      const av = String(b.av || "").toLowerCase(), ut = [];
+      for (const v of (await st.list({ prefix: "iv:", limit: 1000 })).values()) if (v.av === av && v.exp >= naa) ut.push({ epost: v.epost, laget: v.laget, exp: v.exp });
+      return json({ invitasjoner: ut });
+    }
+    if (sti === "/inv-slett") {
+      const e = String(b.epost || "").toLowerCase(), av = String(b.av || "").toLowerCase();
+      for (const [k, v] of await st.list({ prefix: "iv:", limit: 1000 })) if (v.epost === e && v.av === av) await st.delete(k);
+      return json({ ok: true });
+    }
     if (sti === "/pk-utf-ny") {
       await st.put("pu:" + b.utf, naa + 300);
       for (const [k, exp] of await st.list({ prefix: "pu:", limit: 200 })) if (exp < naa) await st.delete(k);   // rydd opp
@@ -3678,25 +3749,145 @@ async function servereApi(req, env, epost, del, b) {
   if (!srv) return feil(404, "ukjent server");
   const liste = srv.medlemmer || [];
   if (!mm[2] && m === "POST") {
-    const e = String(b.epost || "").trim().toLowerCase();
-    if (!gyldigEpost(e)) return feil(400, "skriv en gyldig e-postadresse");
-    if (e === srv.eier) return feil(400, "du eier serveren");
-    if (liste.length >= 50) return feil(409, "høyst 50 personer per server");
-    const rolle = b.admin ? "admin" : "member", gml = liste.find((x) => x.epost === e);
-    srv.medlemmer = gml ? liste.map((x) => (x.epost === e ? { ...x, rolle } : x)) : [...liste, { epost: e, rolle, lagtTil: Math.floor(Date.now() / 1000) }];
-    await intern(reg, "/cloud/server-lagre", { server: srv });
-    await cloudFlis(env, e, srv, false, srv.eier);
-    await logg(env, "cloud_deling", epost, { tekst: srv.name + " → " + e + (b.admin ? " (administrator)" : "") });
+    const f = await delServer(env, reg, epost, srv, b.epost, !!b.admin);
+    if (f) return f;
     return json(await vis(srv));
   }
   if (mm[2] && m === "DELETE") {
     const e = decodeURIComponent(mm[2]).toLowerCase();
     if (!liste.some((x) => x.epost === e)) return feil(404, "ikke delt med " + e);
-    srv.medlemmer = liste.filter((x) => x.epost !== e);
-    await intern(reg, "/cloud/server-lagre", { server: srv });
-    await cloudFlis(env, e, srv, true);
-    await logg(env, "cloud_deling_fjernet", epost, { tekst: srv.name + " → " + e });
+    await fjernFraServer(env, reg, epost, srv, e);
     return json(await vis(srv));
+  }
+  return feil(405, "metode ikke støttet");
+}
+/** Del en koblet server med en person (medlem eller administrator). Gir en feil-Response, eller null når det gikk. */
+async function delServer(env, reg, epost, srv, hvem, admin) {
+  const e = String(hvem || "").trim().toLowerCase(), liste = srv.medlemmer || [];
+  if (!gyldigEpost(e)) return feil(400, "skriv en gyldig e-postadresse");
+  if (e === srv.eier) return feil(400, "du eier serveren");
+  const gml = liste.find((x) => x.epost === e);
+  if (!gml && liste.length >= 50) return feil(409, "høyst 50 personer per server");
+  const rolle = admin ? "admin" : "member";
+  srv.medlemmer = gml ? liste.map((x) => (x.epost === e ? { ...x, rolle } : x)) : [...liste, { epost: e, rolle, lagtTil: Math.floor(Date.now() / 1000) }];
+  await intern(reg, "/cloud/server-lagre", { server: srv });
+  await cloudFlis(env, e, srv, false, srv.eier);
+  await logg(env, "cloud_deling", epost, { tekst: srv.name + " → " + e + (admin ? " (administrator)" : "") });
+  return null;
+}
+async function fjernFraServer(env, reg, epost, srv, e) {
+  srv.medlemmer = (srv.medlemmer || []).filter((x) => x.epost !== e);
+  await intern(reg, "/cloud/server-lagre", { server: srv });
+  await cloudFlis(env, e, srv, true);
+  await logg(env, "cloud_deling_fjernet", epost, { tekst: srv.name + " → " + e });
+}
+
+// ---------- «Inviter person»: del tjenester og hjem, og send invitasjonen fra noreply@, i ett steg ----------
+// Invitasjonen er en engangslenke (/inviter/<token>) som virker i INV_DAGER dager. Bare tokenets hash lagres. Lenken
+// logger inn en NY konto (aldri brukt, uten passkey og totrinn); etterpå lager personen en passkey. En konto som
+// allerede er i bruk, sendes til den vanlige innloggingen – lenken er aldri en snarvei forbi passkey eller totrinn.
+const INV_DAGER = 7;
+const INV_PER_TIME = 20;   // invitasjoner per konto i timen
+/** Hjemmene personen eier: [{id, navn, medlemmer}] */
+async function eideSteder(env, epost) {
+  const { steder } = await (await intern(kontoStub(env, epost), "/liste")).json();
+  const ut = [];
+  for (const s of (steder || []).slice(0, 50)) {
+    const r = await intern(stedStub(env, s.id), "/admin", {});
+    if (r.ok) { const d = await r.json(); if (d.eier === epost) ut.push({ id: s.id, navn: d.navn, medlemmer: d.medlemmer || [] }); }
+  }
+  return ut;
+}
+/** Legg til / fjern et medlem i et hjem som eieren (samme vei som «Delt med» i appen). */
+async function hjemMedlem(env, eier, stedId, hvem, fjern) {
+  const h = new Headers({ "content-type": "application/json", "x-skjold-bruker": eier });
+  const r = await stedStub(env, stedId).fetch(new Request("https://do/u/medlemmer" + (fjern ? "/" + encodeURIComponent(hvem) : ""),
+    { method: fjern ? "DELETE" : "POST", headers: h, body: fjern ? undefined : JSON.stringify({ epost: hvem }) }));
+  if (r.ok) {
+    await synkMedlemmer(env, stedId, await r.clone().json());
+    await logg(env, "deling", eier, { sted: stedId, tekst: (fjern ? "DELETE " : "POST ") + "/medlemmer " + hvem });
+  }
+  return r;
+}
+async function lagInvitasjon(env, url, eier, e, ting, melding) {
+  const reg = registerStub(env);
+  const token = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  await intern(reg, "/inv-ny", { hash: await sha256hex("inv:" + token), epost: e, av: eier, exp: Math.floor(Date.now() / 1000) + INV_DAGER * 86400 });
+  const lenke = utsteder(env, url) + "/inviter/" + token;
+  if (!post.postOppsett(env).aktiv) return { lenke, sendt: false, grunn: "ikke_satt_opp" };
+  const info = await (await intern(kontoStub(env, eier), "/konto/info", { epost: eier })).json();
+  const m = post.MALER.invitasjon({ fraNavn: info.navn || eier, til: e, ting, lenke, melding, dager: INV_DAGER });
+  const r = await post.send(env, connect, { til: e, ...m, mal: "invitasjon" });
+  await logg(env, "invitasjon", eier, { tekst: post.maskert(e) + (r.sendt ? ": sendt" : ": ikke sendt (" + r.grunn + ")") });
+  return { lenke, sendt: !!r.sendt, grunn: r.sendt ? undefined : r.grunn };
+}
+/**
+ * /api/hjem/konto/personer – alle du deler med, samlet:
+ *   GET                              → {personer:[{epost,navn,servere:[{id,name,rolle}],steder:[{id,navn}],invitert}], servere, steder, post}
+ *   POST {epost, servere:[{id,admin}], steder:[id], melding?}  → deler alt og sender invitasjonen → {ok, sendt, grunn?, lenke}
+ *   POST /<epost>/invitasjon         → ny invitasjonslenke (den gamle slutter å virke)
+ *   DELETE /<epost>                  → fjerner personen fra alle serverne og hjemmene dine, og invitasjonen
+ */
+async function personerApi(req, env, epost, del, b, url) {
+  const reg = registerStub(env), m = req.method;
+  const servere = async () => (await (await intern(reg, "/cloud/servere", { eier: epost })).json()).servere;
+  if (del === "/personer" && m === "GET") {
+    const [sv, st, inv] = await Promise.all([servere(), eideSteder(env, epost), intern(reg, "/inv-liste", { av: epost }).then((r) => r.json())]);
+    const p = new Map();
+    const hent = (e) => { if (!p.has(e)) p.set(e, { epost: e, navn: "", servere: [], steder: [], invitert: null }); return p.get(e); };
+    for (const s of sv) for (const x of s.medlemmer || []) if (x.epost !== epost) hent(x.epost).servere.push({ id: s.id, name: s.name, rolle: x.rolle });
+    for (const s of st) for (const e of s.medlemmer) if (e !== epost) hent(e).steder.push({ id: s.id, navn: s.navn });
+    for (const x of inv.invitasjoner || []) if (x.epost !== epost) hent(x.epost).invitert = { laget: x.laget, utloper: x.exp };
+    const personer = await Promise.all([...p.values()].slice(0, 200).map(async (x) => {
+      const info = await (await intern(kontoStub(env, x.epost), "/konto/info", { epost: x.epost })).json();
+      return { ...x, navn: info.navn || "" };
+    }));
+    personer.sort((a, b2) => (a.navn || a.epost).localeCompare(b2.navn || b2.epost, "nb"));
+    return json({ personer, servere: sv.map((s) => ({ id: s.id, name: s.name, kind: s.kind })), steder: st.map((s) => ({ id: s.id, navn: s.navn })),
+      post: post.postOppsett(env).aktiv });
+  }
+  const tell = async () => (await (await intern(reg, "/cloud/tell", { nokkel: "inv|" + epost, maks: INV_PER_TIME })).json()).ok;
+  if (del === "/personer" && m === "POST") {
+    const e = String(b.epost || "").trim().toLowerCase();
+    if (!gyldigEpost(e)) return feil(400, "skriv en gyldig e-postadresse");
+    if (e === epost) return feil(400, "du kan ikke invitere deg selv");
+    const melding = String(b.melding || "").slice(0, 500);
+    const valgteSv = (Array.isArray(b.servere) ? b.servere : []).slice(0, 50), valgteSt = (Array.isArray(b.steder) ? b.steder : []).map(String).slice(0, 50);
+    const sv = await servere(), st = valgteSt.length ? await eideSteder(env, epost) : [];
+    for (const v of valgteSv) if (!sv.some((s) => s.id === String(v && v.id))) return feil(404, "ukjent server");
+    for (const id of valgteSt) if (!st.some((s) => s.id === id)) return feil(404, "ukjent hjem – du kan bare dele hjem du eier");
+    if (!(await tell())) return feil(429, "for mange invitasjoner – prøv igjen om en time");
+    const ting = [];
+    for (const v of valgteSv) {
+      const srv = sv.find((s) => s.id === String(v.id));
+      const f = await delServer(env, reg, epost, srv, e, !!v.admin);
+      if (f) return f;
+      ting.push((SERVERTYPER[srv.kind]?.navn || "Skjold") + (srv.name && srv.name !== SERVERTYPER[srv.kind]?.navn ? " («" + srv.name + "»)" : ""));
+    }
+    for (const id of valgteSt) {
+      const r = await hjemMedlem(env, epost, id, e, false);
+      if (!r.ok) return r;
+      ting.push("hjemmet «" + st.find((s) => s.id === id).navn + "»");
+    }
+    return json({ ok: true, ...(await lagInvitasjon(env, url, epost, e, ting, melding)) });
+  }
+  const mp = /^\/personer\/([^/]+)(\/invitasjon)?$/.exec(del);
+  if (!mp) return feil(404, "finnes ikke");
+  const e = decodeURIComponent(mp[1]).toLowerCase();
+  if (!gyldigEpost(e)) return feil(400, "ugyldig e-postadresse");
+  if (mp[2] && m === "POST") {
+    if (!(await tell())) return feil(429, "for mange invitasjoner – prøv igjen om en time");
+    const [sv, st] = await Promise.all([servere(), eideSteder(env, epost)]);
+    const ting = [...sv.filter((s) => (s.medlemmer || []).some((x) => x.epost === e)).map((s) => SERVERTYPER[s.kind]?.navn || s.name),
+      ...st.filter((s) => s.medlemmer.includes(e)).map((s) => "hjemmet «" + s.navn + "»")];
+    return json({ ok: true, ...(await lagInvitasjon(env, url, epost, e, ting, "")) });
+  }
+  if (!mp[2] && m === "DELETE") {
+    const [sv, st] = await Promise.all([servere(), eideSteder(env, epost)]);
+    for (const s of sv) if ((s.medlemmer || []).some((x) => x.epost === e)) await fjernFraServer(env, reg, epost, s, e);
+    for (const s of st) if (s.medlemmer.includes(e)) await hjemMedlem(env, epost, s.id, e, true);
+    await intern(reg, "/inv-slett", { av: epost, epost: e });
+    return json({ ok: true });
   }
   return feil(405, "metode ikke støttet");
 }
