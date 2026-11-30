@@ -84,5 +84,9 @@ PASSKEY_RP_ID = "skjold-lab.com"
 #   CF_API_TOKEN       – (valgfri, hemmelig) Cloudflare-token for automatisk fjerntilgang: Tunnel Edit + DNS Edit
 #   CF_ACCOUNT_ID      – (valgfri) Cloudflare-kontoen tunnelene lages i
 #   MEDIA_TUNNEL_ZONE  – (valgfri) domenet for media-<navn>-adressene, standard skjold-lab.com
+#   SESSION_SECRET     – (anbefalt, hemmelig) nøkkelen som signerer øktene; uten den lager registeret en selv
+#   TILLATTE_OPPHAV    – (valgfri) andre opphav (https://…) som får sende endrende kall med cookies til /api/hjem
+#                        (CSRF-vern, se SIKKERHET.md). Cloud selv, lokale adresser og appene er alltid tillatt.
+# DEV_INSECURE skal aldri settes i produksjon (den virker uansett bare over http).
 # Når begge er satt verifiseres JWT-en fra Access (Cf-Access-Jwt-Assertion). Uten dem avvises alle /api/hjem-kall,
 # med mindre DEV_INSECURE = "1" (bare lokalt: «npx wrangler dev --var DEV_INSECURE:1», godtar headeren X-Skjold-User).
