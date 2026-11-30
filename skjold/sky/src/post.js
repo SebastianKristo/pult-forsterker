@@ -340,13 +340,32 @@ export const MALER = {
       bunn: ["Har du ikke prøvd å logge inn? Da kan du se bort fra denne e-posten. Noen kan ha skrevet adressen din ved en feil.", BUNN_KONTO] });
     return { emne: `${d.kode} er koden din for Skjold`, ...r };
   },
-  /** {lenke, minutter?} */
+  /**
+   * «Glemt passordet?» i en tjeneste (Drive, Bilder …) eller Skjold-kontoen: {lenke, minutter?, tjeneste?, navn?, server?}.
+   * `tjeneste` er navnet brukeren ser («Skjold Drive»), `server` navnet på serveren («Drive hjemme»).
+   */
   tilbakestill(d) {
-    const r = ramme({ merkelapp: "Skjold-konto", tittel: "Tilbakestill passordet", forhånd: "Lag et nytt passord for Skjold-kontoen din.",
-      avsnitt: ["Noen (forhåpentligvis du) ba om å tilbakestille passordet for Skjold-kontoen din.", "Trykk på knappen for å lage et nytt passord."],
+    const tj = utenLinjeskift(d.tjeneste) || "", hvor = tj ? `brukeren din i ${tj}` : "Skjold-kontoen din";
+    const hei = utenLinjeskift(d.navn) ? `Hei, ${utenLinjeskift(d.navn).slice(0, 60)}.` : "";
+    const srv = utenLinjeskift(d.server) ? ` på serveren «${utenLinjeskift(d.server).slice(0, 60)}»` : "";
+    const r = ramme({ merkelapp: tj || "Skjold-konto", tittel: "Tilbakestill passordet", forhånd: `Lag et nytt passord for ${hvor}.`,
+      avsnitt: [...(hei ? [hei] : []), `Noen (forhåpentligvis du) ba om å tilbakestille passordet for ${hvor}${srv}.`, "Trykk på knappen for å lage et nytt passord."],
       knapp: { tekst: "Lag nytt passord", url: d.lenke }, notis: `Lenken virker i ${d.minutter || 30} minutter og kan brukes én gang.`,
-      bunn: ["Ba du ikke om dette? Da kan du se bort fra e-posten. Passordet ditt er ikke endret.", BUNN_KONTO] });
-    return { emne: "Tilbakestill passordet for Skjold", ...r };
+      bunn: ["Ba du ikke om dette? Da kan du se bort fra e-posten. Passordet ditt er ikke endret.", "Svar ikke på denne e-posten – den blir ikke lest.",
+        tj ? "Skjold Lab · skjold-lab.com" : BUNN_KONTO] });
+    return { emne: `Tilbakestill passordet for ${tj || "Skjold"}`, ...r };
+  },
+  /** Kvittering etter nytt passord: {tjeneste?, navn?, server?, lenke?, tid?} – lenke = innloggingssiden. */
+  passord_endret(d) {
+    const tj = utenLinjeskift(d.tjeneste) || "", hvor = tj ? `brukeren din i ${tj}` : "Skjold-kontoen din";
+    const hei = utenLinjeskift(d.navn) ? `Hei, ${utenLinjeskift(d.navn).slice(0, 60)}.` : "";
+    const srv = utenLinjeskift(d.server) ? ` på serveren «${utenLinjeskift(d.server).slice(0, 60)}»` : "";
+    const r = ramme({ merkelapp: (tj || "Skjold-konto") + " · sikkerhet", tittel: "Passordet ditt er endret", forhånd: `Passordet for ${hvor} ble nettopp endret.`,
+      avsnitt: [...(hei ? [hei] : []), `Passordet for ${hvor}${srv} ble endret ${fmtTid(d.tid)}.`, "Alle enheter er logget ut. Logg inn igjen med det nye passordet."],
+      ...(d.lenke ? { knapp: { tekst: "Logg inn", url: d.lenke } } : {}),
+      notis: "Var det ikke deg? Kontakt administratoren av serveren med en gang. Noen kan ha tilgang til e-posten din.",
+      bunn: ["Du får denne e-posten fordi passordet ble endret. Den kan ikke slås av.", "Svar ikke på denne e-posten – den blir ikke lest.", "Skjold Lab · skjold-lab.com"] });
+    return { emne: `Passordet ditt for ${tj || "Skjold"} er endret`, ...r };
   },
   /** {enhet, sted?, tid?, lenke, venter?} */
   ny_innlogging(d) {

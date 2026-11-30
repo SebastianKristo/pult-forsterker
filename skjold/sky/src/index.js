@@ -3230,6 +3230,7 @@ async function cloudApi(req, env, url) {
   const nabo = /^\/api\/cloud\/servers\/(srv_[a-z0-9]+)\/(naboer|tjenestetoken)$/.exec(p);
   if (nabo) return naboApi(req, env, iss, nabo[1], nabo[2], url);
   if (p === "/api/cloud/epost/del") return postDel(req, env, url, reg, svar);
+  if (p === "/api/cloud/epost/tilbakestill") return postTilbakestill(req, env, reg, svar);
   const m = /^\/api\/cloud\/servers\/(srv_[a-z0-9]+)(\/remote|\/members)?$/.exec(p);
   if (m) {
     const basic = /^Basic\s+(.+)$/i.exec(req.headers.get("authorization") || "");
@@ -3700,6 +3701,8 @@ const POST_DEL_PER_SERVER = 30;     // delings-e-poster per server per time
 const POST_DEL_PER_MOTTAKER = 5;    // per mottaker per time, fra alle servere til sammen
 const POST_INNLOGGING_PER_TIME = 6; // «Ny innlogging» per konto per time
 const POST_BREV_PER_TIME = 30;      // «Send e-post» per tjenesteeier per time
+const POST_PASSORD_PER_SERVER = 30;   // «Tilbakestill passord» og «Passordet er endret» per server per time
+const POST_PASSORD_PER_MOTTAKER = 5;  // per mottaker per time, fra alle servere til sammen
 
 /** Kjør i bakgrunnen (etter svaret) når det går; ellers vent. Feil svelges – e-post skal aldri stoppe en innlogging. */
 function bakgrunn(ctx, p) {
@@ -3744,16 +3747,32 @@ async function postAvmeld(req, env, url) {
  * adressene serveren har meldt inn (urls.remote, urls.local eller fjerntilgangen).
  * Kropp: {til, fra_navn, tjeneste?, tittel, lenke, melding?, har_passord?, utloper?} → {sendt, grunn?}
  */
-async function postDel(req, env, url, reg, svar) {
-  if (req.method !== "POST") return svar({ error: "method_not_allowed" }, 405);
+/** Serveren bak Basic server_id:server_secret, eller et ferdig feilsvar (401/403). */
+async function postServer(req, env, reg, svar) {
   const basic = /^Basic\s+(.+)$/i.exec(req.headers.get("authorization") || "");
   let id = "", hemmelighet = "";
   try { [id, hemmelighet] = basic ? atob(basic[1].trim()).split(":") : []; } catch { /* ugyldig */ }
   const srv = /^srv_[a-z0-9]+$/.test(id || "") ? (await (await intern(reg, "/cloud/server-hent", { id })).json()).server : null;
   if (!srv || !hemmelighet || !likTid(await sha256hex(hemmelighet), srv.hemmelighet)) {
-    return new Response(JSON.stringify({ error: "invalid_client" }), { status: 401, headers: { "content-type": "application/json", "www-authenticate": 'Basic realm="Skjold Cloud"' } });
+    return { feil: new Response(JSON.stringify({ error: "invalid_client" }), { status: 401, headers: { "content-type": "application/json", "www-authenticate": 'Basic realm="Skjold Cloud"' } }) };
   }
-  if ((await kontoRolle(env, srv.eier)).sperret) return svar({ error: "access_denied", error_description: "kontoen er sperret" }, 403);
+  if ((await kontoRolle(env, srv.eier)).sperret) return { feil: svar({ error: "access_denied", error_description: "kontoen er sperret" }, 403) };
+  return { srv };
+}
+/** Adressene serveren har meldt inn (urls.remote, urls.local og fjerntilgangen), som origin. Lenker i e-post må starte med en av dem. */
+const serverOpphav = (srv) => new Set([srv.urls?.remote, ...(srv.urls?.local || []), srv.remote?.enabled ? srv.remote.url : ""].filter(Boolean)
+  .map((u) => { try { return new URL(u).origin; } catch { return ""; } }).filter(Boolean));
+/** Gyldig lenke til en av serverens egne adresser, eller null. */
+function serverLenke(srv, v) {
+  let l;
+  try { l = new URL(String(v || "")); } catch { return null; }
+  return /^https?:$/.test(l.protocol) && !l.username && !l.password && serverOpphav(srv).has(l.origin) ? l : null;
+}
+
+async function postDel(req, env, url, reg, svar) {
+  if (req.method !== "POST") return svar({ error: "method_not_allowed" }, 405);
+  const { srv, feil: avvist } = await postServer(req, env, reg, svar);
+  if (avvist) return avvist;
   const b = await lesJson(req);
   const til = String(b.til || "").trim().toLowerCase();
   if (!post.gyldigAdresse(til)) return svar({ error: "invalid_request", error_description: "til må være én gyldig e-postadresse" }, 400);
@@ -3761,13 +3780,8 @@ async function postDel(req, env, url, reg, svar) {
   const tittel = String(b.tittel || "").replace(/[\r\n]+/g, " ").trim().slice(0, 120);
   if (!fraNavn || !tittel) return svar({ error: "invalid_request", error_description: "fra_navn og tittel må oppgis" }, 400);
   const melding = b.melding ? String(b.melding).slice(0, 500) : "";
-  let lenke;
-  try { lenke = new URL(String(b.lenke || "")); } catch { return svar({ error: "invalid_request", error_description: "ugyldig lenke" }, 400); }
-  const egne = new Set([srv.urls?.remote, ...(srv.urls?.local || []), srv.remote?.enabled ? srv.remote.url : ""].filter(Boolean)
-    .map((u) => { try { return new URL(u).origin; } catch { return ""; } }).filter(Boolean));
-  if (!/^https?:$/.test(lenke.protocol) || lenke.username || lenke.password || !egne.has(lenke.origin)) {
-    return svar({ error: "invalid_request", error_description: "lenken må peke på en av adressene til serveren" }, 400);
-  }
+  const lenke = serverLenke(srv, b.lenke);
+  if (!lenke) return svar({ error: "invalid_request", error_description: "lenken må peke på en av adressene til serveren" }, 400);
   const tjeneste = SERVERTYPER[srv.kind]?.navn || "Skjold";
   const mottaker = await sha256hex("post:" + til);
   if ((await (await intern(reg, "/cloud/post-avmeldt", { hash: mottaker })).json()).avmeldt) return svar({ sendt: false, grunn: "avmeldt" });
@@ -3781,6 +3795,40 @@ async function postDel(req, env, url, reg, svar) {
   const avmeld = await avmeldLenke(env, iss, til);
   const r = await post.send(env, connect, { til, ...m, fraNavn: fraNavn + " via Skjold", avmeld: { https: avmeld }, mal: "del" });
   await logg(env, "post_deling", srv.eier, { tekst: tjeneste + " → " + post.maskert(til) + (r.sendt ? ": sendt" : ": ikke sendt (" + r.grunn + ")") });
+  return svar(r.sendt ? { sendt: true } : { sendt: false, grunn: r.grunn }, r.sendt || r.grunn !== "midlertidig_feil" ? 200 : 502);
+}
+
+/**
+ * POST /api/cloud/epost/tilbakestill – «Glemt passordet?» for brukerne på en koblet server (Drive, Bilder …).
+ * Autentisering som /epost/del (Basic server_id:server_secret). Skyen bygger e-posten fra malen «Tilbakestill passord»
+ * med tjenestenavnet fra serverens type, og sender fra standardavsenderen (ikke-svar@ / noreply@). Lenken må peke på en
+ * av adressene serveren har meldt inn. Avmelding gjelder ikke (sikkerhets-e-post som brukeren selv ba om).
+ * Kropp: {til, navn?, lenke, utloper_min?, hva?: "tilbakestill" | "endret"} → {sendt, grunn?}
+ *   hva = "endret": kvitteringen «Passordet ditt er endret» (lenke = innloggingssiden, valgfri).
+ * Grenser: 5 per mottaker og 30 per server i timen (begge slagene til sammen).
+ */
+async function postTilbakestill(req, env, reg, svar) {
+  if (req.method !== "POST") return svar({ error: "method_not_allowed" }, 405);
+  const { srv, feil: avvist } = await postServer(req, env, reg, svar);
+  if (avvist) return avvist;
+  const b = await lesJson(req);
+  const hva = b.hva === "endret" ? "endret" : "tilbakestill";
+  const til = String(b.til || "").trim().toLowerCase();
+  if (!post.gyldigAdresse(til)) return svar({ error: "invalid_request", error_description: "til må være én gyldig e-postadresse" }, 400);
+  const navn = String(b.navn || "").replace(/[\r\n]+/g, " ").trim().slice(0, 60);
+  const lenke = b.lenke || hva === "tilbakestill" ? serverLenke(srv, b.lenke) : null;
+  if ((b.lenke || hva === "tilbakestill") && !lenke) return svar({ error: "invalid_request", error_description: "lenken må peke på en av adressene til serveren" }, 400);
+  const min = Math.round(Number(b.utloper_min));
+  const minutter = Number.isFinite(min) && min >= 5 && min <= 1440 ? min : 30;
+  const tjeneste = SERVERTYPER[srv.kind]?.navn || "Skjold";
+  if (!post.postOppsett(env).aktiv) { console.log("Skjold Post: ikke satt opp – e-post om passord fra " + tjeneste + " sendes ikke"); return svar({ sendt: false, grunn: "ikke_satt_opp" }); }
+  const r1 = await (await intern(reg, "/cloud/tell", { nokkel: "pp|" + srv.id, maks: POST_PASSORD_PER_SERVER })).json();
+  const r2 = r1.ok ? await (await intern(reg, "/cloud/tell", { nokkel: "ppm|" + (await sha256hex("post:" + til)), maks: POST_PASSORD_PER_MOTTAKER })).json() : { ok: false };
+  if (!r1.ok || !r2.ok) return svar({ error: "slow_down", error_description: "for mange e-poster – prøv igjen om en time" }, 429);
+  const d = { tjeneste, navn, server: srv.name, lenke: lenke ? lenke.toString() : "", minutter, tid: Date.now() };
+  const m = hva === "endret" ? post.MALER.passord_endret(d) : post.MALER.tilbakestill(d);
+  const r = await post.send(env, connect, { til, ...m, fraNavn: tjeneste, mal: hva === "endret" ? "passord_endret" : "tilbakestill" });
+  await logg(env, "post_passord", srv.eier, { tekst: tjeneste + " (" + (hva === "endret" ? "passord endret" : "tilbakestill") + ") → " + post.maskert(til) + (r.sendt ? ": sendt" : ": ikke sendt (" + r.grunn + ")") });
   return svar(r.sendt ? { sendt: true } : { sendt: false, grunn: r.grunn }, r.sendt || r.grunn !== "midlertidig_feil" ? 200 : 502);
 }
 
