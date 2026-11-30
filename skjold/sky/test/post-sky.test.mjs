@@ -1,0 +1,174 @@
+// Skjold Post i Workeren: delings-e-post fra servere, «Ny innlogging», avmelding og «Send e-post».
+// En liten falsk SMTP-server på 127.0.0.1 tar imot (ukryptert, bare tillatt med DEV_INSECURE=1 og SMTP_SIKKERHET=av).
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import net from "node:net";
+import { lagMiniflare, api, B } from "./hjelp.mjs";
+
+const post = [];   // mottatte e-poster: {fra, til[], data}
+let smtp, mf, mfAv;
+
+function falskSmtp() {
+  return net.createServer((c) => {
+    let buf = "", iData = false, cur = { til: [] };
+    c.on("error", () => {});   // Workeren lukkes mens en bakgrunnssending pågår
+    c.write("220 falsk ESMTP\r\n");
+    c.on("data", (d) => {
+      buf += d.toString("utf8");
+      for (;;) {
+        if (iData) {
+          const i = buf.indexOf("\r\n.\r\n");
+          if (i < 0) return;
+          cur.data = buf.slice(0, i + 2).replace(/\r\n\.\./g, "\r\n."); buf = buf.slice(i + 5); iData = false;
+          post.push(cur); cur = { til: [] };
+          c.write("250 ok\r\n"); continue;
+        }
+        const i = buf.indexOf("\r\n");
+        if (i < 0) return;
+        const l = buf.slice(0, i); buf = buf.slice(i + 2);
+        if (/^EHLO/i.test(l)) c.write("250-falsk\r\n250 8BITMIME\r\n");
+        else if (/^MAIL FROM:<(.+)>/i.test(l)) { cur.fra = /<(.+)>/.exec(l)[1]; c.write("250 ok\r\n"); }
+        else if (/^RCPT TO:<(.+)>/i.test(l)) { cur.til.push(/<(.+)>/.exec(l)[1]); c.write("250 ok\r\n"); }
+        else if (/^DATA/i.test(l)) { iData = true; c.write("354 send\r\n"); }
+        else if (/^QUIT/i.test(l)) { c.end("221 ha det\r\n"); }
+        else c.write("500 ukjent\r\n");
+      }
+    });
+  });
+}
+
+const vent = (ms) => new Promise((r) => setTimeout(r, ms));
+// «Ny innlogging» sendes i bakgrunnen for hver ny økt, så e-postene finnes etter mottaker, ikke etter rekkefølge.
+const til = (adr) => post.filter((e) => e.til.includes(adr));
+async function ventPa(adr, n = 1, ms = 3000) {
+  const slutt = Date.now() + ms;
+  while (til(adr).length < n && Date.now() < slutt) await vent(20);
+  return til(adr)[n - 1];
+}
+const tekstdel = (data) => {
+  const g = /boundary="([^"]+)"/.exec(data)[1];
+  return Buffer.from(data.split("--" + g)[1].split("\r\n\r\n")[1].replace(/\s+/g, ""), "base64").toString("utf8");
+};
+
+before(async () => {
+  smtp = falskSmtp().listen(0, "127.0.0.1");
+  await new Promise((r) => smtp.on("listening", r));
+  mf = lagMiniflare({ bindings: { OWNER_EMAILS: "sjef@skjold.no", SMTP_VERT: "127.0.0.1", SMTP_PORT: String(smtp.address().port), SMTP_SIKKERHET: "av", OIDC_ISSUER: "https://sky.test",
+    SMTP_BRUKER: "ikke-svar@skjold-lab.com", SMTP_TOKEN: "test-token", SMTP_TOKENS: '{"hei@skjold-lab.com":"test-token-2"}' } });
+  mfAv = lagMiniflare({ bindings: { OWNER_EMAILS: "sjef@skjold.no" } });   // uten Skjold Post
+});
+after(async () => { await mf.dispose(); await mfAv.dispose(); smtp.close(); });
+
+async function lagServer(m, eier = "ola@test.no") {
+  const { nokkel } = (await api(m, "POST", "/api/hjem/konto/autokobling", eier, { navn: "Drive" })).data;
+  const r = await m.dispatchFetch(B + "/api/cloud/pair/auto", { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + nokkel },
+    body: JSON.stringify({ kind: "skjold-drive", name: "Drive hjemme", version: "1.0", port: 8484, urls: { remote: "https://drive.eksempel.no", local: ["http://192.168.1.20:8484"] }, redirect_uris: [] }) });
+  return r.json();
+}
+const del = async (m, srv, kropp, hemmelighet = srv.server_secret) => {
+  const r = await m.dispatchFetch(B + "/api/cloud/epost/del", { method: "POST",
+    headers: { "content-type": "application/json", authorization: "Basic " + Buffer.from(srv.server_id + ":" + hemmelighet).toString("base64") }, body: JSON.stringify(kropp) });
+  return { status: r.status, data: await r.json() };
+};
+const deling = { til: "gjest@eksempel.no", fra_navn: "Ola Nordmann", tjeneste: "noe annet", tittel: "Ferie 2027", lenke: "https://drive.eksempel.no/s/abc123", melding: "Her er bildene!" };
+
+test("deling: serveren ber Skjold Cloud sende «Du har fått tilgang», bygd fra malen", async () => {
+  const srv = await lagServer(mf);
+  const r = await del(mf, srv, deling);
+  assert.equal(r.status, 200); assert.deepEqual(r.data, { sendt: true });
+  const e = await ventPa("gjest@eksempel.no");
+  assert.equal(e.fra, "ikke-svar@skjold-lab.com"); assert.deepEqual(e.til, ["gjest@eksempel.no"]);
+  assert.match(e.data, /^From: "Ola Nordmann via Skjold" <ikke-svar@skjold-lab\.com>$/m);
+  assert.match(e.data, /^List-Unsubscribe: <https:\/\/sky\.test\/api\/post\/avmeld\?a=gjest%40eksempel\.no&s=[A-Za-z0-9_-]+>$/m);
+  const t = tekstdel(e.data);
+  assert.match(t, /Ola Nordmann har delt «Ferie 2027» med deg i Skjold Drive/);   // tjenesten kommer fra serverens type
+  assert.match(t, /https:\/\/drive\.eksempel\.no\/s\/abc123/);
+  assert.match(t, /Her er bildene!/);
+  // Valhalla-loggen har hendelsen, uten innhold og med maskert mottaker
+  const akt = (await api(mf, "GET", "/api/hjem/konto/aktivitet", "ola@test.no")).data;
+  const h = akt.find((x) => x.type === "post_deling");
+  assert.ok(h); assert.match(h.tekst, /g\*\*\*@eksempel\.no: sendt/); assert.ok(!h.tekst.includes("Ferie"));
+});
+
+test("deling: feil nøkkel, lenke til en annen adresse og ugyldig mottaker avvises", async () => {
+  const srv = await lagServer(mf);
+  assert.equal((await del(mf, srv, deling, "sks_feil")).status, 401);
+  assert.equal((await del(mf, srv, { ...deling, lenke: "https://ond.eksempel.no/s/abc" })).status, 400);
+  assert.equal((await del(mf, srv, { ...deling, lenke: "https://drive.eksempel.no.ond.no/s/abc" })).status, 400);
+  assert.equal((await del(mf, srv, { ...deling, til: "a@b.no, c@d.no" })).status, 400);
+  assert.equal((await del(mf, srv, { ...deling, til: "x@eksempel.no>\r\nRCPT TO:<y@eksempel.no" })).status, 400);
+  assert.equal((await del(mf, srv, { ...deling, tittel: "" })).status, 400);
+  // lenke til hjemmenettet er tillatt (meldt inn som lokal adresse)
+  assert.equal((await del(mf, srv, { ...deling, til: "lokal@eksempel.no", lenke: "http://192.168.1.20:8484/s/abc" })).data.sendt, true);
+});
+
+test("deling: grense per mottaker per time", async () => {
+  const srv = await lagServer(mf, "kari@test.no");
+  let siste;
+  for (let i = 0; i < 6; i++) siste = await del(mf, srv, { ...deling, til: "mye@eksempel.no" });
+  assert.equal(siste.status, 429);
+  assert.equal((await del(mf, srv, { ...deling, til: "annen@eksempel.no" })).status, 200);
+});
+
+test("avmelding: GET viser bekreftelse, POST melder av, og nye delinger sendes ikke", async () => {
+  const srv = await lagServer(mf, "per@test.no");
+  await del(mf, srv, { ...deling, til: "avmeld@eksempel.no" });
+  const e = await ventPa("avmeld@eksempel.no");
+  const lenke = /^List-Unsubscribe: <([^>]+)>/m.exec(e.data)[1].replace("https://sky.test", B);
+  const g = await mf.dispatchFetch(lenke);
+  assert.equal(g.status, 200); assert.match(await g.text(), /Meld meg av/);
+  assert.equal((await mf.dispatchFetch(lenke.replace(/s=[^&]+/, "s=feil"), { method: "POST" })).status, 400);
+  const p = await mf.dispatchFetch(lenke, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "List-Unsubscribe=One-Click" });
+  assert.equal(p.status, 200);
+  assert.deepEqual((await del(mf, srv, { ...deling, til: "avmeld@eksempel.no" })).data, { sendt: false, grunn: "avmeldt" });
+});
+
+test("uten SMTP_TOKEN: delingen svarer sendt:false, og innlogging virker som før", async () => {
+  const srv = await lagServer(mfAv);
+  assert.deepEqual((await del(mfAv, srv, deling)).data, { sendt: false, grunn: "ikke_satt_opp" });
+  for (let i = 0; i < 2; i++) assert.equal((await api(mfAv, "GET", "/api/hjem/meg", "ny@test.no")).status, 200);
+  const s = (await api(mfAv, "GET", "/api/hjem/post", "sjef@skjold.no")).data;
+  assert.equal(s.aktiv, false);
+  assert.equal((await api(mfAv, "POST", "/api/hjem/post/send", "sjef@skjold.no", { til: "a@eksempel.no", emne: "x", tekst: "y" })).status, 503);
+});
+
+test("ny innlogging: ingen e-post for den første økten, så én per ny enhet – og den kan slås av", async () => {
+  await api(mf, "GET", "/api/hjem/meg", "varsel@test.no");   // første gang: kontoen er ny
+  await vent(300);
+  assert.equal(til("varsel@test.no").length, 0);
+  await api(mf, "GET", "/api/hjem/meg", "varsel@test.no");   // ny økt (ingen cookie) = ny enhet
+  const e = await ventPa("varsel@test.no");
+  assert.deepEqual(e.til, ["varsel@test.no"]);
+  assert.match(e.data, /^Subject: =\?UTF-8\?B\?/m);
+  assert.match(tekstdel(e.data), /Skjold-kontoen din ble nettopp brukt fra en ny nettleser/);
+  assert.match(tekstdel(e.data), /\/konto\/\?side=sikkerhet/);
+  assert.equal((await api(mf, "GET", "/api/hjem/konto", "varsel@test.no")).data.varselInnlogging, true);
+  // slå av
+  assert.equal((await api(mf, "PATCH", "/api/hjem/konto", "varsel@test.no", { varselInnlogging: false })).data.varselInnlogging, false);
+  await vent(300);
+  const n = til("varsel@test.no").length;
+  await api(mf, "GET", "/api/hjem/meg", "varsel@test.no");
+  await vent(300);
+  assert.equal(til("varsel@test.no").length, n);
+});
+
+test("send e-post: bare tjenesteeieren, med avsenderne som har token", async () => {
+  assert.deepEqual((await api(mf, "GET", "/api/hjem/post", "ola@test.no")).data.avsendere, []);
+  assert.equal((await api(mf, "POST", "/api/hjem/post/send", "ola@test.no", { til: "a@eksempel.no", emne: "x", tekst: "y" })).status, 403);
+  const s = (await api(mf, "GET", "/api/hjem/post", "sjef@skjold.no")).data;
+  assert.equal(s.aktiv, true); assert.equal(s.kanSende, true);
+  assert.deepEqual(s.avsendere, ["ikke-svar@skjold-lab.com", "hei@skjold-lab.com"]);
+  assert.equal((await api(mf, "POST", "/api/hjem/post/send", "sjef@skjold.no", { fra: "annen@skjold-lab.com", til: "a@eksempel.no", emne: "x", tekst: "y" })).status, 400);
+  assert.equal((await api(mf, "POST", "/api/hjem/post/send", "sjef@skjold.no", { til: "ugyldig", emne: "x", tekst: "y" })).status, 400);
+  const r = await api(mf, "POST", "/api/hjem/post/send", "sjef@skjold.no", { fra: "hei@skjold-lab.com", fraNavn: "Skjold Lab", til: "a@eksempel.no, b@eksempel.no",
+    emne: "Velkommen", tekst: "Hei!\n\n.Punktum først\n\nHilsen Skjold Lab", svarTil: "jemtlands@proton.me" });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const e = await ventPa("b@eksempel.no");
+  assert.equal(e.fra, "hei@skjold-lab.com"); assert.deepEqual(e.til, ["a@eksempel.no", "b@eksempel.no"]);
+  assert.match(e.data, /^Reply-To: jemtlands@proton\.me$/m);
+  assert.ok(!/^Auto-Submitted/m.test(e.data));
+  assert.match(tekstdel(e.data), /\.Punktum først/);
+  // forhåndsvisning av malene
+  const mal = await mf.dispatchFetch(B + "/api/hjem/post/mal/del", { headers: { "x-skjold-user": "sjef@skjold.no" } });
+  assert.equal(mal.status, 200); assert.match(await mal.text(), /Du har fått tilgang til/);
+});

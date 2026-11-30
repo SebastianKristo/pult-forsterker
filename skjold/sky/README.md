@@ -248,6 +248,112 @@ domene for medietunnelene om ønskelig). Uten `CF_API_TOKEN` og `CF_ACCOUNT_ID` 
 `media-*`-adressene skal ikke ligge bak Access. Merk at mye video gjennom Cloudflares proxy på gratisplanen er en
 gråsone i vilkårene.
 
+## Skjold Post: e-post via Proton
+
+Skjold Cloud sender e-post fra `skjold-lab.com` gjennom Proton Mail med eget domene. Workeren snakker SMTP direkte med
+Proton (`connect()` fra `cloudflare:sockets`, port 587 med STARTTLS – port 25 er stengt i Workers). Koden ligger i
+`src/post.js` (SMTP-klient, MIME og maler) og nederst i `src/index.js` (rutene).
+
+Hva som sendes:
+
+| E-post | Når | Til |
+|---|---|---|
+| «Du har fått tilgang til …» | En server (Drive nå; Notat, Skriv og Bilder senere) deler med en e-postadresse | Mottakeren, også uten Skjold-konto |
+| «Ny innlogging på kontoen» | En ny nettleser eller telefon logger inn (ikke den aller første gangen) | Kontoens e-post. Kan slås av under Sikkerhet |
+| Brev fra «Send e-post» | Tjenesteeieren sender fra `/konto/?side=post` | Hvem som helst (høyst 10 per e-post) |
+| «Kode for innlogging», «Tilbakestill passord», «Bekreft e-postadressen» | Malene finnes, men brukes ikke ennå: innloggingen er Cloudflare Access, og Access sender kodene selv. Det finnes ingen passord å tilbakestille | – |
+
+Alt er valgfritt: **uten `SMTP_TOKEN` virker alt som før**, og e-postene hoppes over (det står i loggen).
+Innhold og token logges aldri; loggen har mal, maskert mottaker (`k***@eksempel.no`) og om det gikk.
+
+### 1. Proton: domene, adresse og SMTP-token
+
+SMTP-innsending med token finnes for Proton-planer med eget domene (Proton for Business, Visionary og Family, ifølge
+Protons hjelpesider; sjekk at «SMTP-tokens» står i innstillingene for planen din).
+
+1. Proton Mail → Innstillinger → **Domenenavn** → *Legg til domene* → `skjold-lab.com`. Proton viser DNS-postene under (steg 2).
+2. Når domenet er bekreftet: **Adresser** → lag `ikke-svar@skjold-lab.com` (avsender for automatiske e-poster). Lag gjerne
+   `hei@skjold-lab.com` også, for «Send e-post».
+3. Innstillinger → **IMAP/SMTP** → **SMTP-tokens** → *Generer token*. Velg `ikke-svar@skjold-lab.com`, gi tokenet et navn
+   («Skjold Cloud»), og kopier tokenet. Det vises bare én gang. Ett token gjelder én adresse; lag ett per adresse.
+   Innloggingspassordet til Proton virker **ikke** her.
+
+Serveren er `smtp.protonmail.ch`, port 587, STARTTLS, brukernavn = adressen, passord = tokenet.
+
+### 2. DNS i Cloudflare (sonen skjold-lab.com)
+
+Legg inn postene Proton viser (verdiene i `<>` kommer fra Proton):
+
+| Type | Navn | Innhold | Merk |
+|---|---|---|---|
+| TXT | `@` | `protonmail-verification=<kode>` | Bekrefter at domenet er ditt |
+| MX | `@` | `mail.protonmail.ch` (prioritet 10) og `mailsec.protonmail.ch` (prioritet 20) | For å ta imot svar |
+| TXT | `@` | `v=spf1 include:_spf.protonmail.ch ~all` | SPF. Bare én SPF-post: slå sammen hvis det finnes en |
+| CNAME | `protonmail._domainkey` | `<verdien fra Proton>` | DKIM. **DNS only** (grå sky), ikke proxy |
+| CNAME | `protonmail2._domainkey` | `<verdien fra Proton>` | DKIM, DNS only |
+| CNAME | `protonmail3._domainkey` | `<verdien fra Proton>` | DKIM, DNS only |
+| TXT | `_dmarc` | `v=DMARC1; p=quarantine` | DMARC. Start gjerne med `p=none` en uke og se at alt går gjennom |
+
+Er Cloudflare Email Routing slått på for domenet, må det slås av (det eier MX-postene). Vent til Proton viser grønt
+for alle postene før du sender.
+
+### 3. Hemmelighetene i Workeren
+
+Tokenet skrives inn av deg, aldri i koden eller i GitHub:
+
+```sh
+cd skjold/sky
+npx wrangler secret put SMTP_BRUKER     # ikke-svar@skjold-lab.com
+npx wrangler secret put SMTP_TOKEN      # tokenet fra Proton
+# valgfritt, flere avsendere for «Send e-post» (ett token per adresse):
+npx wrangler secret put SMTP_TOKENS     # {"hei@skjold-lab.com":"<token>"}
+```
+
+Eller i dashbordet: Workers & Pages → skjold-hjem → Settings → Variables and Secrets → *Add* → type **Secret**.
+Hemmeligheter beholdes ved deploy, også når arbeidsflyten `Sky` (`.github/workflows/sky.yml`) legger ut Workeren, så de
+trenger **ikke** være GitHub Secrets. Arbeidsflyten bruker bare `CLOUDFLARE_API_TOKEN` og `CLOUDFLARE_ACCOUNT_ID`.
+
+Ikke-hemmelige innstillinger står i `wrangler.toml` under `[vars]`: `SMTP_VERT` (`smtp.protonmail.ch`), `SMTP_PORT` (`587`)
+og `POST_NAVN` (avsendernavnet, `Skjold`).
+
+Prøv: logg inn på `/konto/?side=post` som tjenesteeier (OWNER_EMAILS) og send en e-post til deg selv. Under «Malene» ser
+du alle malene med eksempeltekst.
+
+### API for servere: `POST /api/cloud/epost/del`
+
+Basic-autentisering med serverens Cloud-nøkkel (`server_id:server_secret`, samme som `/api/cloud/servers/…`).
+
+```json
+{ "til": "ola@eksempel.no", "fra_navn": "Kari Nordmann", "tittel": "Ferieplaner 2027",
+  "lenke": "https://drive.eksempel.no/s/abc123", "melding": "Her er planene.", "har_passord": false, "utloper": 1798761600000 }
+```
+
+Svar: `{"sendt": true}`, eller `{"sendt": false, "grunn": "ikke_satt_opp" | "avmeldt" | "avvist"}` (200),
+`429` ved for mange, `502` med `"grunn": "midlertidig_feil"` når Proton ikke svarte etter to forsøk.
+
+- Skyen bygger e-posten selv fra delingsmalen. Serveren bestemmer bare navn, tittel, lenke og en kort melding (høyst 500
+  tegn, vist som tekst). Tjenestenavnet kommer fra serverens type (`skjold-drive` → «Skjold Drive»).
+- `lenke` må peke på en adresse serveren har meldt inn (`urls.remote`, `urls.local` eller fjerntilgangen).
+- Grenser: 30 per server per time og 5 per mottaker per time (fra alle servere til sammen).
+- Hver e-post har `List-Unsubscribe` (også ett-klikk, RFC 8058). Den som melder seg av, får ikke flere delings-e-poster
+  (bare SHA-256 av adressen lagres).
+- Sendingen prøves én gang til ved midlertidige feil (nett, 4xx). Det er ingen kø: serveren får vite om det gikk, og
+  viser lenken så brukeren kan sende den selv.
+
+Spesifikasjon for Notat, Skriv og Bilder (gjøres senere, samme mønster som Drive i `drive/server/src/epost.ts`): når
+brukeren deler med en e-postadresse, lag (eller gjenbruk) en offentlig lenke med samme rettigheter og kall
+`/api/cloud/epost/del` med `tittel` = dokumentets, albumets eller notatets navn. Er mottakeren en bruker på serveren, del
+med brukeren og send lenken til objektet i web-appen. Vis lenken til brukeren når `sendt` er `false`.
+
+### Lese e-post (innboksen)
+
+Proton slipper ikke andre enn egne apper og **Proton Mail Bridge** til innboksen (IMAP). Bridge kjører på en Mac eller PC
+og dekrypterer lokalt, så en innboks i Skjold Cloud er ikke mulig uten å flytte nøklene ut av Proton. Valgene:
+
+- **Proton-appen eller mail.proton.me** (anbefalt): svar på e-post til `hei@skjold-lab.com` der.
+- **Proton Mail Bridge på en Mac** som alltid står på: da kan Apple Mail, Thunderbird eller en egen Skjold-tjeneste på
+  hjemmenettet lese innboksen over IMAP (`127.0.0.1:1143`). Det kan bli en «Skjold Post»-innboks i en senere runde.
+
 ## Oppsett i Cloudflare (én gang)
 
 **Bytte fra det gamle domenet.** Skyen lå før på `skjold-styring.smarthjemexperten.no`. Enheter og apper med eldre
