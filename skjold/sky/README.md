@@ -201,6 +201,26 @@ er utelatt. `sub` er den samme som i `id_token`, så brukeren kobles når hen lo
 `picture` er `/oauth/bilde/<sub>?v=<versjon>`: offentlig (sub er en HMAC og kan ikke gjettes), og versjonen endres når
 bildet byttes.
 
+### Serverne finner og stoler på hverandre (auto-kobling)
+
+Serverne på samme Skjold-konto trenger ingen nøkler eller adresser seg imellom. Begge kallene bruker serverens egen
+nøkkel (Basic `server_id:server_secret`):
+
+- `GET /api/cloud/servers/<id>/naboer[?kind=skjold-musikk,skjold-drive]` → `{servers: [{server_id, kind, navn, produkt,
+  version, urls: {remote, local[], tailscale[]}, sist_sett}]}`. Bare de andre serverne til eieren, aldri hemmeligheter.
+  `tailscale` er adressene i `100.64.0.0/10` eller `*.ts.net`. `sist_sett` er siste gang serveren snakket med Skjold Cloud.
+- `POST /api/cloud/servers/<id>/tjenestetoken {til, scope}` → `{token, expires_in: 300, scope, aud, til}`. Tokenet er en
+  JWT (ES256) signert med OIDC-nøkkelen (JWKS på `/.well-known/jwks.json`): `iss` = Skjold Cloud, `aud` =
+  `skjold-server:<til>`, `sub` = `skjold-server:<fra>`, `typ` = `skjold-tjeneste`, `kind_fra`, `kind_til`, `konto`
+  (samme `sub` som i `id_token`, ikke e-post), `scope`, `iat`, `exp` (5 min) og `jti`.
+  - Faste scopes, og bare mellom bestemte typer: `backup.les` (Backup → alle), `musikk.klynge` (Musikk → Musikk),
+    `drive.snarvei` (Notat/Skriv → Drive). Annet gir 400/403.
+  - En server på en annen konto (eller som ikke finnes) gir 404. Høyst 240 tokens per server i timen (429).
+  - Aktivitetsloggen til kontoen får én linje per par og scope i timen (`cloud_tjenestetoken`).
+  - `typ` og `aud` gjør at tokenet aldri kan brukes som et OIDC-token, og omvendt.
+
+Mottakeren sjekker tokenet med modulen `skjold-tjenestetoken` (beskrevet i `docs/tjenestetoken.md` i skjold-repoet).
+
 ### Automatisk fjerntilgang (bare administratorer)
 
 Er eieren av kontoen tjenesteeier eller Valhalla-administrator, viser `/koble` for Skjold-tjenestene valget **Slå på
