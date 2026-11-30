@@ -17,7 +17,7 @@ routes = [
 directory = "../app/dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-run_worker_first = ["/api/*", "/enhet/*", "/oauth/*", "/.well-known/*", "/cloud", "/cloud/", "/koble", "/koble/"]
+run_worker_first = ["/api/*", "/enhet/*", "/oauth/*", "/.well-known/*", "/cloud", "/cloud/", "/koble", "/koble/", "/inn", "/inn/", "/epost-inn"]
 
 [[durable_objects.bindings]]
 name = "STED"
@@ -70,6 +70,10 @@ new_sqlite_classes = ["Register"]
 SMTP_VERT = "smtp.protonmail.ch"
 SMTP_PORT = "587"
 POST_NAVN = "Skjold"
+# Universell passkey: nye passkeys lages for hoveddomenet, så den samme virker i hele Skjold («Logg inn med Skjold»).
+# Eldre passkeys (rpId hjem.skjold-lab.com) virker fortsatt. PASSKEY_ORIGINS (valgfri, kommaseparert https-liste) er
+# andre egne adresser under domenet som får bruke dem mot Cloud; andre underdomener godtas aldri.
+PASSKEY_RP_ID = "skjold-lab.com"
 
 # Variabler settes i dashbordet (Workers & Pages → skjold-hjem → Settings → Variables and Secrets) eller med
 # «npx wrangler secret put NAVN», og beholdes ved deploy (keep_vars):
