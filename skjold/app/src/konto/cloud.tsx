@@ -75,7 +75,7 @@ function Flis({ t, skjold, rediger }: { t: Tjeneste; skjold: boolean; rediger?: 
       <a href={t.url} target="_blank" rel="noopener noreferrer" style="position:absolute;inset:0;border-radius:20px" aria-label={'Åpne ' + t.navn} />
       <Ikon type={t.type} navn={t.navn + ' ' + (t.notat || '')} />
       <span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px">
-        <b style="font-size:15.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{t.navn}</b>
+        <b style="font-size:15.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{visNavn(t)}</b>
         <span style={S.liten + ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis'}>{t.notat || vert(t.url)}</span>
         <span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:3px">
           <span style={`display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:${prikk[0]}`}><i style={`width:7px;height:7px;border-radius:4px;background:${prikk[0]}`} />{prikk[1]}</span>
@@ -334,13 +334,16 @@ function App({ navn, href, farge, ik, ny = false, logo }: { navn: string; href: 
     </a>);
 }
 
+/** Generisk navn («Skjold») fra en server blir tjenestens navn ut fra notatet, f.eks. «Skjold Media». */
+const visNavn = (t: Tjeneste) => (/^skjold$/i.test(t.navn.trim()) && /^Skjold [A-ZÆØÅ][a-zæøå]+/.test(t.notat || '') ? (t.notat || '').match(/^Skjold [A-ZÆØÅ][a-zæøå]+/)![0] : t.navn);
+
 function StatusRad({ t, skjold }: { t: Tjeneste; skjold: boolean }) {
   const st = useStatus(t.url);
   const farge = { sjekker: '#6b6b70', oppe: '#6fcf7f', nede: '#e8564a', lokal: '#8b8b86' }[st];
   return (
     <a href={t.url} target="_blank" rel="noopener noreferrer" class="cr">
       <Ikon type={t.type} px={34} navn={t.navn + ' ' + (t.notat || '')} />
-      <span style="flex:1;min-width:0;display:flex;flex-direction:column"><b style="font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{t.navn}</b>
+      <span style="flex:1;min-width:0;display:flex;flex-direction:column"><b style="font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{visNavn(t)}</b>
         <span style={S.liten + ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis'}>{[t.deltAv ? 'Delt av ' + t.deltAv : '', t.sted, t.notat || vert(t.url)].filter(Boolean).join(' · ')}</span></span>
       {skjold && <span class="mono" style="font-size:9.5px;letter-spacing:.08em;color:var(--gull)">SKJOLD-ID</span>}
       <i title={{ sjekker: 'Sjekker', oppe: 'På nett', nede: 'Svarer ikke', lokal: 'Hjemmenettet' }[st]} style={`width:8px;height:8px;border-radius:4px;flex-shrink:0;background:${farge}`} />
