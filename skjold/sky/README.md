@@ -73,6 +73,16 @@ ikke nås direkte. Kontrakten (API og meldingsformat) står i [`docs/SKJOLD_HJEM
 - Økt-nøkkelen er `SESSION_SECRET` hvis den er satt, ellers en tilfeldig nøkkel som registeret lager én gang.
 - Valhalla kan tilbakestille totrinnsbekreftelsen for en konto som har mistet telefonen og reservekodene.
 
+## Brukernavn og passord
+
+Under **Sikkerhet** kan brukeren lage et brukernavn og et passord (minst 10 tegn). Innloggingssiden (`/inn`, også
+fra «Logg inn med Skjold») har «Logg inn med brukernavn og passord»: `POST /api/inn/passord {bruker, passord}`, der
+`bruker` er brukernavnet eller e-posten.
+- Passordet lagres som PBKDF2-SHA256 (100 000 runder, eget salt) i Konto-objektet. Brukernavnet er unikt (registeret).
+- Feil teller i vernet (per IP og per konto), og kontoen låses i 15 minutter etter 10 feil.
+- Med totrinnsbekreftelse er økten ikke bekreftet etter passordet: passkey, kode eller godkjenning trengs først.
+- `GET|POST|DELETE /api/hjem/konto/passord`. Nytt passord krever det gamle.
+
 ## Universell passkey (én passkey for hele Skjold)
 
 Brukeren lager **én** passkey på `/konto` → Sikkerhet (**Lag universell passkey**). Den virker for Skjold Cloud og,

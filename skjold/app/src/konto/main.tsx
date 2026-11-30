@@ -11,6 +11,7 @@ import { VedlikeholdBanner, type Vedlikehold } from '../lib/vedlikehold';
 import { Apper, CloudDashbord } from './cloud';
 import { SendEpost } from './post';
 import { Personer } from './personer';
+import { PassordKort } from './passord';
 
 interface Meg { epost: string; valhalla: boolean; eier: boolean; tofa: boolean; tofaOk: boolean; vedlikehold?: Vedlikehold | null; som?: { admin: string; utloper: number } }
 interface Sted { id: string; navn: string; rolle: 'eier' | 'medlem'; enheter: number; online: number; medlemmer?: string[] }
@@ -82,6 +83,7 @@ function Sikkerhet({ k, last }: { k: Konto; last: () => void }) {
       <div style={S.kort}>
         <span style="font-size:17px;font-weight:600">Slik logger du inn</span>
         <div style={`padding:12px 14px;border-radius:14px;font-size:13.5px;${k.tofa.aktiv ? 'background:#0f1a12;border:1px solid #24432b' : 'background:#1c170d;border:1px solid #5a4420'}`}>{k.tofa.aktiv ? '✓ Totrinnsbekreftelse er på. Nye enheter må bekrefte med passkey, kode eller fra en enhet du allerede er logget inn på.' : 'Totrinnsbekreftelse er av. Legg til en passkey eller en kodeapp for å slå den på.'}</div>
+        <PassordKort epost={k.epost} />
         <div style={S.rad}><span style="flex:1"><b>E-post-kode eller Google</b><br /><span style={S.liten}>Du logger inn med {k.epost} via Cloudflare Access.</span></span><span class="mono" style="font-size:11px;color:var(--gronn)">PÅ</span></div>
         <div style={S.rad}>
           <span style="flex:1"><b>Kodeapp</b><br /><span style={S.liten}>{k.tofa.kodeapp ? `På · ${k.tofa.reservekoderIgjen} reservekoder igjen` : 'Av – en kodeapp på telefonen gir deg en sekssifret kode som andre trinn.'}</span></span>
@@ -170,6 +172,7 @@ function App() {
           <span style={`width:34px;height:34px;flex-shrink:0;border-radius:17px;display:flex;align-items:center;justify-content:center;font-weight:700;${ok ? 'background:var(--gronn);color:#0b0b0c' : 'background:#1c170d;border:1px solid #5a4420;color:var(--gull)'}`}>{ok ? '✓' : n}</span>
           <span style="display:flex;flex-direction:column;gap:10px;flex:1;min-width:0"><b style="font-size:16px">{t}</b>{c}</span>
         </div>))}
+      <div style={S.kort}><span style={S.liten}>Har du ikke en telefon eller PC med passkey? Lag brukernavn og passord i stedet.</span><PassordKort epost={k.epost} /></div>
       <div style="display:flex;gap:10px"><button onClick={() => setSide('cloud')} style={S.gull}>Se tjenestene mine</button></div>
     </div>);
   else if (side === 'velkommen') innhold = (

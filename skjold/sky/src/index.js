@@ -634,11 +634,13 @@ async function idBruker(req, env) {
   if (!gyldigEpost(epost) || !likTid(sig, await oktSign(env, "id|" + epost + "|" + sid + "|" + exp))) return null;
   // økten må finnes og være bekreftet
   const n = epost + "|" + sid, hit = OKT_CACHE.get(n);
-  if (hit && Date.now() - hit.t < 60000) return hit.bekreftet ? epost : null;
+  // En økt fra passord-innlogging kan vente på totrinn: identiteten gjelder da, og hentOkt sier at økten ikke er
+  // bekreftet, så alt unntatt bekreftelsen stenges (som med e-postkoden).
+  if (hit && Date.now() - hit.t < 60000) return epost;
   const r = await (await intern(kontoStub(env, epost), "/okt/sjekk", { sid })).json();
   if (!r.finnes) return null;
   OKT_CACHE.set(n, { t: Date.now(), bekreftet: r.bekreftet });
-  return r.bekreftet ? epost : null;
+  return epost;
 }
 /** Bare stier på Cloud selv (ingen åpen videresending): /konto/, /oauth/authorize?…, /koble … */
 function tryggNeste(n, standard = "/konto/") {
@@ -666,6 +668,7 @@ async function innApi(req, env, url, ctx) {
     return json({ challenge: utf, rpId: passkeyRp(env, url), timeout: 60000, userVerification: "required", allowCredentials: [] });
   }
   if (p === "/api/inn/invitasjon") return brukInvitasjon(req, env, ctx);
+  if (p === "/api/inn/passord") return innPassord(req, env, ctx);
   if (p !== "/api/inn/passkey") return feil(404, "finnes ikke");
   const laast = await vernSjekk(env, req);
   if (laast) return laast;
@@ -723,6 +726,37 @@ async function brukInvitasjon(req, env, ctx) {
   return new Response(JSON.stringify({ ok: true, epost, neste: "/konto/?velkommen=1&invitert=1" }), { status: 200, headers: h });
 }
 
+/**
+ * POST /api/inn/passord {bruker (brukernavn eller e-post), passord} → {ok, epost, tofa}
+ * + Set-Cookie (skjold_okt og __Host-skjold_id). Med totrinn er økten ikke bekreftet: siden man sendes til, ber om
+ * passkey, kode eller godkjenning først. Feil svar er like for ukjent bruker og feil passord.
+ */
+async function innPassord(req, env, ctx) {
+  const laast = await vernSjekk(env, req);
+  if (laast) return laast;
+  const b = await lesJson(req), reg = registerStub(env);
+  const hvem = String(b.bruker || "").trim().toLowerCase(), passord = String(b.passord || "");
+  const avvis = async (e) => { await vernFeil(env, req, "inn/passord", e); return feil(401, "Feil brukernavn eller passord."); };
+  if (!hvem || !passord || passord.length > 200) return avvis();
+  const epost = hvem.includes("@") ? (gyldigEpost(hvem) ? hvem : null) : (await (await intern(reg, "/bn-hent", { navn: hvem })).json()).epost;
+  if (!epost) return avvis();
+  const kontoLaast = await vernSjekk(env, req, { konto: epost });
+  if (kontoLaast) return kontoLaast;
+  const r = await (await intern(kontoStub(env, epost), "/konto/passord/sjekk", { passord })).json();
+  if (r.laast) return feil(429, "For mange feil forsøk. Prøv igjen om 15 minutter, eller logg inn med passkey.");
+  if (!r.ok) { await logg(env, "passord_feil", epost, kilde(req)); return avvis(epost); }
+  const rolle = await kontoRolle(env, epost);
+  if (rolle.sperret) { await logg(env, "sperret_forsok", epost, { ...kilde(req), tekst: "passord" }); return feil(403, "kontoen er sperret – kontakt Skjold Lab"); }
+  const fra = await accessBruker(req, env);
+  if (fra && fra !== epost) return feil(409, "Du er logget inn som en annen Skjold-konto. Logg ut først.");
+  const okt = await hentOkt(req, env, epost, rolle, ctx);
+  await logg(env, "passord_inn", epost, { ...kilde(req), tekst: rolle.tofa ? "venter på totrinn" : "" });
+  const h = new Headers({ "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  h.append("set-cookie", okt.cookie || (await oktCookie(env, epost, okt.sid)));
+  h.append("set-cookie", await idCookie(env, epost, okt.sid));
+  return new Response(JSON.stringify({ ok: true, epost, tofa: !okt.bekreftet }), { status: 200, headers: h });
+}
+
 /** GET /inviter/<token> – viser invitasjonen. Lenken brukes først når personen trykker (e-postskannere åpner lenker). */
 async function invitasjonSide(env, url) {
   const t = url.pathname.slice("/inviter/".length);
@@ -752,9 +786,16 @@ const c=await navigator.credentials.get({publicKey:{challenge:f(o.challenge),rpI
 if(!c)throw new Error('Avbrutt');const r=c.response;
 await p('/api/inn/passkey',{id:c.id,clientDataJSON:u(r.clientDataJSON),authenticatorData:u(r.authenticatorData),signature:u(r.signature),userHandle:r.userHandle?u(r.userHandle):''});
 location.replace(N);}catch(e){m.textContent=e.name==='NotAllowedError'?'Avbrutt. Trykk på knappen for å prøve igjen.':e.message;k.disabled=false;}}
-k.onclick=inn;if(!window.PublicKeyCredential){k.disabled=true;m.textContent='Nettleseren støtter ikke passkeys.';}else if(A)inn();`;
+k.onclick=inn;if(!window.PublicKeyCredential){k.disabled=true;m.textContent='Nettleseren støtter ikke passkeys.';}else if(A)inn();
+const pf=document.getElementById('pf'),pv=document.getElementById('pv');document.getElementById('pa').onclick=()=>{pf.style.display='flex';document.getElementById('pa').style.display='none';document.getElementById('bn').focus();};
+pf.onsubmit=async(e)=>{e.preventDefault();const s=pf.querySelector('button');s.disabled=true;pv.textContent='';try{
+const r=await fetch('/api/inn/passord',{method:'POST',headers:{'content-type':'application/json'},credentials:'same-origin',body:JSON.stringify({bruker:document.getElementById('bn').value,passord:document.getElementById('pw').value})});
+const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.feil||'Innloggingen virket ikke');location.replace(N);}catch(x){pv.textContent=x.message;s.disabled=false;}};`;
   return side(tittel, `<span class="m">${esc(merke)}</span><h1>${esc(tittel)}</h1><p>${tekst}</p>
-<button class="g" id="pk">Logg inn med passkey</button>${epostLenke ? `<a class="b" href="${esc(epostLenke)}">Logg inn med e-postkode</a>` : ""}
+<button class="g" id="pk">Logg inn med passkey</button><button id="pa" type="button">Logg inn med brukernavn og passord</button>
+<form id="pf" style="display:none;flex-direction:column;gap:10px"><input id="bn" autocomplete="username" placeholder="Brukernavn eller e-post" style="height:46px;border-radius:12px;border:1px solid #2e2e30;background:#101011;color:#f2f2ee;padding:0 14px;font:15px Sora,system-ui">
+<input id="pw" type="password" autocomplete="current-password" placeholder="Passord" style="height:46px;border-radius:12px;border:1px solid #2e2e30;background:#101011;color:#f2f2ee;padding:0 14px;font:15px Sora,system-ui">
+<button class="g" type="submit">Logg inn</button><small id="pv" style="color:#ff9a8a"></small></form>${epostLenke ? `<a class="b" href="${esc(epostLenke)}">Logg inn med e-postkode</a>` : ""}
 <small id="f" style="color:#ff9a8a"></small><small>Passkeyen låses opp med Face ID, Touch ID, fingeren eller PIN. Den samme passkeyen virker i alle Skjold-tjenestene.</small>
 <script>${js}</script>`);
 }
@@ -851,6 +892,35 @@ async function kontoApi(req, env, epost, url, okt) {
     const r = await intern(k, "/konto/tjenester-sett", { tjenester: ut });
     await logg(env, "cloud_tjenester", epost, { tekst: ut.length + " tjenester" });
     return r;
+  }
+  // Brukernavn og passord (innlogging uten passkey). Endringer krever bekreftet økt (som resten av kontoApi).
+  if (del === "/passord" && m === "GET") {
+    const [pi, bn] = await Promise.all([intern(k, "/konto/passord/info", {}).then((r) => r.json()), intern(reg, "/bn-for", { epost }).then((r) => r.json())]);
+    return json({ brukernavn: bn.navn, harPassord: pi.harPassord, endret: pi.endret });
+  }
+  if (del === "/passord" && m === "POST") {
+    const navn = b.brukernavn === undefined ? undefined : String(b.brukernavn || "").trim().toLowerCase();
+    if (navn && !gyldigBrukernavn(navn)) return feil(400, "brukernavnet må ha 3–32 tegn: små bokstaver, tall, punktum, bindestrek eller understrek");
+    const naavaerende = (await (await intern(reg, "/bn-for", { epost })).json()).navn;
+    if (b.passord !== undefined) {
+      const pf = passordFeil(String(b.passord), navn ?? naavaerende, epost);
+      if (pf) return feil(400, pf);
+    }
+    if (navn !== undefined && navn !== naavaerende) {
+      const r = await (await intern(reg, "/bn-sett", { navn, epost })).json();
+      if (r.opptatt) return feil(409, "brukernavnet er tatt – velg et annet");
+    }
+    if (b.passord !== undefined) {
+      const r = await intern(k, "/konto/passord/sett", { passord: String(b.passord), gammelt: b.gammelt });
+      if (!r.ok) return r;
+    }
+    await logg(env, "passord_endret", epost, { tekst: [navn !== undefined ? "brukernavn: " + (navn || "fjernet") : "", b.passord !== undefined ? "nytt passord" : ""].filter(Boolean).join(", ") });
+    return json({ ok: true });
+  }
+  if (del === "/passord" && m === "DELETE") {
+    await intern(k, "/konto/passord/fjern", {});
+    await logg(env, "passord_fjernet", epost);
+    return json({ ok: true });
   }
   if (del === "/2fa/start" && m === "POST") return intern(k, "/konto/2fa/start", { epost });
   if ((del === "/2fa/aktiver" || del === "/2fa/av" || del === "/2fa/nye-koder") && m === "POST") {
@@ -1321,6 +1391,29 @@ async function api(req, env, epost, url) {
 }
 
 // ---------- Konto: brukerens steder ----------
+// ---------- Brukernavn og passord (i tillegg til passkey og e-postkode) ----------
+const PBKDF2_RUNDER = 100000;   // høyeste Workers tillater
+async function passordHash(passord, salt = crypto.getRandomValues(new Uint8Array(16)), runder = PBKDF2_RUNDER) {
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(passord.normalize("NFC")), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations: runder }, k, 256);
+  return { hash: b64url(new Uint8Array(bits)), salt: b64url(salt), runder };
+}
+async function passordLik(passord, lagret) {
+  if (!lagret || !lagret.hash) return false;
+  const h = await passordHash(passord, fraB64url(lagret.salt), lagret.runder || PBKDF2_RUNDER);
+  return likTid(h.hash, lagret.hash);
+}
+const gyldigBrukernavn = (n) => /^[a-z0-9](?:[a-z0-9._-]{1,30})[a-z0-9]$/.test(n);
+/** Passordregler: minst 10 tegn, ikke likt brukernavnet eller e-posten. Gir feiltekst eller null. */
+function passordFeil(p, brukernavn, epost) {
+  if (typeof p !== "string" || p.length < 10) return "passordet må ha minst 10 tegn";
+  if (p.length > 200) return "passordet er for langt";
+  const l = p.toLowerCase();
+  if (l === String(brukernavn || "").toLowerCase() || l === String(epost || "").toLowerCase() || l === String(epost || "").split("@")[0]) return "passordet kan ikke være likt brukernavnet eller e-posten";
+  if (/^(.)\1+$/.test(p) || /^(0123456789|1234567890|passord|password)/i.test(p)) return "velg et passord som er vanskeligere å gjette";
+  return null;
+}
+
 export class Konto extends DurableObject {
   async fetch(req) {
     const sti = new URL(req.url).pathname;
@@ -1412,6 +1505,22 @@ Konto.prototype.konto = async function (sti, b) {
     const koder = await nyeKoder(); await lagreT();
     return json({ aktiv: true, tofaAktiv: true, reservekoder: koder });
   }
+  // --- passord (valgfritt): PBKDF2-SHA256 med eget salt. Låses i 15 min etter 10 feil.
+  if (sti === "/passord/info") { const p = await st.get("passord"); return json({ harPassord: !!p, endret: p?.endret || null }); }
+  if (sti === "/passord/sett") {
+    const gml = await st.get("passord");
+    if (gml && !b.utenGammelt && !(await passordLik(String(b.gammelt || ""), gml))) return feil(401, "det nåværende passordet er feil");
+    await st.put("passord", { ...(await passordHash(String(b.passord || ""))), endret: naa });
+    return json({ ok: true });
+  }
+  if (sti === "/passord/sjekk") {
+    const p = await st.get("passord"), fl = (await st.get("pfeil")) || { n: 0, t: 0 };
+    if (fl.n >= 10 && naa - fl.t < 900) return json({ ok: false, laast: true });
+    if (p && (await passordLik(String(b.passord || ""), p))) { await st.delete("pfeil"); return json({ ok: true }); }
+    await st.put("pfeil", { n: (naa - fl.t < 900 ? fl.n : 0) + 1, t: naa });
+    return json({ ok: false });
+  }
+  if (sti === "/passord/fjern") { await st.delete("passord"); return json({ ok: true }); }
   if (sti === "/2fa/tilbakestill") {   // Valhalla: mistet telefon, nøkler og reservekoder
     t.aktiv = false; delete t.hemmelighet; t.backup = []; await lagreT(); await st.delete("passkeys");
     return json({ aktiv: false, tofaAktiv: false });
@@ -2580,6 +2689,17 @@ export class Register extends DurableObject {
       for (const [k, v] of await st.list({ prefix: "iv:", limit: 1000 })) if (v.epost === e && v.av === av) await st.delete(k);
       return json({ ok: true });
     }
+    // --- brukernavn: «bn:<navn>» → e-post (unikt)
+    if (sti === "/bn-sett") {
+      const navn = String(b.navn || "").toLowerCase(), e = String(b.epost || "").toLowerCase(), fra = navn ? await st.get("bn:" + navn) : null;
+      if (navn && fra && fra !== e) return json({ ok: false, opptatt: true });
+      const gml = await st.get("bnk:" + e);
+      if (gml && gml !== navn) await st.delete("bn:" + gml);
+      if (navn) { await st.put("bn:" + navn, e); await st.put("bnk:" + e, navn); } else await st.delete("bnk:" + e);
+      return json({ ok: true });
+    }
+    if (sti === "/bn-hent") return json({ epost: (await st.get("bn:" + String(b.navn || "").toLowerCase())) || null });
+    if (sti === "/bn-for") return json({ navn: (await st.get("bnk:" + String(b.epost || "").toLowerCase())) || null });
     if (sti === "/pk-utf-ny") {
       await st.put("pu:" + b.utf, naa + 300);
       for (const [k, exp] of await st.list({ prefix: "pu:", limit: 200 })) if (exp < naa) await st.delete(k);   // rydd opp
