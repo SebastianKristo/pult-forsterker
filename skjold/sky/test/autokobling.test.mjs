@@ -101,3 +101,14 @@ test("app-adresser (RFC 8252) godtas som redirect_uri, farlige skjemaer avvises"
   assert.equal((await start(["skjoldbilder://auth", "no.kristo.skjold.bilder:/auth", "http://192.168.1.20:2283/api/auth/skjold/callback"])).status, 200);
   for (const farlig of ["javascript:alert(1)", "data:text/html,x", "file:///etc/passwd", "vbscript:x"]) assert.equal((await start([farlig])).status, 400, farlig);
 });
+
+test("to Skjold Backup hos samme eier: den andre får backup-sted-2 i stedet for å stoppe på det opptatte korte navnet", async () => {
+  const { nokkel } = (await api(mf, "POST", "/api/hjem/konto/autokobling", "sjef@skjold.no", { navn: "To steder" })).data;
+  const b = { kind: "skjold-backup", name: "Skjold Backup", port: 8090, urls: { remote: "", local: [] }, remote: { name: "backup" } };
+  const hjem = await auto(nokkel, { ...b, instance_id: "instans-backup-hjem" });
+  assert.equal(hjem.data.remote.hostname, "backup.skjold-lab.com");
+  const hytta = await auto(nokkel, { ...b, instance_id: "instans-backup-hytta" });
+  assert.equal(hytta.status, 200);
+  assert.equal(hytta.data.remote.enabled, true);
+  assert.equal(hytta.data.remote.hostname, "backup-sted-2.skjold-lab.com");
+});
