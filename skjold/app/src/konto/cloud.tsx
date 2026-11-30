@@ -5,6 +5,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { kall, S, visMelding, tid } from './felles';
 import { TilgangTabell } from './personer';
 import { Avatar } from './nye';
+import { Felt, Kort, Logo, Pille, Prikkmeny, Rad, Sidehode } from './ui';
 
 export interface Tjeneste { id: string; navn: string; url: string; type: string; notat: string; sted: string; server?: boolean; deltAv?: string }
 interface Medlem { epost: string; navn: string; bilde: string; rolle: 'owner' | 'admin' | 'member'; lagtTil: number }
@@ -189,50 +190,60 @@ export function Cloud({ steder }: { steder: StedKort[] }) {
 /** Tilkoblede apper: «Logg inn med Skjold» – appene du har godkjent, og apper du har registrert for egne tjenester. */
 export function Apper() {
   const [d, setD] = useState<{ klienter: Klient[]; samtykker: Samtykke[] } | null>(null);
-  const [navn, setNavn] = useState(''), [redir, setRedir] = useState(''), [ny, setNy] = useState<{ klient: Klient; hemmelighet: string } | null>(null);
+  const [navn, setNavn] = useState(''), [redir, setRedir] = useState(''), [ny, setNy] = useState<{ klient: Klient; hemmelighet: string } | null>(null), [skjemaApen, setSkjemaApen] = useState(false);
   const last = async () => { try { setD(await kall('GET', '/api/hjem/konto/apper')); } catch (e) { visMelding((e as Error).message); } };
   useEffect(() => { void last(); }, []);
   const lag = async () => {
     try {
       const r = await kall<{ klient: Klient; hemmelighet: string }>('POST', '/api/hjem/konto/apper', { navn, redirects: redir.split(/\s+/).filter(Boolean) });
-      setNy(r); setNavn(''); setRedir(''); await last();
+      setNy(r); setNavn(''); setRedir(''); setSkjemaApen(false); await last();
     } catch (e) { visMelding((e as Error).message); }
   };
   const kopier = (t: string) => { void navigator.clipboard?.writeText(t).then(() => visMelding('Kopiert')); };
   const Kopi = ({ n, v }: { n: string; v: string }) => (
-    <div style={S.rad}><span style="width:120px;color:var(--demp);font-size:13px">{n}</span><code style="flex:1;min-width:0;overflow-wrap:anywhere;font-size:12.5px">{v}</code><button onClick={() => kopier(v)} style={S.knapp + ';height:34px'}>Kopier</button></div>);
+    <Felt etikett={n} handl={<button onClick={() => kopier(v)} class="k-knapp liten">Kopier</button>}><code style="min-width:0;overflow-wrap:anywhere;font-size:12.5px;white-space:normal">{v}</code></Felt>);
   if (!d) return <span style={S.liten}>Henter …</span>;
+  const lagApen = !ny && (skjemaApen || d.klienter.length === 0);
   return (
-    <div class="inn" style="display:flex;flex-direction:column;gap:18px">
-      <div><h1 style="margin:0;font-size:28px">Tilkoblede apper</h1>
-        <p style={S.liten + ';font-size:14px'}>Med «Logg inn med Skjold» bruker du Skjold-kontoen i andre tjenester, som Skjold Media og Skjold Musikk. Appene får navnet, profilbildet og e-postadressen din – aldri hjemmene eller enhetene.</p></div>
-      <div style={S.kort}>
-        <span style="font-size:17px;font-weight:600">Apper du har godkjent</span>
-        {d.samtykker.length ? d.samtykker.map((s, i) => (
-          <div key={s.klient} style={S.rad + (i ? '' : ';border-top:none')}><span style="flex:1"><b>{s.navn}</b><br /><span style={S.liten}>{s.vert} · godkjent {tid(s.t)}{(s.scopes || []).includes('skjold.godkjenn') ? ' · kan godkjenne innlogginger' : ''}</span></span>
-            <button onClick={() => void kall('DELETE', '/api/hjem/konto/apper/samtykke/' + s.klient).then(() => { visMelding('Tilgangen er fjernet'); void last(); })} style={S.knapp + ';color:#ff9a8a'}>Fjern tilgang</button></div>))
-          : <span style={S.liten}>Ingen ennå.</span>}
-      </div>
-      <div style={S.kort}>
-        <span style="font-size:17px;font-weight:600">Dine apper</span>
-        <span style={S.liten}>For egne tjenester, for eksempel en Skjold Media-server på hjemmenettet. Appen kobles til med OpenID Connect: utsteder <b>{location.origin}</b>, med klient-ID og hemmelighet herfra.</span>
-        {ny && <div style="display:flex;flex-direction:column;border:1px solid #5a4420;border-radius:14px;padding:4px 14px;background:#1c170d">
-          <span style="font-size:13.5px;padding:10px 0 4px;color:var(--gull)">«{ny.klient.navn}» er laget. Hemmeligheten vises bare nå – kopier den til appen.</span>
-          <Kopi n="Utsteder" v={location.origin} /><Kopi n="Klient-ID" v={ny.klient.id} /><Kopi n="Hemmelighet" v={ny.hemmelighet} />
-          <button onClick={() => setNy(null)} style={S.knapp + ';align-self:flex-start;margin:10px 0'}>Ferdig</button></div>}
-        {d.klienter.map((k) => (
-          <div key={k.id} style={S.rad + ';flex-wrap:wrap'}><span style="flex:1;min-width:220px"><b>{k.navn}</b><br /><code style="font-size:12px;color:var(--demp)">{k.id}</code><br /><span style={S.liten}>{k.redirects.join(' · ')}</span></span>
-            <button onClick={() => kopier(k.id)} style={S.knapp + ';height:36px'}>Kopier ID</button>
-            <button onClick={() => { if (confirm('Lage ny hemmelighet? Den gamle slutter å virke med en gang.')) void kall<{ klient: Klient; hemmelighet: string }>('POST', '/api/hjem/konto/apper/' + k.id + '/ny-hemmelighet').then(setNy); }} style={S.knapp + ';height:36px'}>Ny hemmelighet</button>
-            <button onClick={() => { if (confirm('Slette «' + k.navn + '»? Innloggingen i appen slutter å virke.')) void kall('DELETE', '/api/hjem/konto/apper/' + k.id).then(() => { visMelding('Slettet'); void last(); }); }} style={S.knapp + ';height:36px;color:#ff9a8a'}>Slett</button></div>))}
-        <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
-          <input value={navn} onInput={(e) => setNavn(e.currentTarget.value)} placeholder="Navn, f.eks. Skjold Media hjemme" style={S.felt} />
-          <textarea value={redir} onInput={(e) => setRedir(e.currentTarget.value)} placeholder={'Redirect-URI (én per linje)\nhttps://media.eksempel.no/api/auth/skjold/callback'} rows={3} style={S.felt + ';height:auto;padding:12px 14px;font-family:var(--mono, monospace);font-size:13px'} />
-          <button onClick={() => void lag()} disabled={!navn.trim() || !redir.trim()} style={S.gull + ';align-self:flex-start'}>Lag app</button>
+    <div class="inn k-side">
+      <Sidehode tittel="Tilkoblede apper" under="Med «Logg inn med Skjold» bruker du Skjold-kontoen i andre tjenester. Appene får navnet, profilbildet og e-postadressen din – aldri hjemmene eller enhetene." />
+      <div class="k-to">
+        <div class="k-kol">
+          <Kort tittel="Apper du har godkjent" antall={d.samtykker.length}>
+            {d.samtykker.length ? d.samtykker.map((x) => (
+              <Rad key={x.klient} ikon={<Flate d={IKA.app} />} tittel={x.navn} status={(x.scopes || []).includes('skjold.godkjenn') ? <Pille tone="gull" title="Kan godkjenne innlogginger">GODKJENNER</Pille> : undefined} linje={x.vert + ' · godkjent ' + tid(x.t)}>
+                <Prikkmeny valg={[{ tekst: 'Fjern tilgang', fare: true, gjor: () => void kall('DELETE', '/api/hjem/konto/apper/samtykke/' + x.klient).then(() => { visMelding('Tilgangen er fjernet'); void last(); }) }]} />
+              </Rad>))
+              : <span class="k-tom">Ingen ennå.</span>}
+          </Kort>
+        </div>
+        <div class="k-kol">
+          <Kort tittel="Dine apper" antall={d.klienter.length} hjelp={'For egne tjenester, for eksempel en Skjold Media-server på hjemmenettet. Appen kobles til med OpenID Connect: utsteder ' + location.origin + ', med klient-ID og hemmelighet herfra.'}
+            handl={!lagApen && !ny ? <button class="k-knapp gull" onClick={() => setSkjemaApen(true)}>+ Lag app</button> : undefined}>
+            {ny && <div style="display:flex;flex-direction:column;border:1px solid #5a4420;border-radius:14px;padding:4px 14px;margin-bottom:10px;background:#1c170d">
+              <span style="font-size:13.5px;padding:10px 0 4px;color:var(--gull)">«{ny.klient.navn}» er laget. Hemmeligheten vises bare nå – kopier den til appen.</span>
+              <Kopi n="Utsteder" v={location.origin} /><Kopi n="Klient-ID" v={ny.klient.id} /><Kopi n="Hemmelighet" v={ny.hemmelighet} />
+              <button onClick={() => setNy(null)} class="k-knapp" style="align-self:flex-start;margin:10px 0">Ferdig</button></div>}
+            {d.klienter.map((k) => (
+              <Rad key={k.id} ikon={<Flate d={IKA.kode} />} tittel={k.navn} linje={<><span class="mono">{k.id}</span> · {k.redirects.join(' · ')}</>}>
+                <Prikkmeny valg={[
+                  { tekst: 'Kopier klient-ID', gjor: () => kopier(k.id) },
+                  { tekst: 'Ny hemmelighet', gjor: () => { if (confirm('Lage ny hemmelighet? Den gamle slutter å virke med en gang.')) void kall<{ klient: Klient; hemmelighet: string }>('POST', '/api/hjem/konto/apper/' + k.id + '/ny-hemmelighet').then(setNy); } },
+                  { tekst: 'Slett', fare: true, gjor: () => { if (confirm('Slette «' + k.navn + '»? Innloggingen i appen slutter å virke.')) void kall('DELETE', '/api/hjem/konto/apper/' + k.id).then(() => { visMelding('Slettet'); void last(); }); } }]} />
+              </Rad>))}
+            {lagApen && <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+              <input value={navn} onInput={(e) => setNavn(e.currentTarget.value)} placeholder="Navn, f.eks. Skjold Media hjemme" class="k-felt" />
+              <textarea value={redir} onInput={(e) => setRedir(e.currentTarget.value)} placeholder={'Redirect-URI (én per linje)\nhttps://media.eksempel.no/api/auth/skjold/callback'} rows={3} class="k-felt mono" style="height:auto;padding:10px 12px;font-size:12.5px" />
+              <span style="display:flex;gap:8px"><button onClick={() => void lag()} disabled={!navn.trim() || !redir.trim()} class="k-knapp gull">Lag app</button>{d.klienter.length > 0 && <button class="k-knapp" onClick={() => { setNavn(''); setRedir(''); setSkjemaApen(false); }}>Avbryt</button>}</span>
+            </div>}
+          </Kort>
         </div>
       </div>
     </div>);
 }
+
+const IKA = { app: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z', kode: 'M8 8l-4 4 4 4M16 8l4 4-4 4M13 6l-2 12' };
+const Flate = ({ d }: { d: string }) => <Logo d={d} tone="demp" />;
 
 /** «Del med …»: hvem som har tilgang til en koblet server (Skjold Media henter brukerne og profilbildene herfra). */
 function Deling({ srv, ferdig }: { srv: Server; ferdig: (s: Server | null) => void }) {

@@ -2,6 +2,7 @@
 // via Proton Mail (SMTP-innsending). Innboksen leses i Proton-appen; se skjold/sky/README.md «Skjold Post».
 import { useEffect, useState } from 'preact/hooks';
 import { kall, S, visMelding } from './felles';
+import { Sidehode } from './ui';
 
 interface PostInfo { aktiv: boolean; kanSende: boolean; navn: string; vert: string; port: number; avsendere: string[] }
 
@@ -25,8 +26,8 @@ export function SendEpost() {
   const etikett = 'width:110px;flex-shrink:0;color:var(--demp);font-size:13.5px';
   const klar = !!(fra && til.trim() && emne.trim() && tekst.trim());
   return (
-    <div class="inn" style="display:flex;flex-direction:column;gap:18px">
-      <div><h1 style="margin:0;font-size:28px">Send e-post</h1><p style={S.liten}>Send fra skjold-lab.com med Skjold Post. E-posten går gjennom Proton Mail, og svar havner i Proton-innboksen.</p></div>
+    <div class="inn k-side">
+      <Sidehode tittel="Send e-post" under="Send fra skjold-lab.com med Skjold Post. E-posten går gjennom Proton Mail, og svar havner i Proton-innboksen." />
       {feil && <div style={S.kort}><span style={S.liten}>{feil}</span></div>}
       {info && !info.kanSende && <div style={S.kort}><span style={S.liten}>Bare tjenesteeieren kan sende e-post fra domenet.</span></div>}
       {info && info.kanSende && !info.aktiv && <div style={S.kort + ';border-color:#5a4420'}>
@@ -43,14 +44,14 @@ export function SendEpost() {
         <textarea value={tekst} onInput={(e) => setTekst(e.currentTarget.value)} placeholder="Skriv e-posten her. Tom linje gir nytt avsnitt." rows={12}
           style="border-radius:12px;border:1px solid var(--kant);background:#101011;padding:12px 14px;font:inherit;font-size:15px;color:inherit;resize:vertical;width:100%" />
         <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-          <button disabled={!klar || opptatt} onClick={() => void send()} style={S.gull}>{opptatt ? 'Sender …' : 'Send'}</button>
+          <button disabled={!klar || opptatt} onClick={() => void send()} class="k-knapp gull">{opptatt ? 'Sender …' : 'Send'}</button>
           <span style={S.liten}>Høyst 10 mottakere. Sendes via {info.vert}:{info.port} (STARTTLS).</span>
         </div>
       </div>}
       {info && info.kanSende && <div style={S.kort}>
         <span style="font-size:17px;font-weight:600">Malene</span>
         <span style={S.liten}>E-postene Skjold sender av seg selv. Åpne en for å se hvordan den ser ut (med eksempeltekst).</span>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">{MALER.map(([id, n]) => <a key={id} href={'/api/hjem/post/mal/' + id} target="_blank" rel="noopener" style={S.knapp + ';display:inline-flex;align-items:center;text-decoration:none;color:var(--tekst)'}>{n}</a>)}</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">{MALER.map(([id, n]) => <a key={id} href={'/api/hjem/post/mal/' + id} target="_blank" rel="noopener" class="k-knapp liten">{n}</a>)}</div>
       </div>}
       <div style={S.kort}>
         <span style="font-size:17px;font-weight:600">Innboksen</span>

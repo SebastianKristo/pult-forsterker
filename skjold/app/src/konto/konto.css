@@ -57,3 +57,170 @@ button.ferdig { background: #16301f !important; border-color: #2e6b45 !important
 .cw-adm { display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; border-radius: 16px; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.06); text-decoration: none; color: var(--tekst); text-align: left; cursor: pointer; font: inherit; }
 .cloud-pille { height: 38px; padding: 0 18px; border-radius: 19px; border: 1px solid rgba(255,255,255,.1); background: rgba(255,255,255,.06); color: var(--tekst); cursor: pointer; font-size: 13.5px; }
 @media (max-width: 900px) { .cw.span4, .cw.span8, .cw.span12, .cw-konto { grid-column: span 12 !important; } .cloud-top { padding: 14px 16px; flex-wrap: wrap; } .cloud-sok { order: 3; max-width: none; flex-basis: 100%; } .cloud-grid { padding: 10px 16px 20px; gap: 14px; } }
+
+/* ---------- Konto: felles byggeklosser (ui.tsx), samme mønster som Administrasjon i Skjold Drive ---------- */
+:root { --flate: #101011; --flate2: #19191b; --linje: #1f1f22; --rod2: #ff9a8a; }
+.k-side { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+.k-hode { display: flex; align-items: flex-end; gap: 14px; flex-wrap: wrap; }
+.k-hode h1 { margin: 0; font-size: 28px; font-weight: 600; letter-spacing: -.01em; }
+.k-hode p { margin: 4px 0 0; font-size: 13.5px; color: var(--demp); line-height: 1.45; max-width: 62ch; }
+.k-handl { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex-shrink: 0; }
+
+/* Knapper: én stil for alle. .gull = hovedhandlingen, .fare = farlig, .liten, .ikon */
+.k-knapp { height: 36px; padding: 0 14px; border-radius: 18px; border: 1px solid var(--kant); background: var(--flate2); color: var(--tekst); cursor: pointer; font-size: 13.5px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; text-decoration: none; }
+.k-knapp.gull { background: var(--gull); border-color: var(--gull); color: #0b0b0c; }
+.k-knapp.fare { color: var(--rod2); border-color: #3a2420; }
+.k-knapp.fare.fylt { background: #3a1915; border-color: #6b2a22; color: #ffb4a8; }
+.k-knapp.liten { height: 30px; padding: 0 11px; font-size: 12.5px; border-radius: 15px; }
+.k-knapp.ikon { width: 32px; height: 32px; padding: 0; border-radius: 16px; background: transparent; border-color: transparent; color: var(--demp); }
+.k-knapp.ikon:hover, .k-knapp.ikon[aria-expanded="true"] { background: var(--flate2); color: var(--tekst); }
+.k-knapp.tekst { background: none; border-color: transparent; color: var(--gull); padding: 0 6px; }
+.k-felt { height: 40px; border-radius: 12px; border: 1px solid var(--kant); background: var(--flate); padding: 0 12px; font-size: 14px; width: 100%; min-width: 0; }
+select.k-felt { appearance: auto; }
+
+/* Statuskort */
+.k-statuser { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.k-stat { display: flex; flex-direction: column; gap: 4px; padding: 16px 18px; border-radius: 18px; background: var(--kort); border: 1px solid var(--kant); text-align: left; min-width: 0; font: inherit; color: inherit; }
+button.k-stat { cursor: pointer; }
+button.k-stat:not(:disabled):active { transform: scale(.98); }
+.k-stat-e { font: 500 10.5px 'IBM Plex Mono', monospace; letter-spacing: .14em; color: var(--demp); text-transform: uppercase; display: flex; align-items: center; gap: 7px; }
+.k-stat-e i { width: 7px; height: 7px; border-radius: 4px; background: var(--demp); }
+.k-stat-e i.gronn { background: var(--gronn); } .k-stat-e i.gull { background: var(--gull); } .k-stat-e i.rod { background: var(--rod); }
+.k-stat-v { font-size: 21px; font-weight: 600; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.k-stat-u { font-size: 12.5px; color: var(--demp); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.k-stat .k-maler { margin-top: 8px; }
+
+/* Kort */
+.k-kort { background: var(--kort); border: 1px solid var(--kant); border-radius: 20px; padding: 18px 20px; display: flex; flex-direction: column; min-width: 0; }
+.k-kort.fare { border-color: #3a2420; background: linear-gradient(180deg, #1a1312, var(--kort) 70%); }
+.k-kort-h { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 6px; min-height: 36px; }
+.k-kort-h h2 { margin: 0; flex: 1; font-size: 17px; font-weight: 600; display: flex; align-items: center; gap: 8px; min-width: 140px; }
+.k-antall { font: 500 12px 'IBM Plex Mono', monospace; color: var(--demp); }
+.k-to { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; align-items: start; }
+.k-kol { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+@media (min-width: 1240px) { .k-to { grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); } }
+
+/* Rader */
+.k-rad { border-top: 1px solid var(--linje); }
+.k-kort-h + .k-rad, .k-rad:first-child { border-top: none; }
+.k-rad.dempet { opacity: .6; }
+.k-rad-i { display: flex; align-items: center; gap: 12px; padding: 12px 0; min-width: 0; }
+.k-rad-k { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; background: none; border: none; padding: 0; text-align: left; cursor: pointer; font: inherit; color: inherit; }
+.k-rad-k:not(:disabled):active { transform: none; }
+.k-rad-t { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.k-rad-n { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14.5px; }
+.k-rad-l { font-size: 12.5px; color: var(--demp); line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.k-rad-u { padding: 0 0 14px 52px; }
+.k-pil { color: var(--demp); font-size: 18px; padding: 0 2px; }
+.k-logo { width: 40px; height: 40px; border-radius: 12px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; object-fit: cover; border: 1px solid transparent; }
+.k-logo.gull { background: rgba(240,196,106,.12); color: var(--gull); border-color: rgba(240,196,106,.22); }
+.k-logo.gronn { background: rgba(111,207,127,.12); color: var(--gronn); border-color: rgba(111,207,127,.22); }
+.k-logo.rod { background: rgba(224,90,74,.12); color: #ff8a78; border-color: rgba(224,90,74,.25); }
+.k-logo.bla { background: rgba(122,140,255,.12); color: #9aa8ff; border-color: rgba(122,140,255,.22); }
+.k-logo.demp { background: var(--flate2); color: var(--demp); border-color: var(--kant); }
+
+/* Felt-rader (iOS-stil) */
+.k-felt-rad { display: flex; align-items: center; gap: 14px; padding: 13px 0; border-top: 1px solid var(--linje); min-height: 58px; }
+.k-kort-h + .k-felt-rad, .k-felt-rad:first-child { border-top: none; }
+.k-felt-e { width: 150px; flex-shrink: 0; color: var(--demp); font-size: 13.5px; }
+.k-felt-v { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; font-size: 14.5px; overflow: hidden; text-overflow: ellipsis; }
+
+/* Piller, status, hjelp, måler */
+.k-pille { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 10px; font: 500 10.5px 'IBM Plex Mono', monospace; letter-spacing: .06em; white-space: nowrap; border: 1px solid var(--kant); color: var(--demp); }
+.k-pille.gull { color: var(--gull); border-color: rgba(240,196,106,.35); background: rgba(240,196,106,.08); }
+.k-pille.gronn { color: var(--gronn); border-color: rgba(111,207,127,.3); }
+.k-pille.rod { color: var(--rod2); border-color: rgba(224,90,74,.4); }
+.k-pille.bla { color: #9aa8ff; border-color: rgba(122,140,255,.35); }
+.k-piller { display: flex; gap: 5px; flex-wrap: wrap; }
+.k-status { display: inline-flex; align-items: center; gap: 6px; font: 500 10.5px 'IBM Plex Mono', monospace; letter-spacing: .12em; color: var(--demp); }
+.k-status i { width: 7px; height: 7px; border-radius: 4px; background: currentColor; }
+.k-status.gronn { color: var(--gronn); } .k-status.gull { color: var(--gull); } .k-status.rod { color: var(--rod2); }
+.k-hjelp { width: 17px; height: 17px; border-radius: 9px; border: 1.3px solid #57575a; color: var(--demp); font: 600 10.5px Sora, sans-serif; display: inline-flex; align-items: center; justify-content: center; cursor: help; flex-shrink: 0; }
+.k-maler { display: block; height: 4px; border-radius: 2px; background: #26262a; overflow: hidden; }
+.k-maler i { display: block; height: 100%; border-radius: 2px; background: var(--gull); }
+.k-maler.rod i { background: var(--rod); } .k-maler.gronn i { background: var(--gronn); }
+
+/* «⋯»-meny */
+.k-prikk { position: relative; display: inline-flex; }
+.k-meny-p { position: absolute; right: 0; top: calc(100% + 6px); z-index: 25; min-width: 220px; max-width: 340px; padding: 6px; border-radius: 14px; background: #1c1c1f; border: 1px solid #2e2e32; box-shadow: 0 18px 40px rgba(0,0,0,.5); display: flex; flex-direction: column; animation: inn .16s ease both; }
+.k-meny-p button { height: 36px; padding: 0 12px; border: none; border-radius: 9px; background: none; text-align: left; cursor: pointer; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.k-meny-p button:hover { background: #29292d; filter: none; }
+.k-meny-p button:not(:disabled):active { transform: none; }
+.k-meny-p button.fare { color: var(--rod2); }
+.k-meny-o { padding: 8px 12px 4px; font: 500 10px 'IBM Plex Mono', monospace; letter-spacing: .14em; color: var(--demp); text-transform: uppercase; }
+.k-meny-o:not(:first-child) { border-top: 1px solid #2a2a2e; margin-top: 4px; padding-top: 10px; }
+
+/* Søk og filter */
+.k-sok { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--kant); background: var(--flate); color: var(--demp); width: 220px; max-width: 100%; }
+.k-sok input { flex: 1; min-width: 0; border: none; background: none; outline: none; font-size: 13.5px; color: var(--tekst); }
+.k-sok:focus-within { border-color: var(--gull2); }
+.k-filter { display: flex; gap: 6px; flex-wrap: wrap; }
+.k-filter button { height: 30px; padding: 0 12px; border-radius: 15px; border: 1px solid var(--kant); background: none; color: var(--demp); cursor: pointer; font-size: 12.5px; }
+.k-filter button.pa { background: var(--flate2); color: var(--tekst); border-color: #3a3a3e; }
+
+/* Tabell (CSS-grid, stables på mobil) */
+.k-tabell { display: flex; flex-direction: column; min-width: 0; }
+.k-tr { display: grid; grid-template-columns: var(--mal); gap: 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--linje); min-width: 0; }
+.k-tr.dempet { opacity: .6; }
+.k-th { border-top: none; padding: 2px 0 8px; font: 500 10.5px 'IBM Plex Mono', monospace; letter-spacing: .14em; color: var(--demp); text-transform: uppercase; }
+.k-td { min-width: 0; font-size: 13.5px; display: flex; align-items: center; gap: 10px; }
+.k-td.hoved b { font-size: 14.5px; }
+.k-td.mono { font-family: 'IBM Plex Mono', monospace; font-size: 12.5px; }
+.k-td.slutt { justify-content: flex-end; }
+.k-td.demp { color: var(--demp); }
+.k-navn { display: flex; flex-direction: column; min-width: 0; }
+.k-navn b, .k-navn span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.k-navn span { font-size: 12.5px; color: var(--demp); }
+.k-tom { padding: 18px 0 8px; font-size: 13.5px; color: var(--demp); border-top: 1px solid var(--linje); }
+.k-fot { font-size: 12.5px; color: var(--demp); padding-top: 10px; border-top: 1px solid var(--linje); line-height: 1.45; }
+
+/* Venstremenyen */
+.meny-g { font: 500 10px 'IBM Plex Mono', monospace; letter-spacing: .16em; color: var(--demp); text-transform: uppercase; padding: 16px 18px 6px; }
+.meny-g:first-child { padding-top: 0; }
+.meny-k { height: 42px; border: none; border-radius: 21px; padding: 0 16px; display: flex; align-items: center; gap: 13px; cursor: pointer; font-size: 14px; background: transparent; color: var(--tekst); text-align: left; }
+.meny-k.pa { font-weight: 600; background: rgba(240,196,106,.12); color: var(--gull); }
+
+@media (max-width: 860px) {
+  .meny { gap: 6px !important; padding-bottom: 4px; margin: 0 -16px; padding-left: 16px; padding-right: 16px; scrollbar-width: none; }
+  .meny::-webkit-scrollbar { display: none; }
+  .meny-g { display: none; }
+  .meny-k { height: 36px; padding: 0 14px; flex-shrink: 0; border: 1px solid var(--kant); font-size: 13px; gap: 8px; }
+  .meny-k.pa { border-color: rgba(240,196,106,.35); }
+  .meny-k svg { width: 16px; height: 16px; }
+  .k-hode h1 { font-size: 24px; }
+  .k-kort { padding: 16px; border-radius: 18px; }
+  .k-statuser { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .k-stat { padding: 13px 14px; }
+  .k-stat-v { font-size: 18px; }
+  .k-sok { width: auto; flex: 1; }
+  .k-kort-h h2 { min-width: 100%; }
+  .k-kort-h .k-handl { flex: 1; flex-wrap: nowrap; }
+  .k-th { display: none; }
+  .k-tr { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 10px; padding: 12px 0; }
+  .k-tr > .k-td:first-child { grid-column: 1; }
+  .k-tr > .k-td:last-child { grid-column: 2; grid-row: 1; align-self: start; }
+  .k-tr > .k-td:not(:first-child):not(:last-child) { grid-column: 1 / -1; padding-left: 42px; font-size: 12.5px; }
+  .k-tr > .k-td[data-e]:not(:first-child):not(:last-child)::before { content: attr(data-e); width: 92px; flex-shrink: 0; color: var(--demp); font-size: 12px; }
+  .k-tr > .k-td.tom-mob { display: none; }
+  .k-felt-rad { flex-wrap: wrap; gap: 6px 12px; }
+  .k-felt-e { width: 100%; font-size: 12.5px; }
+  .k-rad-u { padding-left: 0; }
+}
+@media (max-width: 420px) { .k-statuser { gap: 8px; } }
+.k-tt { padding: 2px 8px 8px; font: 500 10.5px 'IBM Plex Mono', monospace; letter-spacing: .12em; color: var(--demp); text-transform: uppercase; }
+.k-tt span { color: var(--tekst); }
+.k-tt span + span { color: var(--demp); font-size: 11px; }
+.k-stat-e i { flex-shrink: 0; }
+.k-stat-e { white-space: nowrap; overflow: hidden; }
+.k-rad-n b { min-width: 0; }
+@media (max-width: 860px) { .k-epost { display: none; } }
+@media (max-width: 520px) {
+  .k-rad-n { flex-wrap: nowrap; }
+  .k-rad-n b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .k-rad-n .k-hjelp { display: none; }
+  .k-rad-i { gap: 10px; }
+  .k-logo { width: 36px; height: 36px; }
+}
+@media (max-width: 860px) { .k-kort-h .k-handl { flex-shrink: 1; min-width: 0; } .k-kort-h .k-handl .k-knapp { flex-shrink: 0; } }
+.k-sok { min-width: 0; }
+@media (max-width: 860px) { .oppsett { padding: 16px 16px 48px !important; gap: 18px !important; } .meny { margin: 0 -16px; } .k-topp { padding-left: 16px !important; padding-right: 16px !important; } }
