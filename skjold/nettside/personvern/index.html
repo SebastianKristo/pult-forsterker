@@ -62,9 +62,9 @@
   </div>
 </header>
 <main id="hoved"><article class="pv">
-<div class="dato" data-reveal="0">Sist oppdatert 27. november 2026</div>
+<div class="dato" data-reveal="0">Sist oppdatert 30. november 2026</div>
 <h1 data-reveal="40">Personvern</h1>
-<p class="ingress" data-reveal="80">Skjold er laget for å virke lokalt i hjemmet ditt. Det meste blir aldri sendt noe sted. Her står hva som likevel lagres, hvor, hvorfor og hvordan du sletter det. Erklæringen gjelder appen Skjold Lab (iPhone, iPad og Apple Watch), Skjold-enhetene, skyen Skjold-hjem og nettsiden skjold-lab.com.</p>
+<p class="ingress" data-reveal="80">Skjold er laget for å virke lokalt i hjemmet ditt. Det meste blir aldri sendt noe sted. Her står hva som likevel lagres, hvor, hvorfor og hvordan du sletter det. Erklæringen gjelder appen Skjold Lab (iPhone, iPad og Apple Watch), appene til de selvhostede tjenestene (Skjold Bilder, Skjold Drive, Skjold Musikk, Skjold Media, Skjold Skriv og Skjold Notat), Skjold-enhetene, skyen Skjold-hjem og nettsiden skjold-lab.com.</p>
 <div class="pv-kort" data-reveal="120">
 <div><b>Ingen sporing</b><span>Ingen reklame, ingen analyseverktøy og ingen deling med tredjeparter for markedsføring.</span></div>
 <div><b>Lokalt først</b><span>Appen snakker med enhetene dine på det lokale nettet. Du trenger ingen konto.</span></div>
@@ -92,6 +92,17 @@
 <li><b>Skjold-hjem</b> (hjem.skjold-lab.com), bare hvis du logger inn.</li>
 </ul>
 <p>Disse tjenestene ser IP-adressen din, slik alle nettjenester gjør. Radio Browser, GitHub og radiostasjonene har egne personvernerklæringer.</p>
+
+<h2 id="selvhostet">Skjold Bilder, Skjold Drive og de andre selvhostede tjenestene</h2>
+<p>Disse tjenestene kjører på din egen server, hjemme hos deg. Appene (Skjold Bilder, Skjold Drive og de andre) kobler seg bare til serveren du selv legger inn eller logger inn på. Bildene, videoene, filene, albumene, personene, stedene og alt annet du legger inn, sendes fra telefonen til din server og lagres der. Skjold Lab har ikke tilgang til dem, og de passerer ikke gjennom våre servere.</p>
+<ul>
+<li><b>På telefonen</b> lagres serveradressen, innloggingen (i nøkkelringen) og et mellomlager med miniatyrer og filer du har valgt å ha tilgjengelig offline. Alt slettes når du logger ut eller sletter appen.</li>
+<li><b>Tilgang til bilder og kamera</b> brukes bare til det du ber om: backup av bildene dine til din server, opplasting og skanning av dokumenter. Plassering i bildene (EXIF) følger med til din server og brukes til kartet der.</li>
+<li><b>Ansikter, ting og smart søk</b> beregnes på din egen server, ikke på telefonen eller hos oss.</li>
+<li><b>Skjold-adressen.</b> Bruker du en Skjold-adresse (f.eks. <code>bilder.skjold-lab.com</code>), går trafikken kryptert gjennom en Cloudflare-tunnel til serveren din. Cloudflare videresender trafikken og lagrer ikke innholdet.</li>
+<li><b>«Logg inn med Skjold»</b> bruker Skjold-hjem-kontoen din (se under). Serveren får navnet, e-postadressen og profilbildet ditt, ikke passordet.</li>
+</ul>
+<p>Appene har ingen reklame, ingen analyseverktøy og ingen sporing, og de samler ikke inn data til Skjold Lab. Den som driver serveren (oftest deg selv eller familien din), er ansvarlig for dataene som ligger der.</p>
 
 <h2>Skjold-enhetene</h2>
 <p>S1, Node, Touch og de andre enhetene lagrer innstillingene, favorittene og lyttehistorikken lokalt. Talestyring på Skjold-enheter kjøres lokalt eller via Home Assistant, Homey eller Lyrion du selv har satt opp. Enhetene kontakter GitHub for oppdateringer. Er de med i et hjem i Skjold-hjem, melder de også fra om navn, produkt, versjon og lokal IP-adresse, slik at appen og nettsiden kan finne dem.</p>
