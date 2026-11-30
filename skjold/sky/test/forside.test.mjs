@@ -7,7 +7,7 @@ test("forsiden sender til Skjold Cloud-oversikten, ?app gir Skjold-appen", async
   try {
     const r = await mf.dispatchFetch(B + "/", { redirect: "manual" });
     assert.equal(r.status, 302);
-    assert.equal(r.headers.get("location"), "/konto/");
+    assert.equal(r.headers.get("location"), "/konto/?side=cloud");
     const a = await mf.dispatchFetch(B + "/?app", { redirect: "manual" });
     assert.notEqual(a.status, 302);
     await a.text();
