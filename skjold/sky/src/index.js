@@ -476,6 +476,20 @@ async function kontoApi(req, env, epost, url, okt) {
   if (del === "/autokobling" || del.startsWith("/autokobling/")) return autokoblingApi(req, env, epost, del, b);
   // Skjold Cloud: dashbordet med lenker til tjenestene dine (homelab, hyttebackup, musikk, medier …)
   if (del === "/tjenester" && m === "GET") return intern(k, "/konto/tjenester", {});
+  // Status sjekket fra Cloudflare, ikke fra nettleseren: virker selv om DNS-en hjemme husker en adresse som «finnes
+  // ikke». Bare https-tjenestene i kontoen sjekkes. 52x og 530 er Cloudflare-feil (tunnelen nede, 1033 osv.).
+  if (del === "/tjenester/status" && m === "GET") {
+    const liste = (await (await intern(k, "/konto/tjenester", {})).json()).tjenester || [];
+    const status = {};
+    await Promise.all(liste.filter((t) => /^https:\/\//.test(t.url || "")).slice(0, 40).map(async (t) => {
+      try {
+        const r = await fetch(t.url, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(6000), headers: { "user-agent": "SkjoldCloud-status/1" } });
+        status[t.id] = r.status >= 520 && r.status <= 530 ? "nede" : "oppe";
+        r.body?.cancel?.();
+      } catch { status[t.id] = "nede"; }
+    }));
+    return json({ status });
+  }
   if (del === "/tjenester" && m === "PUT") {
     const liste = Array.isArray(b.tjenester) ? b.tjenester : null;
     if (!liste || liste.length > 80) return feil(400, "oppgi høyst 80 tjenester");
