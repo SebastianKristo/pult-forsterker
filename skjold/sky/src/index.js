@@ -2547,9 +2547,13 @@ async function cloudFlis(env, epost, srv, fjern = false, deltAv = "") {
   const uten = liste.filter((t) => t.id !== srv.id);
   if (!fjern) {
     const gml = liste.find((t) => t.id === srv.id);
-    const url = srv.urls.remote || srv.urls.local[0] || "";
-    if (url) uten.splice(gml ? liste.indexOf(gml) : uten.length, 0, { id: srv.id, navn: srv.name, url, type: SERVERTYPER[srv.kind]?.type || "annet",
-      notat: [SERVERTYPER[srv.kind]?.navn || srv.kind, srv.version].filter(Boolean).join(" ") + (srv.urls.remote && srv.urls.local[0] ? " · hjemme: " + new URL(srv.urls.local[0]).host : ""),
+    // Interne Docker-adresser (172.17–31.x) kan ikke brukes fra hjemmenettet, så de vises ikke.
+    const lokal = srv.urls.local.find((u) => { try { return !/^172\.(1[7-9]|2\d|3[01])\./.test(new URL(u).hostname); } catch { return false; } }) || "";
+    const url = srv.urls.remote || lokal;
+    // Et generisk navn («Skjold», tomt) blir navnet på tjenesten, f.eks. «Skjold Media».
+    const navn = !srv.name || /^skjold$/i.test(srv.name.trim()) ? (SERVERTYPER[srv.kind]?.navn || srv.name) : srv.name;
+    if (url) uten.splice(gml ? liste.indexOf(gml) : uten.length, 0, { id: srv.id, navn, url, type: SERVERTYPER[srv.kind]?.type || "annet",
+      notat: [SERVERTYPER[srv.kind]?.navn || srv.kind, srv.version].filter(Boolean).join(" ") + (srv.urls.remote && lokal ? " · hjemme: " + new URL(lokal).host : ""),
       sted: gml ? gml.sted : "", server: true, ...(deltAv ? { deltAv } : {}) });
   }
   await intern(k, "/konto/tjenester-sett", { tjenester: uten.slice(0, 80) });
