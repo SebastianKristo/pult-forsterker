@@ -92,7 +92,13 @@ signert med ES256. Utsteder: `https://hjem.skjold-lab.com` (kan overstyres med v
 | `GET /.well-known/openid-configuration` | Discovery |
 | `GET /.well-known/jwks.json` (også `/oauth/jwks`) | Den offentlige nøkkelen (ES256, lages første gang og lagres i registeret) |
 | `GET /oauth/authorize` | Innlogging (Access + Skjold-økt med totrinn), samtykke første gang per app, så `?code=…&state=…&iss=…` |
-| `POST /oauth/token` | `grant_type=authorization_code`, `code`, `redirect_uri`, `code_verifier` → `id_token`, `access_token` (1 time) |
+| `POST /oauth/token` | `grant_type=authorization_code`, `code`, `redirect_uri`, `code_verifier` → `id_token`, `access_token` (1 time). Med `skjold.godkjenn` også `refresh_token`, og `access_token` varer 5 minutter |
+| `POST /oauth/token` | `grant_type=refresh_token`, `refresh_token` → nytt `access_token` og nytt `refresh_token` (rotasjon) |
+| `POST /oauth/revoke` | `token=<refresh_token>` (RFC 7009): appserveren trekker tilbake innloggingen når brukeren logger ut |
+| `GET /oauth/app/godkjenn` | `Bearer` med `skjold.godkjenn` → `{ventende: [{rid, navn, sted, t, valg}]}` |
+| `POST /oauth/app/godkjenn/<rid>` | `{svar: <tall> \| "avvis"}` → `{status: "godkjent" \| "avvist"}` |
+| `GET /oauth/app/koble?kode=XXXX-XXXX` | Hva koden fra en server gjelder (`navn`, `type`, `versjon`, `fra`, `adresser`, `innlogging`, `fjerntilgang`) |
+| `POST /oauth/app/koble` | `{kode, svar: "ja" \| "nei", fjern?}` → `{status: "koblet" \| "avvist", navn, adresse}` (som `/koble`) |
 | `GET /oauth/userinfo` | `Authorization: Bearer <access_token>` → `sub`, `email`, `email_verified`, `name`, `picture` |
 | `GET /oauth/bilde/<sub>` | Profilbildet (`picture`) |
 
@@ -103,12 +109,31 @@ signert med ES256. Utsteder: `https://hjem.skjold-lab.com` (kan overstyres med v
   hemmelighet vises én gang. Der ser brukeren også appene hen har godkjent, og kan fjerne tilgangen.
   API: `GET/POST /api/hjem/konto/apper`, `PATCH/DELETE …/apper/<id>`, `POST …/apper/<id>/ny-hemmelighet`,
   `DELETE …/apper/samtykke/<id>`.
-- Hendelsesloggen får `oidc_innlogging`, `oidc_avvist`, `oidc_app_ny`, `oidc_app_slettet` og `oidc_tilgang_fjernet`.
+- Hendelsesloggen får `oidc_innlogging`, `oidc_avvist`, `oidc_app_ny`, `oidc_app_slettet`, `oidc_tilgang_fjernet` og
+  `oidc_token_gjenbrukt`.
+
+### «Godkjenn innlogging» i appene (scopet `skjold.godkjenn`)
+
+Appene (Skjold Drive, Skjold Bilder, senere Media og Musikk) kan svare på «Er det deg?» og koble til servere med kode,
+som `/konto` og `/koble`. Appserveren ber om `skjold.godkjenn` ved «Logg inn med Skjold». Samtykkesiden sier «å godkjenne
+innlogginger på dine andre enheter». Et eldre samtykke uten scopet gir samtykkesiden én gang til.
+
+- Bare innlogginger fra en **bekreftet** Skjold-økt (totrinn eller godkjent) får koder, så bare de får `refresh_token`.
+- Hver innlogging er en *familie* (`fid`) knyttet til Skjold-økten den kom fra. Den økten kan ikke godkjennes av
+  appen (`av` = økten), og den vises ikke i listen.
+- `refresh_token` (`skr_…`) roteres ved hver bruk. Forrige token godtas i 60 sekunder (hvis svaret ble borte). Brukes et
+  eldre token, trekkes hele innloggingen tilbake (`oidc_token_gjenbrukt` i loggen). Går ut etter 90 dager uten bruk.
+  Høyst 20 innlogginger per konto og app.
+- `access_token` med scopet varer 5 minutter og har `fid`. `/oauth/app/*` sjekker hver gang at innloggingen finnes og at
+  appen fortsatt har samtykke. **Fjern tilgang** (Tilkoblede apper), sletting av appen og **Logg ut overalt** stopper den
+  med en gang.
+- Grenser per innlogging: 2400 oppslag og 30 svar (godkjenninger og koder) i timen. Ellers `429`.
+- Svarene logges som `godkjenning` («godkjent i Skjold Drive») og `cloud_server_koblet` / `cloud_kobling_avvist`.
 
 **Access-unntak (én gang):** Medieserveren og andre klienter kaller token-, userinfo- og nøkkeladressene direkte, uten
 nettleser. De må derfor slippe forbi Access. Lag en tredje Access-applikasjon, «Skjold-hjem OIDC», på samme domene med
-handling **Bypass** for *Everyone*, og disse stiene: `.well-known/`, `oauth/token`, `oauth/userinfo`, `oauth/jwks` og
-`oauth/bilde/`. `/oauth/authorize` skal **ikke** være med: den skal ligge bak Access som resten, så brukeren logger inn.
+handling **Bypass** for *Everyone*, og disse stiene: `.well-known/`, `oauth/token`, `oauth/userinfo`, `oauth/jwks`,
+`oauth/bilde/`, `oauth/revoke` og `oauth/app/` (de to siste trengs for «Godkjenn innlogging» i appene). `/oauth/authorize` skal **ikke** være med: den skal ligge bak Access som resten, så brukeren logger inn.
 
 ## Skjold Cloud
 

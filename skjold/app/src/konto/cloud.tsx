@@ -208,7 +208,7 @@ export function Apper() {
       <div style={S.kort}>
         <span style="font-size:17px;font-weight:600">Apper du har godkjent</span>
         {d.samtykker.length ? d.samtykker.map((s, i) => (
-          <div key={s.klient} style={S.rad + (i ? '' : ';border-top:none')}><span style="flex:1"><b>{s.navn}</b><br /><span style={S.liten}>{s.vert} · godkjent {tid(s.t)}</span></span>
+          <div key={s.klient} style={S.rad + (i ? '' : ';border-top:none')}><span style="flex:1"><b>{s.navn}</b><br /><span style={S.liten}>{s.vert} · godkjent {tid(s.t)}{(s.scopes || []).includes('skjold.godkjenn') ? ' · kan godkjenne innlogginger' : ''}</span></span>
             <button onClick={() => void kall('DELETE', '/api/hjem/konto/apper/samtykke/' + s.klient).then(() => { visMelding('Tilgangen er fjernet'); void last(); })} style={S.knapp + ';color:#ff9a8a'}>Fjern tilgang</button></div>))
           : <span style={S.liten}>Ingen ennå.</span>}
       </div>
