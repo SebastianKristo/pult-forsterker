@@ -113,3 +113,24 @@ test("personer: endre tilgang og lagringsgrense; grensen følger medlemslisten t
   const mia2 = (await api(mf, "GET", "/api/hjem/konto/personer", "ola@test.no")).data.personer.find((x) => x.epost === "mia@test.no");
   assert.equal(mia2.servere.length, 1); assert.equal(mia2.steder.length, 0);
 });
+
+test("personer: «Grense i tjenesten» tar bort grensen fra Cloud, og en vipp i tabellen rører den ikke", async () => {
+  const GB = 1024 ** 3;
+  const medl = async () => {
+    const r = await mf.dispatchFetch(B + "/api/cloud/servers/" + drive.server_id + "/members", { headers: { authorization: "Basic " + Buffer.from(drive.server_id + ":" + drive.server_secret).toString("base64") } });
+    const j = await r.json(); return (Array.isArray(j) ? j : j.members).find((x) => x.email === "tor@test.no");
+  };
+  await api(mf, "POST", "/api/hjem/konto/personer", "ola@test.no", { epost: "tor@test.no", servere: [{ id: drive.server_id }] });
+  // Tabellen sender bare rolle (uten kvote): ingen grense fra Cloud
+  await api(mf, "PUT", "/api/hjem/konto/personer/tor%40test.no", "ola@test.no", { servere: [{ id: drive.server_id, rolle: "member" }] });
+  assert.ok(!("quota_bytes" in (await medl())));
+  await api(mf, "PUT", "/api/hjem/konto/personer/tor%40test.no", "ola@test.no", { servere: [{ id: drive.server_id, rolle: "member", kvote: 100 * GB }] });
+  assert.equal((await medl()).quota_bytes, 100 * GB);
+  // en vipp uten kvote beholder grensen
+  await api(mf, "PUT", "/api/hjem/konto/personer/tor%40test.no", "ola@test.no", { servere: [{ id: drive.server_id, rolle: "admin" }] });
+  assert.equal((await medl()).quota_bytes, 100 * GB);
+  await api(mf, "PUT", "/api/hjem/konto/personer/tor%40test.no", "ola@test.no", { servere: [{ id: drive.server_id, rolle: "admin", kvote: "tjeneste" }] });
+  assert.ok(!("quota_bytes" in (await medl())));
+  const p = (await api(mf, "GET", "/api/hjem/konto/personer", "ola@test.no")).data.personer.find((x) => x.epost === "tor@test.no");
+  assert.ok(!("kvote" in p.servere[0]));
+});

@@ -4,7 +4,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { kall, S, visMelding } from './felles';
 import { Avatar } from './nye';
 
-interface Person { epost: string; navn: string; servere: { id: string; name: string; kind: string; rolle: string; kvote: number | null }[]; steder: { id: string; navn: string }[]; invitert: { laget: number; utloper: number } | null }
+interface Person { epost: string; navn: string; servere: { id: string; name: string; kind: string; rolle: string; kvote?: number | null }[]; steder: { id: string; navn: string }[]; invitert: { laget: number; utloper: number } | null }
 interface Svar { personer: Person[]; servere: { id: string; name: string; kind: string; kvote: boolean }[]; steder: { id: string; navn: string }[]; post: boolean }
 interface Invitert { ok: boolean; sendt: boolean; grunn?: string; lenke: string }
 
@@ -16,18 +16,19 @@ const navnPa = (s: { name: string; kind: string }) => { const p = PRODUKT[s.kind
 const GB = 1024 ** 3;
 const visGrense = (b: number | null) => (b == null ? '' : b >= 1024 * GB && b % (1024 * GB) === 0 ? b / 1024 / GB + ' TB' : Math.round((b / GB) * 10) / 10 + ' GB');
 const VALG_GB = [5, 10, 25, 50, 100, 250, 500, 1024, 2048];
-type Tilgang = { rolle: 'av' | 'medlem' | 'admin'; kvote: number | null };
+/** kvote: undefined = styres i tjenesten (Drive/Bilder bestemmer), null = ingen grense, tall = byte. */
+type Tilgang = { rolle: 'av' | 'medlem' | 'admin'; kvote?: number | null };
 
-/** Lagringsgrense: vanlige størrelser, eller «Egen» med et tall i GB. */
-function Grense({ verdi, endre }: { verdi: number | null; endre: (b: number | null) => void }) {
+/** Lagringsgrense: «Styres i tjenesten» (grensen settes i Drive/Bilder), ingen grense, vanlige størrelser eller «Egen» i GB. */
+function Grense({ verdi, endre }: { verdi: number | null | undefined; endre: (b: number | null | undefined) => void }) {
   const fast = verdi == null || VALG_GB.includes(verdi / GB);
   const [egen, setEgen] = useState(!fast);
   return (
     <span style="display:flex;gap:6px;align-items:center" onClick={(e) => e.preventDefault()}>
-      <select value={egen ? 'egen' : verdi == null ? '' : String(verdi / GB)} title="Lagringsgrense"
-        onChange={(e) => { const v = e.currentTarget.value; if (v === 'egen') { setEgen(true); endre(verdi ?? 100 * GB); } else { setEgen(false); endre(v ? Number(v) * GB : null); } }}
+      <select value={egen ? 'egen' : verdi === undefined ? 'tjeneste' : verdi === null ? '' : String(verdi / GB)} title="Lagringsgrense"
+        onChange={(e) => { const v = e.currentTarget.value; if (v === 'egen') { setEgen(true); endre(verdi ?? 100 * GB); } else { setEgen(false); endre(v === 'tjeneste' ? undefined : v ? Number(v) * GB : null); } }}
         style={S.felt + ';width:auto;height:34px;font-size:13px'}>
-        <option value="">Ingen grense</option>{VALG_GB.map((g) => <option key={g} value={String(g)}>{visGrense(g * GB)}</option>)}<option value="egen">Egen …</option>
+        <option value="tjeneste">Grense i tjenesten</option><option value="">Ingen grense</option>{VALG_GB.map((g) => <option key={g} value={String(g)}>{visGrense(g * GB)}</option>)}<option value="egen">Egen …</option>
       </select>
       {egen && <><input type="number" min={1} max={1000000} value={verdi ? Math.round(verdi / GB) : ''} onInput={(e) => { const n = Number(e.currentTarget.value); endre(n > 0 ? Math.round(n * GB) : null); }} style={S.felt + ';width:84px;height:34px;font-size:13px'} /><span style={S.liten}>GB</span></>}
     </span>);
@@ -44,10 +45,10 @@ function Valg({ pa, tekst, under, endre }: { pa: boolean; tekst: string; under?:
 
 function Inviter({ d, ferdig, person }: { d: Svar; ferdig: (ok: boolean) => void; person?: Person }) {
   const [epost, setEpost] = useState(person?.epost ?? ''), [melding, setMelding] = useState('');
-  const [sv, setSv] = useState<Record<string, Tilgang>>(() => Object.fromEntries((person?.servere ?? []).map((x) => [x.id, { rolle: x.rolle === 'admin' ? 'admin' : 'medlem', kvote: x.kvote ?? null }])));
+  const [sv, setSv] = useState<Record<string, Tilgang>>(() => Object.fromEntries((person?.servere ?? []).map((x) => [x.id, { rolle: x.rolle === 'admin' ? 'admin' : 'medlem', kvote: x.kvote }])));
   const [st, setSt] = useState<Record<string, boolean>>(() => Object.fromEntries((person?.steder ?? []).map((x) => [x.id, true])));
-  const tg = (id: string): Tilgang => sv[id] ?? { rolle: 'av', kvote: null };
-  const tjenester = () => Object.entries(sv).filter(([, v]) => v.rolle !== 'av').map(([id, v]) => ({ id, rolle: v.rolle === 'admin' ? 'admin' : 'member', admin: v.rolle === 'admin', ...(d.servere.find((s) => s.id === id)?.kvote ? { kvote: v.kvote } : {}) }));
+  const tg = (id: string): Tilgang => sv[id] ?? { rolle: 'av' };
+  const tjenester = () => Object.entries(sv).filter(([, v]) => v.rolle !== 'av').map(([id, v]) => ({ id, rolle: v.rolle === 'admin' ? 'admin' : 'member', admin: v.rolle === 'admin', ...(d.servere.find((s) => s.id === id)?.kvote ? { kvote: v.kvote === undefined ? 'tjeneste' : v.kvote } : {}) }));
   const [jobber, setJobber] = useState(false), [feil, setFeil] = useState(''), [svar, setSvar] = useState<Invitert | null>(null);
   const ok = /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(epost.trim());
   const send = async () => {
@@ -86,7 +87,7 @@ function Inviter({ d, ferdig, person }: { d: Svar; ferdig: (ok: boolean) => void
                   {s.kvote && <Grense verdi={tg(s.id).kvote} endre={(k) => setSv({ ...sv, [s.id]: { ...tg(s.id), kvote: k } })} />}
                   <select value={tg(s.id).rolle} onClick={(e) => e.preventDefault()} onChange={(e) => setSv({ ...sv, [s.id]: { ...tg(s.id), rolle: e.currentTarget.value as 'medlem' | 'admin' } })} style={S.felt + ';width:auto;height:34px;font-size:13px'}><option value="medlem">Medlem</option><option value="admin">Administrator</option></select>
                 </span>} />))}
-            {d.servere.some((s) => s.kvote) && <span style={S.liten}>Lagringsgrensen gjelder Drive og Bilder. Den når serveren innen fem minutter.</span>}
+            {d.servere.some((s) => s.kvote) && <span style={S.liten}>Lagringsgrensen gjelder Drive og Bilder, og når serveren innen fem minutter. «Grense i tjenesten» betyr at grensen settes i Drive eller Bilder (Administrasjon).</span>}
           </>}
           {d.steder.length > 0 && <>
             <b style="font-size:14px;margin-top:4px">Hjem (Skjold-enhetene)</b>
