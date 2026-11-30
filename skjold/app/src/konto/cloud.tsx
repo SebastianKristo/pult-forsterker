@@ -55,20 +55,31 @@ const vert = (u: string) => { try { return new URL(u).host; } catch { return u; 
 const opphav = (u: string) => { try { return new URL(u).origin; } catch { return ''; } };
 
 /** På nett? Siden er https, så http-adresser (hjemmenettet) kan ikke sjekkes herfra. */
-function useStatus(url: string): 'sjekker' | 'oppe' | 'nede' | 'lokal' {
+/** Status sjekket fra Skjold Cloud (Cloudflare). Hentes én gang i minuttet og deles av alle flisene. */
+let skyStatus: { tid: number; p: Promise<Record<string, string>> } | null = null;
+function hentSkyStatus(): Promise<Record<string, string>> {
+  if (!skyStatus || Date.now() - skyStatus.tid > 60000) {
+    skyStatus = { tid: Date.now(), p: kall<{ status: Record<string, string> }>('GET', '/api/hjem/konto/tjenester/status').then((r) => r.status || {}, () => ({})) };
+  }
+  return skyStatus.p;
+}
+
+/** Først fra nettleseren. Svarer den ikke (f.eks. fordi DNS-en hjemme ikke kjenner adressen ennå), spør vi Skjold Cloud. */
+function useStatus(url: string, id?: string): 'sjekker' | 'oppe' | 'nede' | 'lokal' {
   const [s, setS] = useState<'sjekker' | 'oppe' | 'nede' | 'lokal'>('sjekker');
   useEffect(() => {
     if (location.protocol === 'https:' && url.startsWith('http:')) { setS('lokal'); return; }
     let ferdig = false;
     const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 5000);
-    fetch(url, { mode: 'no-cors', cache: 'no-store', signal: ctl.signal }).then(() => { if (!ferdig) setS('oppe'); }, () => { if (!ferdig) setS('nede'); }).finally(() => clearTimeout(t));
+    const fraSky = () => (id ? hentSkyStatus() : Promise.resolve({} as Record<string, string>)).then((m) => { if (!ferdig) setS(m[id || ''] === 'oppe' ? 'oppe' : 'nede'); });
+    fetch(url, { mode: 'no-cors', cache: 'no-store', signal: ctl.signal }).then(() => { if (!ferdig) setS('oppe'); }, fraSky).finally(() => clearTimeout(t));
     return () => { ferdig = true; ctl.abort(); clearTimeout(t); };
-  }, [url]);
+  }, [url, id]);
   return s;
 }
 
 function Flis({ t, skjold, rediger }: { t: Tjeneste; skjold: boolean; rediger?: () => void }) {
-  const st = useStatus(t.url);
+  const st = useStatus(t.url, t.id);
   const prikk = { sjekker: ['#6b6b70', 'Sjekker …'], oppe: ['#6fcf7f', 'På nett'], nede: ['#e8564a', 'Svarer ikke'], lokal: ['#8b8b86', 'Hjemmenettet'] }[st];
   return (
     <div style={S.kort + ';flex-direction:row;align-items:center;gap:14px;padding:16px 18px;position:relative'}>
@@ -338,7 +349,7 @@ function App({ navn, href, farge, ik, ny = false, logo }: { navn: string; href: 
 const visNavn = (t: Tjeneste) => (/^skjold$/i.test(t.navn.trim()) && /^Skjold [A-ZÆØÅ][a-zæøå]+/.test(t.notat || '') ? (t.notat || '').match(/^Skjold [A-ZÆØÅ][a-zæøå]+/)![0] : t.navn);
 
 function StatusRad({ t, skjold }: { t: Tjeneste; skjold: boolean }) {
-  const st = useStatus(t.url);
+  const st = useStatus(t.url, t.id);
   const farge = { sjekker: '#6b6b70', oppe: '#6fcf7f', nede: '#e8564a', lokal: '#8b8b86' }[st];
   return (
     <a href={t.url} target="_blank" rel="noopener noreferrer" class="cr">
