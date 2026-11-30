@@ -110,6 +110,11 @@ const PERM_SIDE ="camera=(), microphone=(), geolocation=(), payment=(), usb=(), 
 const PERM_APP = "camera=(self), microphone=(self), geolocation=(self), payment=(), usb=(), serial=()";
 const sikkerhetHoder = (csp, perm, referrer = "no-referrer") => ({ "content-security-policy": csp, "strict-transport-security": HSTS,
   "x-content-type-options": "nosniff", "x-frame-options": "DENY", "referrer-policy": referrer, "permissions-policy": perm });
+/**
+ * Origin-hodet på et skjema (POST). Med «Referrer-Policy: no-referrer» sender Firefox (og spesifikasjonen) «null»
+ * også fra vår egen side. Da brukes Sec-Fetch-Site i stedet, som før når hodet mangler.
+ */
+const skjemaOpphav = (req) => { const o = req.headers.get("origin"); return o && o !== "null" ? o : null; };
 /** HTML fra web-appen (ASSETS): legg på hodene hvis de mangler. Andre filtyper får bare nosniff og HSTS. */
 function medAppHoder(r) {
   const ny = new Response(r.body, r);
@@ -2699,7 +2704,7 @@ const tekstB64url = (o) => b64url(new TextEncoder().encode(JSON.stringify(o)));
 function html(body, status = 200, headers = {}) {
   const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
   const kropp = String(body).replace(/<script>/g, `<script nonce="${nonce}">`);
-  return new Response(kropp, { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...sikkerhetHoder(CSP_SIDE(nonce), PERM_SIDE), ...headers } });
+  return new Response(kropp, { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...sikkerhetHoder(CSP_SIDE(nonce), PERM_SIDE, "same-origin"), ...headers } });
 }
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
@@ -2858,7 +2863,7 @@ async function oidcAuthorize(req, env, url, iss, ctx) {
   const dekket = samtykke.ja && scopes.every((s) => (samtykke.scopes || []).includes(s));
   if (prompt.split(" ").includes("none") && !dekket) return tilbake(redirect, { error: "consent_required", state });
   if (req.method === "POST") {
-    const opphav = req.headers.get("origin");
+    const opphav = skjemaOpphav(req);
     if ((opphav ? opphav !== url.origin : /^(cross-site|same-site)$/i.test(req.headers.get("sec-fetch-site") || "")) || !likTid(q.get("csrf") || "", csrf)) return feilside("Skjemaet var utløpt. Gå tilbake til appen og prøv igjen.", 403);
     if (q.get("svar") !== "ja") { await logg(env, "oidc_avvist", epost, { tekst: k.navn }); return tilbake(redirect, { error: "access_denied", state }); }
     await intern(reg, "/oidc/samtykke-sett", { epost, klient: klientId, ja: true, scopes: [...new Set([...(samtykke.ja ? samtykke.scopes || [] : []), ...scopes])] });
@@ -3404,7 +3409,7 @@ async function kobleSide(req, env, url, ctx) {
   const d = k.data, csrf = await oktSign(env, "koble|" + epost + "|" + kode + "|" + okt.sid);
   const kanTunnel = tunnelPa(env) && rolle.valhalla && !!TUNNEL_PREFIKS[d.kind];
   if (req.method === "POST") {
-    const opphav = req.headers.get("origin");
+    const opphav = skjemaOpphav(req);
     if ((opphav ? opphav !== url.origin : /^(cross-site|same-site)$/i.test(req.headers.get("sec-fetch-site") || "")) || !likTid(q.get("csrf") || "", csrf)) return feilside("Skjemaet var utløpt. Prøv igjen.", 403);
     if (q.get("svar") !== "ja") {
       await kobleBeslutt(env, req, reg, iss, epost, k.device_code, d, false);
