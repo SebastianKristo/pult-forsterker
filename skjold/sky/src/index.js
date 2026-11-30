@@ -556,6 +556,7 @@ async function kontoApi(req, env, epost, url, okt) {
     const l = await (await intern(k, "/okt/liste", {})).json();
     await intern(k, "/okt/slett-alle", {});
     for (const x of l) OKT_CACHE.delete(epost + "|" + x.sid);
+    await intern(reg, "/oidc/rt-slett-konto", { epost });   // også appene som kan godkjenne innlogginger
     await logg(env, "logg_ut_overalt", epost, { tekst: l.length + " enheter" });
     return json({ ok: true, antall: l.length });
   }
@@ -2214,6 +2215,17 @@ export class Register extends DurableObject {
 const OIDC_KODE_SEK = 120;
 const OIDC_TOKEN_SEK = 3600;
 const OIDC_MAKS_KLIENTER = 20;
+// «Godkjenn innlogging» i appene (Skjold Drive, Bilder, Media, Musikk …): appserveren får et refresh_token (roteres ved
+// hver bruk) og korte access_tokens som kan svare på «Er det deg?» og koble til servere med kode – uten Access.
+const OIDC_GODKJENN = "skjold.godkjenn";
+const OIDC_SCOPES = ["openid", "profile", "email", OIDC_GODKJENN];
+const OIDC_AT_KORT_SEK = 300;            // access_token med skjold.godkjenn: 5 minutter
+const OIDC_RT_SEK = 90 * 86400;          // refresh_token: går ut etter 90 dager uten bruk
+const OIDC_RT_NAADE_SEK = 60;            // forrige refresh_token godtas i 60 s (svaret kan ha blitt borte på veien)
+const OIDC_RT_MAKS = 20;                 // høyst 20 aktive per konto og app (de eldste forsvinner)
+const OIDC_APP_LES_PER_TIME = 2400;      // GET /oauth/app/* per innlogging (appen spør hvert 4.–15. sekund)
+const OIDC_APP_SVAR_PER_TIME = 30;       // svar og koder per innlogging
+const ALFANUM = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 const utsteder = (env, url) => String(env.OIDC_ISSUER || url.origin).replace(/\/+$/, "");
 const tekstB64url = (o) => b64url(new TextEncoder().encode(JSON.stringify(o)));
 const html = (body, status = 200, headers = {}) => new Response(body, { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-frame-options": "DENY", ...headers } });
@@ -2284,9 +2296,10 @@ async function oidc(req, env, url) {
     return json({
       issuer: iss, authorization_endpoint: iss + "/oauth/authorize", token_endpoint: iss + "/oauth/token",
       userinfo_endpoint: iss + "/oauth/userinfo", jwks_uri: iss + "/.well-known/jwks.json",
-      response_types_supported: ["code"], response_modes_supported: ["query"], grant_types_supported: ["authorization_code"],
+      revocation_endpoint: iss + "/oauth/revoke",
+      response_types_supported: ["code"], response_modes_supported: ["query"], grant_types_supported: ["authorization_code", "refresh_token"],
       subject_types_supported: ["public"], id_token_signing_alg_values_supported: ["ES256"],
-      scopes_supported: ["openid", "profile", "email"], code_challenge_methods_supported: ["S256"],
+      scopes_supported: OIDC_SCOPES, code_challenge_methods_supported: ["S256"],
       token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"],
       claims_supported: ["sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "email", "email_verified", "name", "picture"],
       ui_locales_supported: ["nb", "en"],
@@ -2306,6 +2319,8 @@ async function oidc(req, env, url) {
     return new Response(fraB64(m[2]), { headers: { "content-type": m[1], "cache-control": "public, max-age=3600", "access-control-allow-origin": "*" } });
   }
   if (p === "/oauth/token") return oidcToken(req, env, iss);
+  if (p === "/oauth/revoke") return oidcRevoke(req, env);
+  if (p.startsWith("/oauth/app/")) return oidcApp(req, env, url, iss);
   if (p === "/oauth/userinfo") {
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-headers": "authorization", "access-control-allow-methods": "GET, POST" } });
     const m = /^Bearer\s+(.+)$/i.exec(req.headers.get("authorization") || "");
@@ -2343,7 +2358,7 @@ async function oidcAuthorize(req, env, url, iss) {
   if (!k.redirects.includes(redirect)) return feilside("Adressen appen vil sende deg tilbake til (redirect_uri), er ikke registrert for «" + k.navn + "».");
   const state = q.get("state") || "";
   if (q.get("response_type") !== "code") return tilbake(redirect, { error: "unsupported_response_type", state });
-  const scopes = String(q.get("scope") || "").split(/\s+/).filter((s) => ["openid", "profile", "email"].includes(s));
+  const scopes = [...new Set(String(q.get("scope") || "").split(/\s+/).filter((s) => OIDC_SCOPES.includes(s)))];
   if (!scopes.includes("openid")) return tilbake(redirect, { error: "invalid_scope", error_description: "openid mangler", state });
   const challenge = q.get("code_challenge") || "";
   if (q.get("code_challenge_method") !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(challenge)) return tilbake(redirect, { error: "invalid_request", error_description: "PKCE (S256) kreves", state });
@@ -2355,33 +2370,35 @@ async function oidcAuthorize(req, env, url, iss) {
   }
   const nonce = q.get("nonce") || "", csrf = await oktSign(env, "oidc|" + epost + "|" + klientId + "|" + okt.sid);
   const prompt = String(q.get("prompt") || "");
-  if (prompt.split(" ").includes("none") && !(await (await intern(reg, "/oidc/samtykke", { epost, klient: klientId })).json()).ja) return tilbake(redirect, { error: "consent_required", state });
+  // Samtykket må dekke alle scopes appen ber om (f.eks. skjold.godkjenn kommer i tillegg til et eldre samtykke).
+  const samtykke = await (await intern(reg, "/oidc/samtykke", { epost, klient: klientId })).json();
+  const dekket = samtykke.ja && scopes.every((s) => (samtykke.scopes || []).includes(s));
+  if (prompt.split(" ").includes("none") && !dekket) return tilbake(redirect, { error: "consent_required", state });
   if (req.method === "POST") {
     const opphav = req.headers.get("origin");
     if ((opphav && opphav !== url.origin) || !likTid(q.get("csrf") || "", csrf)) return feilside("Skjemaet var utløpt. Gå tilbake til appen og prøv igjen.", 403);
     if (q.get("svar") !== "ja") { await logg(env, "oidc_avvist", epost, { tekst: k.navn }); return tilbake(redirect, { error: "access_denied", state }); }
-    await intern(reg, "/oidc/samtykke-sett", { epost, klient: klientId, ja: true, scopes });
+    await intern(reg, "/oidc/samtykke-sett", { epost, klient: klientId, ja: true, scopes: [...new Set([...(samtykke.ja ? samtykke.scopes || [] : []), ...scopes])] });
   } else {
-    const har = (await (await intern(reg, "/oidc/samtykke", { epost, klient: klientId })).json()).ja;
-    if (!har || prompt.split(" ").includes("consent")) {
+    if (!dekket || prompt.split(" ").includes("consent")) {
       const skjult = [...q.entries()].filter(([n]) => !["svar", "csrf"].includes(n)).map(([n, v]) => `<input type="hidden" name="${esc(n)}" value="${esc(v)}">`).join("");
       const vert = new URL(redirect).host;
       const info = await (await intern(kontoStub(env, epost), "/konto/info", { epost })).json();
       return medOkt(html(side("Logg inn med Skjold", `<span class="m">LOGG INN MED SKJOLD</span><h1>«${esc(k.navn)}» vil logge deg inn</h1>
-<p>Som <b style="color:#f2f2ee">${esc(info.navn || epost)}</b> (${esc(epost)}). Appen får:</p><ul>${scopes.includes("profile") ? "<li>navnet og profilbildet ditt</li>" : ""}${scopes.includes("email") ? "<li>e-postadressen din</li>" : ""}<li>en fast id for kontoen din</li></ul>
+<p>Som <b style="color:#f2f2ee">${esc(info.navn || epost)}</b> (${esc(epost)}). Appen får:</p><ul>${scopes.includes("profile") ? "<li>navnet og profilbildet ditt</li>" : ""}${scopes.includes("email") ? "<li>e-postadressen din</li>" : ""}<li>en fast id for kontoen din</li>${scopes.includes(OIDC_GODKJENN) ? "<li>å godkjenne innlogginger på dine andre enheter («Er det deg?») og koble til servere med kode</li>" : ""}</ul>
 <small>Du sendes tilbake til ${esc(vert)}. Appen får ikke tilgang til hjemmene eller enhetene dine.</small>
 <form method="post" action="/oauth/authorize" class="r">${skjult}<input type="hidden" name="csrf" value="${esc(csrf)}"><button name="svar" value="nei">Avbryt</button><button class="g" name="svar" value="ja">Fortsett</button></form>`)));
     }
   }
   const kode = tilfeldig(43, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
   const naa = Math.floor(Date.now() / 1000);
-  await intern(reg, "/oidc/kode-ny", { kode, data: { klient: klientId, epost, redirect, challenge, nonce, scopes, auth_time: naa, exp: naa + OIDC_KODE_SEK } });
+  await intern(reg, "/oidc/kode-ny", { kode, data: { klient: klientId, epost, redirect, challenge, nonce, scopes, sid: okt.sid, auth_time: naa, exp: naa + OIDC_KODE_SEK } });
   await logg(env, "oidc_innlogging", epost, { ...kilde(req), tekst: k.navn });
   return medOkt(tilbake(redirect, { code: kode, state, iss }));
 }
 
-async function oidcToken(req, env, iss) {
-  if (req.method !== "POST") return oidcFeil("invalid_request", "bruk POST", 405);
+/** Klientautentisering mot /oauth/token og /oauth/revoke: client_secret_basic eller client_secret_post. */
+async function oidcKlient(req, reg) {
   const type = req.headers.get("content-type") || "";
   const q = type.includes("json") ? new URLSearchParams(Object.entries(await lesJson(req)).map(([k, v]) => [k, String(v)])) : new URLSearchParams(await req.text());
   let id = q.get("client_id") || "", hemmelighet = q.get("client_secret") || "";
@@ -2390,12 +2407,21 @@ async function oidcToken(req, env, iss) {
     try {
       const [a, ...b] = atob(basic[1].trim()).split(":");
       id = decodeURIComponent(a.replace(/\+/g, " ")); hemmelighet = decodeURIComponent(b.join(":").replace(/\+/g, " "));
-    } catch { return oidcFeil("invalid_client", "ugyldig Authorization-header", 401); }
+    } catch { return { feil: oidcFeil("invalid_client", "ugyldig Authorization-header", 401) }; }
   }
-  const reg = registerStub(env);
   const k = (await (await intern(reg, "/oidc/klient-hent", { id })).json()).klient;
-  if (!k || !hemmelighet || !likTid(await sha256hex(hemmelighet), k.hemmelighet)) return oidcFeil("invalid_client", "ukjent app eller feil hemmelighet", 401);
-  if (q.get("grant_type") !== "authorization_code") return oidcFeil("unsupported_grant_type", "bare authorization_code");
+  if (!k || !hemmelighet || !likTid(await sha256hex(hemmelighet), k.hemmelighet)) return { feil: oidcFeil("invalid_client", "ukjent app eller feil hemmelighet", 401) };
+  return { q, id, k };
+}
+
+async function oidcToken(req, env, iss) {
+  if (req.method !== "POST") return oidcFeil("invalid_request", "bruk POST", 405);
+  const reg = registerStub(env);
+  const { q, id, k, feil: kf } = await oidcKlient(req, reg);
+  if (kf) return kf;
+  const grant = q.get("grant_type");
+  if (grant === "refresh_token") return oidcRefresh(env, iss, reg, k, q);
+  if (grant !== "authorization_code") return oidcFeil("unsupported_grant_type", "bare authorization_code og refresh_token");
   const d = (await (await intern(reg, "/oidc/kode-bruk", { kode: q.get("code") || "" })).json()).data;
   const naa = Math.floor(Date.now() / 1000);
   if (!d || d.klient !== id || d.exp < naa) return oidcFeil("invalid_grant", "koden er ugyldig, brukt eller utløpt");
@@ -2407,8 +2433,101 @@ async function oidcToken(req, env, iss) {
   await intern(reg, "/oidc/sub-sett", { sub, epost: d.epost });
   const claims = await oidcClaims(env, d.epost, sub, iss, d.scopes);
   const id_token = await jwtLag(env, { iss, aud: id, iat: naa, exp: naa + OIDC_TOKEN_SEK, auth_time: d.auth_time, ...(d.nonce ? { nonce: d.nonce } : {}), ...claims });
-  const access_token = await jwtLag(env, { iss, sub, aud: iss, client_id: id, scope: d.scopes.join(" "), iat: naa, exp: naa + OIDC_TOKEN_SEK, typ: "at", jti: tilfeldig(16, "abcdefghijklmnopqrstuvwxyz0123456789") });
-  return json({ access_token, id_token, token_type: "Bearer", expires_in: OIDC_TOKEN_SEK, scope: d.scopes.join(" ") }, 200, { "cache-control": "no-store", pragma: "no-cache" });
+  // skjold.godkjenn: en ny «familie» av refresh_tokens for denne innloggingen (fid), knyttet til Skjold-økten den kom fra
+  let fid = "", refresh_token = "";
+  if (d.scopes.includes(OIDC_GODKJENN)) {
+    refresh_token = "skr_" + tilfeldig(48, ALFANUM);
+    fid = (await (await intern(reg, "/oidc/rt-ny", { hash: await sha256hex(refresh_token), fam: { epost: d.epost, klient: id, scopes: d.scopes, sid: d.sid || "" }, maks: OIDC_RT_MAKS })).json()).fid;
+  }
+  const sek = fid ? OIDC_AT_KORT_SEK : OIDC_TOKEN_SEK;
+  const access_token = await jwtLag(env, { iss, sub, aud: iss, client_id: id, scope: d.scopes.join(" "), iat: naa, exp: naa + sek, typ: "at", jti: tilfeldig(16, "abcdefghijklmnopqrstuvwxyz0123456789"), ...(fid ? { fid } : {}) });
+  return json({ access_token, id_token, token_type: "Bearer", expires_in: sek, scope: d.scopes.join(" "), ...(refresh_token ? { refresh_token } : {}) }, 200, { "cache-control": "no-store", pragma: "no-cache" });
+}
+
+/** grant_type=refresh_token: rotasjon. Et gammelt token som brukes igjen (etter nådetiden) trekker tilbake hele familien. */
+async function oidcRefresh(env, iss, reg, k, q) {
+  const rt = q.get("refresh_token") || "";
+  if (!/^skr_[A-Za-z0-9]{40,80}$/.test(rt)) return oidcFeil("invalid_grant", "ugyldig refresh_token");
+  const nytt = "skr_" + tilfeldig(48, ALFANUM);
+  const r = await (await intern(reg, "/oidc/rt-bruk", { hash: await sha256hex(rt), nyHash: await sha256hex(nytt), klient: k.id, naade: OIDC_RT_NAADE_SEK, levetid: OIDC_RT_SEK })).json();
+  if (r.gjenbrukt) await logg(env, "oidc_token_gjenbrukt", r.gjenbrukt, { tekst: k.navn + " – innloggingen er trukket tilbake" });
+  const fam = r.fam;
+  if (!fam) return oidcFeil("invalid_grant", "refresh_token er ugyldig, utløpt eller trukket tilbake");
+  const samtykke = await (await intern(reg, "/oidc/samtykke", { epost: fam.epost, klient: k.id })).json();
+  if (!samtykke.ja || !fam.scopes.every((s) => (samtykke.scopes || []).includes(s)) || (await kontoRolle(env, fam.epost)).sperret) {
+    await intern(reg, "/oidc/rt-slett", { fid: fam.fid });
+    return oidcFeil("invalid_grant", "tilgangen er fjernet");
+  }
+  const naa = Math.floor(Date.now() / 1000), sub = await oidcSub(env, fam.epost);
+  const access_token = await jwtLag(env, { iss, sub, aud: iss, client_id: k.id, scope: fam.scopes.join(" "), iat: naa, exp: naa + OIDC_AT_KORT_SEK, typ: "at", jti: tilfeldig(16, "abcdefghijklmnopqrstuvwxyz0123456789"), fid: fam.fid });
+  return json({ access_token, token_type: "Bearer", expires_in: OIDC_AT_KORT_SEK, scope: fam.scopes.join(" "), refresh_token: nytt }, 200, { "cache-control": "no-store", pragma: "no-cache" });
+}
+
+/** RFC 7009: appserveren trekker tilbake refresh_token når brukeren logger ut. Svarer alltid 200 for gyldig klient. */
+async function oidcRevoke(req, env) {
+  if (req.method !== "POST") return oidcFeil("invalid_request", "bruk POST", 405);
+  const reg = registerStub(env);
+  const { q, id, feil: kf } = await oidcKlient(req, reg);
+  if (kf) return kf;
+  const rt = q.get("token") || "";
+  if (/^skr_[A-Za-z0-9]{40,80}$/.test(rt)) await intern(reg, "/oidc/rt-trekk", { hash: await sha256hex(rt), klient: id });
+  return json({}, 200, { "cache-control": "no-store" });
+}
+
+/**
+ * Appene (via appserveren, med access_token som har skjold.godkjenn):
+ *   GET  /oauth/app/godkjenn          ventende innlogginger (uten den som laget denne innloggingen)
+ *   POST /oauth/app/godkjenn/<rid>    {svar: tall | "avvis"}
+ *   GET  /oauth/app/koble?kode=…      hva koden fra en server gjelder
+ *   POST /oauth/app/koble             {kode, svar: "ja" | "nei", fjern?: bool}
+ * Gjelder bare så lenge innloggingen (fid) finnes og appen har samtykket – «Fjern tilgang» stopper den med en gang.
+ */
+async function oidcApp(req, env, url, iss) {
+  const reg = registerStub(env), p = url.pathname, m = req.method;
+  const svar = (data, status = 200) => json(data, status, { "cache-control": "no-store" });
+  const ugyldig = (beskrivelse) => new Response(JSON.stringify({ error: "invalid_token", error_description: beskrivelse }), { status: 401, headers: { "content-type": "application/json", "cache-control": "no-store", "www-authenticate": 'Bearer error="invalid_token"' } });
+  const b = /^Bearer\s+(.+)$/i.exec(req.headers.get("authorization") || "");
+  const c = b ? await jwtSjekk(env, b[1].trim(), iss) : null;
+  if (!c || c.typ !== "at") return ugyldig("mangler eller ugyldig access_token");
+  if (!String(c.scope || "").split(" ").includes(OIDC_GODKJENN)) return new Response(JSON.stringify({ error: "insufficient_scope", error_description: "krever " + OIDC_GODKJENN }), { status: 403, headers: { "content-type": "application/json", "www-authenticate": `Bearer error="insufficient_scope", scope="${OIDC_GODKJENN}"` } });
+  if (!c.fid) return ugyldig("access_token mangler innlogging (fid)");
+  const skriv = m === "POST";
+  const s = await (await intern(reg, "/oidc/app-sjekk", { fid: c.fid, klient: c.client_id, nokkel: (skriv ? "as|" : "al|") + c.fid, maks: skriv ? OIDC_APP_SVAR_PER_TIME : OIDC_APP_LES_PER_TIME })).json();
+  if (s.grense) return svar({ error: "slow_down", error_description: "for mange forespørsler – vent litt" }, 429);
+  if (!s.ok) return ugyldig("innloggingen er trukket tilbake");
+  const epost = s.fam.epost, rolle = await kontoRolle(env, epost);
+  if (rolle.sperret) return ugyldig("kontoen er sperret");
+  const k = kontoStub(env, epost);
+  const av = s.fam.sid || "app:" + c.fid;   // økten appen logget inn fra kan ikke godkjenne seg selv
+  if (p === "/oauth/app/godkjenn" && m === "GET") return svar({ ventende: await (await intern(k, "/konto/godkjenn/ventende", { sid: av })).json() });
+  const mg = /^\/oauth\/app\/godkjenn\/([a-z0-9]{6,40})$/.exec(p);
+  if (mg && skriv) {
+    const bb = await lesJson(req);
+    if (bb.svar !== "avvis" && !Number.isInteger(Number(bb.svar))) return svar({ error: "invalid_request", error_description: "svar må være et tall eller «avvis»" }, 400);
+    const r = await intern(k, "/konto/godkjenn/svar", { rid: mg[1], svar: bb.svar, av });
+    const j = await r.json();
+    if (!r.ok) return svar({ error: "not_found", error_description: j.feil || "forespørselen er utløpt" }, r.status);
+    if (j.sid) OKT_CACHE.delete(epost + "|" + j.sid);
+    await logg(env, "godkjenning", epost, { tekst: j.status + " i " + (s.klientNavn || "en app") });
+    return svar({ status: j.status });
+  }
+  if (p === "/oauth/app/koble") {
+    const bb = skriv ? await lesJson(req) : {};
+    const kode = String((skriv ? bb.kode : url.searchParams.get("kode")) || "").toUpperCase().replace(/[^A-Z0-9]/g, "").replace(/^(.{4})(.{4})$/, "$1-$2");
+    if (!/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(kode)) return svar({ error: "invalid_request", error_description: "Koden har åtte tegn, for eksempel ABCD-EFGH." }, 400);
+    const ko = await (await intern(reg, "/cloud/kobling-kode", { kode })).json();
+    if (!ko.data || ko.data.exp < Math.floor(Date.now() / 1000)) return svar({ error: "not_found", error_description: "Koden er ukjent eller utløpt. Be serveren om en ny kode." }, 404);
+    if (ko.data.status !== "venter") return svar({ error: "used", error_description: "Denne koden er allerede brukt." }, 409);
+    const d = ko.data, kanTunnel = tunnelPa(env) && rolle.valhalla && !!TUNNEL_PREFIKS[d.kind];
+    if (!skriv) {
+      return svar({ kode, navn: d.name, type: SERVERTYPER[d.kind]?.navn || d.kind, versjon: d.version || "", fra: [d.by, d.land].filter(Boolean).join(", "),
+        adresser: [d.urls.remote, ...d.urls.local].filter(Boolean), innlogging: d.redirect_uris.length > 0, fjerntilgang: kanTunnel });
+    }
+    const ja = bb.svar === "ja";
+    const r = await kobleBeslutt(env, req, reg, iss, epost, ko.device_code, d, ja, { fjern: kanTunnel && bb.fjern !== false, kilde: s.klientNavn || "en app" });
+    return svar(ja ? { status: "koblet", navn: d.name, adresse: r.srv.remote.enabled ? r.srv.remote.hostname : "", innlogging: !!r.oidcSvar } : { status: "avvist", navn: d.name });
+  }
+  return svar({ error: "not_found" }, 404);
 }
 
 /** Tilkoblede apper på /konto: klientene brukeren har laget (for egne tjenester) og appene brukeren har godkjent. */
@@ -2468,6 +2587,18 @@ async function apperApi(req, env, epost, del, b) {
   return feil(404, "finnes ikke");
 }
 
+/** Slett en familie av refresh_tokens (og fjern den fra listen per konto og app, med mindre listen ryddes av kalleren). */
+async function rtSlett(st, fid, fraListe = true) {
+  const fam = fid ? await st.get("of:" + fid) : null;
+  if (!fam) return;
+  await st.delete("of:" + fid);
+  for (const h of [fam.gjeldende, fam.forrige, ...(fam.gamle || [])]) if (h) await st.delete("or:" + h);
+  if (fraListe) {
+    const ik = "ofu:" + fam.epost + "|" + fam.klient, l = ((await st.get(ik)) || []).filter((x) => x !== fid);
+    if (l.length) await st.put(ik, l); else await st.delete(ik);
+  }
+}
+
 /** Registeret: nøkkelen, klientene, engangskodene og samtykkene. */
 async function oidcRegister(st, sti, b) {
   const naa = Math.floor(Date.now() / 1000);
@@ -2488,6 +2619,7 @@ async function oidcRegister(st, sti, b) {
   if (sti === "/oidc/klient-slett") {
     await st.delete("oc:" + b.id);
     for (const [k, v] of await st.list({ prefix: "oidc-samtykke:" })) if (v.klient === b.id) await st.delete(k);
+    for (const [k, l] of await st.list({ prefix: "ofu:" })) if (k.endsWith("|" + b.id)) for (const fid of l) await rtSlett(st, fid);
     return json({ ok: true });
   }
   if (sti === "/oidc/kode-ny") {
@@ -2502,10 +2634,68 @@ async function oidcRegister(st, sti, b) {
     return json({ data: d });
   }
   const sk = "oidc-samtykke:" + String(b.epost || "") + "|" + String(b.klient || "");
-  if (sti === "/oidc/samtykke") return json({ ja: !!(await st.get(sk)) });
+  if (sti === "/oidc/samtykke") { const v = await st.get(sk); return json({ ja: !!v, scopes: v ? v.scopes || [] : [] }); }
   if (sti === "/oidc/samtykke-sett") {
-    if (b.ja) await st.put(sk, { epost: b.epost, klient: b.klient, scopes: b.scopes || [], t: naa }); else await st.delete(sk);
+    if (b.ja) await st.put(sk, { epost: b.epost, klient: b.klient, scopes: b.scopes || [], t: naa });
+    else {   // «Fjern tilgang»: også innloggingene som kan godkjenne (refresh_tokens) forsvinner
+      await st.delete(sk);
+      for (const fid of (await st.get("ofu:" + b.epost + "|" + b.klient)) || []) await rtSlett(st, fid);
+    }
     return json({ ok: true });
+  }
+  // --- refresh_tokens for skjold.godkjenn: familier (of:<fid>), oppslag fra hash (or:<hash>) og liste per konto og app (ofu:)
+  if (sti === "/oidc/rt-ny") {
+    const fid = tilfeldig(20, "abcdefghijklmnopqrstuvwxyz0123456789");
+    await st.put("of:" + fid, { ...b.fam, fid, laget: naa, sist: naa, gjeldende: b.hash, forrige: "", rotert: 0 });
+    await st.put("or:" + b.hash, fid);
+    const ik = "ofu:" + b.fam.epost + "|" + b.fam.klient, l = ((await st.get(ik)) || []).concat(fid);
+    while (l.length > (b.maks || 20)) await rtSlett(st, l.shift(), false);
+    await st.put(ik, l);
+    return json({ fid });
+  }
+  if (sti === "/oidc/rt-bruk") {
+    const fid = await st.get("or:" + String(b.hash || "")), fam = fid ? await st.get("of:" + fid) : null;
+    if (!fam || fam.klient !== b.klient) return json({ fam: null });
+    if (naa - fam.sist > b.levetid) { await rtSlett(st, fid); return json({ fam: null }); }
+    // Brukte tokens huskes (de siste 10), så gjenbruk av et av dem kan oppdages.
+    const pensjoner = async (h) => {
+      fam.gamle = [...(fam.gamle || []), h];
+      while (fam.gamle.length > 10) await st.delete("or:" + fam.gamle.shift());
+    };
+    if (b.hash === fam.gjeldende) {
+      await pensjoner(fam.gjeldende);
+      fam.forrige = fam.gjeldende; fam.rotert = naa;
+    } else if (b.hash === fam.forrige && naa - fam.rotert <= b.naade) {
+      await pensjoner(fam.gjeldende);   // svaret på forrige rotasjon kom aldri fram: lag et nytt
+    } else {   // et gammelt token brukes igjen: noen kan ha kopiert det – trekk tilbake hele innloggingen
+      await rtSlett(st, fid);
+      return json({ fam: null, gjenbrukt: fam.epost });
+    }
+    fam.gjeldende = b.nyHash; fam.sist = naa;
+    await st.put("or:" + b.nyHash, fid);
+    await st.put("of:" + fid, fam);
+    return json({ fam: { fid, epost: fam.epost, klient: fam.klient, scopes: fam.scopes, sid: fam.sid } });
+  }
+  if (sti === "/oidc/rt-slett") { await rtSlett(st, String(b.fid || "")); return json({ ok: true }); }
+  if (sti === "/oidc/rt-trekk") {
+    const fid = await st.get("or:" + String(b.hash || "")), fam = fid ? await st.get("of:" + fid) : null;
+    if (fam && fam.klient === b.klient) await rtSlett(st, fid);
+    return json({ ok: true });
+  }
+  if (sti === "/oidc/rt-slett-konto") {   // «Logg ut overalt»
+    for (const [, l] of await st.list({ prefix: "ofu:" + String(b.epost || "") + "|" })) for (const fid of l) await rtSlett(st, fid);
+    return json({ ok: true });
+  }
+  if (sti === "/oidc/app-sjekk") {   // access_token fra en app: finnes innloggingen, har appen fortsatt samtykke, og er grensen nådd?
+    const fam = await st.get("of:" + String(b.fid || ""));
+    if (!fam || fam.klient !== b.klient || naa - fam.sist > OIDC_RT_SEK) return json({ ok: false });
+    const sam = await st.get("oidc-samtykke:" + fam.epost + "|" + fam.klient);
+    if (!sam || !(sam.scopes || []).includes(OIDC_GODKJENN)) return json({ ok: false });
+    const rk = "rl:" + b.nokkel + "|" + Math.floor(naa / 3600), n = ((await st.get(rk)) || 0) + 1;
+    await st.put(rk, n);
+    if (n > b.maks) return json({ ok: false, grense: true });
+    const k = await st.get("oc:" + fam.klient);
+    return json({ ok: true, fam: { fid: fam.fid, epost: fam.epost, klient: fam.klient, sid: fam.sid }, klientNavn: k ? k.navn : "" });
   }
   if (sti === "/oidc/samtykker") {
     const ut = [];
@@ -2726,13 +2916,10 @@ async function kobleSide(req, env, url) {
     const opphav = req.headers.get("origin");
     if ((opphav && opphav !== url.origin) || !likTid(q.get("csrf") || "", csrf)) return feilside("Skjemaet var utløpt. Prøv igjen.", 403);
     if (q.get("svar") !== "ja") {
-      await intern(reg, "/cloud/kobling-sett", { device_code: k.device_code, data: { ...d, status: "avvist" } });
-      await logg(env, "cloud_kobling_avvist", epost, { tekst: d.name });
+      await kobleBeslutt(env, req, reg, iss, epost, k.device_code, d, false);
       return medOkt(html(side("Avvist", `<span class="m">SKJOLD CLOUD</span><h1>Avvist</h1><p>«${esc(d.name)}» ble ikke koblet til kontoen din.</p><a class="b" href="/cloud">Til Skjold Cloud</a>`)));
     }
-    const { srv, oidcSvar, svar: godkjentSvar } = await kobleServer(env, reg, iss, epost, d, { fjern: kanTunnel && q.get("fjern") === "1", navn: q.get("navn") });
-    await intern(reg, "/cloud/kobling-sett", { device_code: k.device_code, data: { ...d, status: "godkjent", svar: godkjentSvar } });
-    await logg(env, "cloud_server_koblet", epost, { ...kilde(req), tekst: d.name });
+    const { srv, oidcSvar } = await kobleBeslutt(env, req, reg, iss, epost, k.device_code, d, true, { fjern: kanTunnel && q.get("fjern") === "1", navn: q.get("navn") });
     const tunnelTekst = srv.remote.enabled ? ` Den blir nådd på <b style="color:#f2f2ee">${esc(srv.remote.hostname)}</b> om et minutt.` : srv.remote.feil ? ` Fjerntilgang ble ikke slått på: ${esc(srv.remote.feil)}` : "";
     return medOkt(html(side("Koblet til", `<span class="m">SKJOLD CLOUD</span><h1>«${esc(d.name)}» er koblet til</h1><p>Serveren fyller inn resten selv om noen sekunder.${oidcSvar ? " Du kan logge inn på den med Skjold-kontoen." : ""}${tunnelTekst}</p><a class="b" href="/cloud">Til Skjold Cloud</a>`)));
   }
@@ -2748,6 +2935,20 @@ ${kanTunnel ? `<label style="display:flex;flex-direction:column;gap:8px;padding:
 <script>(()=>{const p=${JSON.stringify(tunnelPrefiks(d.kind))},z=${JSON.stringify(tunnelSone(env))},i=document.getElementById("tnavn"),a=document.getElementById("tadr");
 const v=()=>{const n=(i.value||"").toLowerCase().trim();a.textContent="https://"+(n===p||n==="@"?p:p+"-"+n)+"."+z};i.addEventListener("input",v);v()})()</script></span></label>` : ""}
 <form id="koble" method="post" action="/koble" class="r"><input type="hidden" name="kode" value="${esc(kode)}"><input type="hidden" name="csrf" value="${esc(csrf)}"><button name="svar" value="nei">Avvis</button><button class="g" name="svar" value="ja">Koble til</button></form>`)));
+}
+
+/** Svaret på en kode fra en server: avvis, eller koble den til (fra /koble og fra appene via /oauth/app/koble). */
+async function kobleBeslutt(env, req, reg, iss, epost, device_code, d, ja, valg = {}) {
+  const fra = valg.kilde ? " (fra " + valg.kilde + ")" : "";
+  if (!ja) {
+    await intern(reg, "/cloud/kobling-sett", { device_code, data: { ...d, status: "avvist" } });
+    await logg(env, "cloud_kobling_avvist", epost, { tekst: d.name + fra });
+    return {};
+  }
+  const r = await kobleServer(env, reg, iss, epost, d, { fjern: !!valg.fjern, navn: valg.navn });
+  await intern(reg, "/cloud/kobling-sett", { device_code, data: { ...d, status: "godkjent", svar: r.svar } });
+  await logg(env, "cloud_server_koblet", epost, { ...kilde(req), tekst: d.name + fra });
+  return r;
 }
 
 /** Godkjenn en server for kontoen: nøkkel, innloggingsapp (OIDC), fjerntilgang og flis i Skjold Cloud. Brukes av
