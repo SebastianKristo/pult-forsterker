@@ -208,7 +208,7 @@ test("tilbakestill: tjenestenavnet kommer fra serverens type, og kvitteringen «
   const r = await tilbake(mf, srv, { til: "bilde@eksempel.no", navn: "Ola", hva: "endret", lenke: "https://drive.eksempel.no/" });
   assert.deepEqual(r.data, { sendt: true });
   const e = await ventPa("bilde@eksempel.no", 2);
-  assert.match(tekstdel(e.data), /Passordet ditt er endret/); assert.match(tekstdel(e.data), /Alle enheter er logget ut/);
+  assert.match(tekstdel(e.data), /Passordet ditt er endret/); assert.match(tekstdel(e.data), /Alle enheter er logget ut/); assert.match(tekstdel(e.data), /må settes opp på nytt med nye app-passord/);
   // kvitteringen trenger ingen lenke
   assert.equal((await tilbake(mf, srv, { til: "bilde2@eksempel.no", hva: "endret" })).data.sendt, true);
 });

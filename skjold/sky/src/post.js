@@ -361,7 +361,8 @@ export const MALER = {
     const hei = utenLinjeskift(d.navn) ? `Hei, ${utenLinjeskift(d.navn).slice(0, 60)}.` : "";
     const srv = utenLinjeskift(d.server) ? ` på serveren «${utenLinjeskift(d.server).slice(0, 60)}»` : "";
     const r = ramme({ merkelapp: (tj || "Skjold-konto") + " · sikkerhet", tittel: "Passordet ditt er endret", forhånd: `Passordet for ${hvor} ble nettopp endret.`,
-      avsnitt: [...(hei ? [hei] : []), `Passordet for ${hvor}${srv} ble endret ${fmtTid(d.tid)}.`, "Alle enheter er logget ut. Logg inn igjen med det nye passordet."],
+      avsnitt: [...(hei ? [hei] : []), `Passordet for ${hvor}${srv} ble endret ${fmtTid(d.tid)}.`, "Alle enheter er logget ut, og app-passord (for eksempel for WebDAV og synk) er slettet.",
+        "Logg inn igjen med det nye passordet. Apper og enheter som synker, må settes opp på nytt med nye app-passord."],
       ...(d.lenke ? { knapp: { tekst: "Logg inn", url: d.lenke } } : {}),
       notis: "Var det ikke deg? Kontakt administratoren av serveren med en gang. Noen kan ha tilgang til e-posten din.",
       bunn: ["Du får denne e-posten fordi passordet ble endret. Den kan ikke slås av.", "Svar ikke på denne e-posten – den blir ikke lest.", "Skjold Lab · skjold-lab.com"] });
