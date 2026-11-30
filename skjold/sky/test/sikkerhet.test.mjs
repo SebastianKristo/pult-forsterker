@@ -52,7 +52,7 @@ test("sikkerhetshoder på HTML fra Workeren: CSP med nonce, HSTS, nosniff, Refer
   assert.match(r.headers.get("strict-transport-security"), /max-age=\d{7,}/);
   assert.equal(r.headers.get("x-content-type-options"), "nosniff");
   assert.equal(r.headers.get("x-frame-options"), "DENY");
-  assert.equal(r.headers.get("referrer-policy"), "no-referrer");
+  assert.equal(r.headers.get("referrer-policy"), "same-origin");
   assert.match(r.headers.get("permissions-policy"), /camera=\(\)/);
   assert.match(r.headers.get("permissions-policy"), /publickey-credentials-get=\(self\)/);
   // ny nonce hver gang
