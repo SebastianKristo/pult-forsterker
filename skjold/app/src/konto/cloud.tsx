@@ -3,6 +3,7 @@
 // på alle enheter du logger inn på.
 import { useEffect, useState } from 'preact/hooks';
 import { kall, S, visMelding, tid } from './felles';
+import { TilgangTabell } from './personer';
 import { Avatar } from './nye';
 
 export interface Tjeneste { id: string; navn: string; url: string; type: string; notat: string; sted: string; server?: boolean; deltAv?: string }
@@ -268,9 +269,9 @@ function Deling({ srv, ferdig }: { srv: Server; ferdig: (s: Server | null) => vo
 export interface CloudKonto { epost: string; navn: string; bilde: string; tofa: { aktiv: boolean; passkeys: unknown[] } }
 
 /** En flis: tittel med ikon, valgfri lenke øverst til høyre og innhold. */
-function Widget({ tittel, under, ik, farge = '#f0c46a', lenke, children, kl = '' }: { tittel: string; under?: string; ik: string; farge?: string; lenke?: [string, string | (() => void)]; children: preact.ComponentChildren; kl?: string }) {
+function Widget({ tittel, under, ik, farge = '#f0c46a', lenke, children, kl = '', id }: { tittel: string; under?: string; ik: string; farge?: string; lenke?: [string, string | (() => void)]; children: preact.ComponentChildren; kl?: string; id?: string }) {
   return (
-    <section class={'cw ' + kl}>
+    <section class={'cw ' + kl} id={id} style={id ? 'scroll-margin-top:20px' : undefined}>
       <header class="cw-h">
         <span class="cw-ik" style={`background:${farge}22;border-color:${farge}55;color:${farge}`}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d={ik} /></svg></span>
         <span style="flex:1;min-width:0"><b style="font-size:15.5px">{tittel}</b>{under && <><br /><span style={S.liten}>{under}</span></>}</span>
@@ -490,10 +491,14 @@ export function CloudDashbord({ konto, steder, admin, tilKonto }: { konto: Cloud
                 <b>{sv.name}</b><span style={S.liten}>{sv.remote ? sv.remote.hostname : 'Bare på hjemmenettet'} · delt med {sv.medlemmer.length - 1}</span>
                 <span style="display:flex;margin-top:6px">{sv.medlemmer.slice(0, 6).map((m, i) => <span key={m.epost} style={`margin-left:${i ? -8 : 0}px;border:2px solid #161618;border-radius:50%`}><Avatar navn={m.navn || m.epost} px={26} /></span>)}</span>
                 <span style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
-                  <button onClick={() => setDeler(sv)} class="cw-l">Del med …</button>
+                  <button onClick={() => document.getElementById('tilgang')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} class="cw-l">Del med …</button>
                   {sv.remote && <button onClick={() => byttAdresse(sv)} class="cw-l">Endre adresse</button>}
                 </span>
               </div>))}</div>
+          </Widget>}
+
+          {(servere.length > 0 || steder.some((x) => x.rolle === 'eier')) && <Widget id="tilgang" kl="span12" tittel="Hvem har tilgang til hva" under="Hak av for hver person – det deles med en gang" ik={IK.koble} farge="#d9a441" lenke={['Alle personer', '/konto/?side=personer']}>
+            <div style="display:flex;flex-direction:column;gap:14px"><TilgangTabell endret={() => void kall<{ servere: Server[] }>('GET', '/api/hjem/konto/servere').then((r) => setServere(r.servere)).catch(() => undefined)} /></div>
           </Widget>}
 
           <Widget kl="span12" tittel="Koble servere automatisk" under="Én nøkkel, så kobler alle Skjold-tjenestene seg til av seg selv" ik={IK.koble} farge="#e0952a">

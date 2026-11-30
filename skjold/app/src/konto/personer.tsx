@@ -110,7 +110,10 @@ export function Personer({ start = false }: { start?: boolean }) {
   // Hvilken knapp jobber eller er nettopp ferdig: «<epost>|send» / «<epost>|fjern»
   const [jobber, setJobber] = useState(''), [ferdig, setFerdig] = useState('');
   const vis = (n: string) => { setFerdig(n); setTimeout(() => setFerdig((x) => (x === n ? '' : x)), 2200); };
+  // versjon: tegner tabellen på nytt når listen under endres (fjern, invitasjon)
+  const [versjon, setVersjon] = useState(0);
   const last = async () => { try { setD(await kall<Svar>('GET', '/api/hjem/konto/personer')); } catch (e) { setFeil((e as Error).message); } };
+  const lastBegge = async () => { await last(); setVersjon((v) => v + 1); };
   useEffect(() => { void last(); }, []);
   const nyLenke = async (p: Person) => {
     const n = p.epost + '|send';
@@ -120,14 +123,14 @@ export function Personer({ start = false }: { start?: boolean }) {
       setJobber(''); kjenn([10, 60, 18]); vis(n);
       if (r.sendt) visMelding('Ny invitasjon er sendt til ' + p.epost);
       else { void navigator.clipboard?.writeText(r.lenke); prompt('E-post er ikke satt opp. Send denne lenken selv (den er kopiert):', r.lenke); }
-      await last();
+      await lastBegge();
     } catch (e) { setJobber(''); kjenn([30, 50, 30]); visMelding((e as Error).message); }
   };
   const fjern = async (p: Person) => {
     kjenn();
     if (!confirm(`Fjerne ${p.navn || p.epost}? Personen mister tilgangen til alle tjenestene og hjemmene dine. Kontoen deres slettes ikke.`)) return;
     setJobber(p.epost + '|fjern');
-    try { await kall('DELETE', `/api/hjem/konto/personer/${encodeURIComponent(p.epost)}`); kjenn([10, 60, 18]); visMelding('Fjernet ' + (p.navn || p.epost)); await last(); }
+    try { await kall('DELETE', `/api/hjem/konto/personer/${encodeURIComponent(p.epost)}`); kjenn([10, 60, 18]); visMelding('Fjernet ' + (p.navn || p.epost)); await lastBegge(); }
     catch (e) { kjenn([30, 50, 30]); visMelding((e as Error).message); }
     finally { setJobber(''); }
   };
@@ -139,6 +142,11 @@ export function Personer({ start = false }: { start?: boolean }) {
         <button onClick={() => { kjenn(); setInviter(true); }} disabled={!d} style={S.gull}>+ Inviter person</button>
       </div>
       <div style={S.kort}>
+        <b style="font-size:16px">Hvem har tilgang til hva</b>
+        <TilgangTabell key={versjon} utenKnapp endret={() => void last()} />
+      </div>
+      <div style={S.kort}>
+        <b style="font-size:16px">Alle personer</b>
         {feil && <span style="color:#ff9a8a;font-size:13.5px">ⓘ {feil}</span>}
         {!d && !feil && <span style={S.liten}>Henter …</span>}
         {d && !d.personer.length && <span style={S.liten}>Du deler ikke med noen ennå. Trykk «Inviter person» for å begynne.</span>}
@@ -158,7 +166,72 @@ export function Personer({ start = false }: { start?: boolean }) {
       </div>
       <span style={S.liten}>Trykk «Endre» for å velge tjenester, hjem, rolle og lagringsgrense for én person.</span>
     </div>
-      {endre && d && <Inviter d={d} person={endre} ferdig={(ok) => { setEndre(null); if (ok) void last(); }} />}
-      {inviter && d && <Inviter d={d} ferdig={(ok) => { setInviter(false); if (ok) void last(); }} />}
+      {endre && d && <Inviter d={d} person={endre} ferdig={(ok) => { setEndre(null); if (ok) void lastBegge(); }} />}
+      {inviter && d && <Inviter d={d} ferdig={(ok) => { setInviter(false); if (ok) void lastBegge(); }} />}
+  </>);
+}
+
+/**
+ * «Hvem har tilgang til hva»: én rad per person, én kolonne per tjeneste og hjem. Hak av, så deles det med en gang;
+ * fjern haken, så mister personen tilgangen. Rolle og lagringsgrense endres med «Endre» på raden.
+ */
+export function TilgangTabell({ endret, utenKnapp = false }: { endret?: () => void; utenKnapp?: boolean }) {
+  const [d, setD] = useState<Svar | null>(null), [feil, setFeil] = useState(''), [jobber, setJobber] = useState('');
+  const [endre, setEndre] = useState<Person | null>(null), [inviter, setInviter] = useState(false);
+  const last = async () => { try { setD(await kall<Svar>('GET', '/api/hjem/konto/personer')); } catch (e) { setFeil((e as Error).message); } };
+  useEffect(() => { void last(); }, []);
+  if (feil) return <span style="color:#ff9a8a;font-size:13.5px">ⓘ {feil}</span>;
+  if (!d) return <span style={S.liten}>Henter …</span>;
+  const kolonner = [...d.servere.map((s) => ({ type: 'srv' as const, id: s.id, navn: PRODUKT[s.kind] || s.name, under: PRODUKT[s.kind] && s.name !== 'Skjold ' + PRODUKT[s.kind] && s.name !== PRODUKT[s.kind] ? s.name : '' })),
+    ...d.steder.map((s) => ({ type: 'hjem' as const, id: s.id, navn: s.navn, under: 'Hjem' }))];
+  const vippe = async (p: Person, k: (typeof kolonner)[number], pa: boolean) => {
+    const n = p.epost + '|' + k.id;
+    kjenn(); setJobber(n);
+    const servere = p.servere.filter((s) => k.type !== 'srv' || s.id !== k.id).map((s) => ({ id: s.id, rolle: s.rolle, ...(d.servere.find((x) => x.id === s.id)?.kvote ? { kvote: s.kvote } : {}) }));
+    if (k.type === 'srv' && pa) servere.push({ id: k.id, rolle: 'member' });
+    const steder = p.steder.map((s) => s.id).filter((id) => k.type !== 'hjem' || id !== k.id);
+    if (k.type === 'hjem' && pa) steder.push(k.id);
+    try {
+      await kall('PUT', `/api/hjem/konto/personer/${encodeURIComponent(p.epost)}`, { servere, steder });
+      kjenn([10, 60, 18]); visMelding(`${p.navn || p.epost} ${pa ? 'har fått' : 'har mistet'} tilgang til ${k.navn}`);
+      await last(); endret?.();
+    } catch (e) { kjenn([30, 50, 30]); visMelding((e as Error).message); } finally { setJobber(''); }
+  };
+  const har = (p: Person, k: (typeof kolonner)[number]) => (k.type === 'srv' ? p.servere.find((s) => s.id === k.id) : p.steder.find((s) => s.id === k.id));
+  const celle = 'padding:10px 8px;text-align:center;border-top:1px solid #1d1d1f';
+  return (<>
+    {!d.personer.length ? <span style={S.liten}>Du deler ikke med noen ennå. Inviter en person, så dukker de opp her.</span> : (
+      <div style="overflow-x:auto;margin:0 -4px">
+        <table style="border-collapse:collapse;width:100%;min-width:max-content;font-size:13.5px">
+          <thead><tr>
+            <th style="text-align:left;padding:6px 8px;font-weight:600;color:var(--demp);position:sticky;left:0;background:var(--kort)">Person</th>
+            {kolonner.map((k) => <th key={k.id} style="padding:6px 8px;font-weight:600;min-width:84px;vertical-align:bottom"><span style="display:block">{k.navn}</span>{k.under && <span style={S.liten + ';font-weight:400'}>{k.under}</span>}</th>)}
+            <th />
+          </tr></thead>
+          <tbody>{d.personer.map((p) => (
+            <tr key={p.epost}>
+              <td style={celle + ';text-align:left;position:sticky;left:0;background:var(--kort)'}>
+                <span style="display:flex;align-items:center;gap:10px"><Avatar navn={p.navn || p.epost} px={30} /><span style="min-width:0"><b>{p.navn || p.epost.split('@')[0]}</b><br /><span style={S.liten}>{p.epost}</span></span></span></td>
+              {kolonner.map((k) => {
+                const h = har(p, k), n = p.epost + '|' + k.id, srv = k.type === 'srv' ? p.servere.find((s) => s.id === k.id) : undefined;
+                return (
+                  <td key={k.id} style={celle}>
+                    <label title={`${h ? 'Fjern' : 'Gi'} tilgang til ${k.navn}`} style="display:inline-flex;flex-direction:column;align-items:center;gap:3px;cursor:pointer">
+                      {jobber === n ? <span class="jobber" style="display:inline-block;width:20px;height:20px;border-radius:50%;border:2px solid var(--gull);border-right-color:transparent;animation:snurr .7s linear infinite" />
+                        : <input type="checkbox" checked={!!h} disabled={!!jobber} onChange={(e) => void vippe(p, k, e.currentTarget.checked)} style="accent-color:#f0c46a;width:20px;height:20px;cursor:pointer" />}
+                      {srv && (srv.rolle === 'admin' || srv.kvote) && <span class="mono" style="font-size:10px;color:var(--gull)">{[srv.rolle === 'admin' ? 'ADMIN' : '', srv.kvote ? visGrense(srv.kvote) : ''].filter(Boolean).join(' · ')}</span>}
+                    </label>
+                  </td>);
+              })}
+              <td style={celle}><button onClick={() => { kjenn(); setEndre(p); }} disabled={!!jobber} style={S.knapp + ';height:32px;font-size:13px'}>Endre</button></td>
+            </tr>))}</tbody>
+        </table>
+      </div>)}
+    <span style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      {!utenKnapp && <button onClick={() => { kjenn(); setInviter(true); }} style={S.gull + ';height:38px'}>+ Inviter person</button>}
+      <span style={S.liten}>Hak av for å dele med en gang. «Endre» velger rolle (medlem eller administrator) og lagringsgrense for Drive og Bilder.</span>
+    </span>
+    {endre && <Inviter d={d} person={endre} ferdig={(ok) => { setEndre(null); if (ok) { void last(); endret?.(); } }} />}
+    {inviter && <Inviter d={d} ferdig={(ok) => { setInviter(false); if (ok) { void last(); endret?.(); } }} />}
   </>);
 }
