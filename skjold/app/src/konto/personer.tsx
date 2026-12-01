@@ -13,6 +13,8 @@ const PRODUKT: Record<string, string> = {
   'skjold-drive': 'Drive', 'skjold-bilder': 'Bilder', 'skjold-media': 'Media', 'skjold-musikk': 'Musikk', 'skjold-kontor': 'Kontor',
   'skjold-skriv': 'Skriv', 'skjold-notat': 'Notat', 'skjold-backup': 'Backup', 'skjold-stack': 'Stack'
 };
+/** Logoen i /logo/tjenester/ for hver servertype (kolonneoverskriftene i «Hvem har tilgang til hva»). */
+const LOGO: Record<string, string> = { 'skjold-drive': 'drive', 'skjold-bilder': 'bilder', 'skjold-media': 'media', 'skjold-musikk': 'musikk', 'skjold-kontor': 'kontor', 'skjold-skriv': 'skriv', 'skjold-notat': 'notat', 'skjold-backup': 'backup', 'skjold-stack': 'stack' };
 const navnPa = (s: { name: string; kind: string }) => { const p = PRODUKT[s.kind]; return p && s.name && s.name !== p && s.name !== 'Skjold ' + p ? `${p} · ${s.name}` : p ? 'Skjold ' + p : s.name; };
 const GB = 1024 ** 3;
 const visGrense = (b: number | null) => (b == null ? '' : b >= 1024 * GB && b % (1024 * GB) === 0 ? b / 1024 / GB + ' TB' : Math.round((b / GB) * 10) / 10 + ' GB');
@@ -189,15 +191,18 @@ export function Personer({ start = false }: { start?: boolean }) {
  * «Hvem har tilgang til hva»: én rad per person, én kolonne per tjeneste og hjem. Hak av, så deles det med en gang;
  * fjern haken, så mister personen tilgangen. Rolle og lagringsgrense endres med «Endre» på raden.
  */
-export function TilgangTabell({ endret, utenKnapp = false }: { endret?: () => void; utenKnapp?: boolean }) {
+export function TilgangTabell({ endret, utenKnapp = false, inviter: inviterUte, lukkInviter }: { endret?: () => void; utenKnapp?: boolean; inviter?: boolean; lukkInviter?: () => void }) {
   const [d, setD] = useState<Svar | null>(null), [feil, setFeil] = useState(''), [jobber, setJobber] = useState('');
-  const [endre, setEndre] = useState<Person | null>(null), [inviter, setInviter] = useState(false);
+  const [endre, setEndre] = useState<Person | null>(null), [inviterInne, setInviter] = useState(false);
+  // «+ Inviter person» kan ligge i hodet utenfor tabellen (Skjold Cloud); da styres vinduet derfra.
+  const inviter = inviterUte ?? inviterInne;
+  const lukk = () => { setInviter(false); lukkInviter?.(); };
   const last = async () => { try { setD(await kall<Svar>('GET', '/api/hjem/konto/personer')); } catch (e) { setFeil((e as Error).message); } };
   useEffect(() => { void last(); }, []);
   if (feil) return <span style="color:#ff9a8a;font-size:13.5px">ⓘ {feil}</span>;
   if (!d) return <span style={S.liten}>Henter …</span>;
-  const kolonner = [...d.servere.map((s) => ({ type: 'srv' as const, id: s.id, navn: PRODUKT[s.kind] || s.name, under: PRODUKT[s.kind] && s.name !== 'Skjold ' + PRODUKT[s.kind] && s.name !== PRODUKT[s.kind] ? s.name : '' })),
-    ...d.steder.map((s) => ({ type: 'hjem' as const, id: s.id, navn: s.navn, under: 'Hjem' }))];
+  const kolonner = [...d.servere.map((s) => ({ type: 'srv' as const, id: s.id, navn: PRODUKT[s.kind] || s.name, logo: LOGO[s.kind], under: PRODUKT[s.kind] && s.name !== 'Skjold ' + PRODUKT[s.kind] && s.name !== PRODUKT[s.kind] && !/^skjold$/i.test(s.name) ? s.name : '' })),
+    ...d.steder.map((s) => ({ type: 'hjem' as const, id: s.id, navn: s.navn, logo: 'hjem', under: 'Hjem' }))];
   const vippe = async (p: Person, k: (typeof kolonner)[number], pa: boolean) => {
     const n = p.epost + '|' + k.id;
     kjenn(); setJobber(n);
@@ -215,16 +220,18 @@ export function TilgangTabell({ endret, utenKnapp = false }: { endret?: () => vo
   const celle = 'padding:10px 8px;text-align:center;border-top:1px solid var(--linje)';
   return (<>
     {!d.personer.length ? <span style={S.liten}>Du deler ikke med noen ennå. Inviter en person, så dukker de opp her.</span> : (
-      <div style="overflow-x:auto;margin:0 -4px">
-        <table style="border-collapse:collapse;width:100%;min-width:max-content;font-size:13.5px">
+      <div class="k-rull">
+        <table class="k-tilgang">
           <thead><tr>
-            <th class="k-tt" style="text-align:left;position:sticky;left:0;background:var(--kort);z-index:1">Person</th>
-            {kolonner.map((k) => <th key={k.id} class="k-tt" style="min-width:84px;vertical-align:bottom"><span style="display:block">{k.navn}</span>{k.under && <span style="display:block;font-weight:400;letter-spacing:.04em;text-transform:none;font-family:Sora,sans-serif">{k.under}</span>}</th>)}
+            <th class="k-tt-p">Person</th>
+            {kolonner.map((k) => <th key={k.id} class="k-tt-k" title={k.under ? k.navn + ' · ' + k.under : k.navn}>
+              {k.logo ? <img src={'/logo/tjenester/' + k.logo + '.png?v=4'} alt="" /> : <i />}
+              <span>{k.navn}</span>{k.under && <span class="u">{k.under}</span>}</th>)}
             <th />
           </tr></thead>
           <tbody>{d.personer.map((p) => (
             <tr key={p.epost}>
-              <td style={celle + ';text-align:left;position:sticky;left:0;background:var(--kort)'}>
+              <td class="k-tt-p" style={celle + ';text-align:left'}>
                 <span style="display:flex;align-items:center;gap:10px"><Avatar navn={p.navn || p.epost} px={30} ring={false} /><span class="k-navn"><b>{p.navn || p.epost.split('@')[0]}</b><span>{p.epost}</span></span></span></td>
               {kolonner.map((k) => {
                 const h = har(p, k), n = p.epost + '|' + k.id, srv = k.type === 'srv' ? p.servere.find((s) => s.id === k.id) : undefined;
@@ -233,7 +240,7 @@ export function TilgangTabell({ endret, utenKnapp = false }: { endret?: () => vo
                     <label title={`${h ? 'Fjern' : 'Gi'} tilgang til ${k.navn}`} style="display:inline-flex;flex-direction:column;align-items:center;gap:3px;cursor:pointer">
                       {jobber === n ? <span class="jobber" style="display:inline-block;width:20px;height:20px;border-radius:50%;border:2px solid var(--gull);border-right-color:transparent;animation:snurr .7s linear infinite" />
                         : <input type="checkbox" checked={!!h} disabled={!!jobber} onChange={(e) => void vippe(p, k, e.currentTarget.checked)} style="accent-color:#f0c46a;width:20px;height:20px;cursor:pointer" />}
-                      {srv && (srv.rolle === 'admin' || srv.kvote) && <Pille tone={srv.rolle === 'admin' ? 'gull' : 'demp'}>{[srv.rolle === 'admin' ? 'ADMIN' : '', srv.kvote ? visGrense(srv.kvote) : ''].filter(Boolean).join(' · ')}</Pille>}
+                      {srv?.rolle === 'admin' && <Pille tone="gull">ADMIN</Pille>}{srv?.kvote ? <Pille>{visGrense(srv.kvote)}</Pille> : null}
                     </label>
                   </td>);
               })}
@@ -246,6 +253,6 @@ export function TilgangTabell({ endret, utenKnapp = false }: { endret?: () => vo
       {!utenKnapp && <span style={S.liten}>Hak av for å dele med en gang. «Endre» velger rolle og lagringsgrense.</span>}
     </span>
     {endre && <Inviter d={d} person={endre} ferdig={(ok) => { setEndre(null); if (ok) { void last(); endret?.(); } }} />}
-    {inviter && <Inviter d={d} ferdig={(ok) => { setInviter(false); if (ok) { void last(); endret?.(); } }} />}
+    {inviter && <Inviter d={d} ferdig={(ok) => { lukk(); if (ok) { void last(); endret?.(); } }} />}
   </>);
 }
