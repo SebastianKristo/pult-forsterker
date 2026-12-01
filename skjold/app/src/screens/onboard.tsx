@@ -18,6 +18,9 @@ const RLIST = ['Stue', 'Kjøkken', 'Soverom', 'Kontor', 'Barnerom', 'Bad', 'Gang
 const OB: [string, string][] = [['Legg til forsterker', 'Slå på forsterkeren. Den dukker opp her.'], ['Koble til Wi-Fi', 'Sendes kryptert over Blåtann. Godta på forsterkeren med volumknappen.'], ['Hvor står den?', 'Navnet vises i AirPlay, Blåtann og Lyrion.'], ['Test høyttalerne', 'Trykk på en side og hør etter.'], ['Programvare', 'Installerer siste versjon.']];
 
 /** Tilstand for oppsettet (signaler, så tilbake-knappen og skjermbildeskriptet kan styre den). */
+/** Arket «Legg i et hjem» fra Hjem (utenfor oppsettet): samme steg som i oppsettet, uten fremdrift. */
+export const leggIHjem = signal<{ steg: 'inn' | 'hjem'; lukk: () => void } | null>(null);
+
 export const ob = {
   step: signal(1), qr: signal(false), net: signal<number | 'man'>(0), ssid: signal(''), sec: signal(0), pw: signal(''),
   room: signal('Stue'), custom: signal(false), tested: signal<Record<string, 'ok' | 'bad'>>({}), upd: signal(0),
@@ -44,12 +47,13 @@ export function Shell({ step, back, title, text, children }: { step: number; bac
     <div class="dshell">
       <div class="dsc" style="flex:1;display:flex;flex-direction:column;padding:8px 20px 18px;gap:16px;min-height:0;overflow:auto;scrollbar-width:none;color-scheme:dark">
         <div style="display:flex;align-items:center;justify-content:space-between;min-height:28px">
-          <span style="font-family:'IBM Plex Mono',monospace;font-size:10px;letter-spacing:0.12em;color:#8b8b86">OPPSETT · {Math.min(step, STEG - 1) + 1} AV {STEG}</span>
-          {back && <button onClick={back} style="border:none;background:none;color:#d9a441;font-size:13px;cursor:pointer;padding:6px 0">Tilbake</button>}
+          <span style="font-family:'IBM Plex Mono',monospace;font-size:10px;letter-spacing:0.12em;color:#8b8b86">{leggIHjem.value ? 'SKJOLD CLOUD' : `OPPSETT · ${Math.min(step, STEG - 1) + 1} AV ${STEG}`}</span>
+          {leggIHjem.value ? <button onClick={leggIHjem.value.lukk} style="border:none;background:none;color:#d9a441;font-size:13px;cursor:pointer;padding:6px 0" data-testid="ark-lukk">Lukk</button>
+            : back && <button onClick={back} style="border:none;background:none;color:#d9a441;font-size:13px;cursor:pointer;padding:6px 0">Tilbake</button>}
         </div>
-        <div style={`display:grid;grid-template-columns:repeat(${STEG},minmax(0,1fr));gap:4px`}>
+        {!leggIHjem.value && <div style={`display:grid;grid-template-columns:repeat(${STEG},minmax(0,1fr));gap:4px`}>
           {Array.from({ length: STEG }, (_, i) => <div key={i} style={`height:3px;border-radius:2px;background:${i <= Math.min(step, STEG - 1) ? A : '#2a2a28'}`} />)}
-        </div>
+        </div>}
         <h1 style="margin:0;font-size:28px;font-weight:600;line-height:1.15;text-align:left">{title}</h1>
         <p style="margin:0;font-size:13px;color:#a9a9a3;line-height:1.5;text-align:left">{text}</p>
         {children}

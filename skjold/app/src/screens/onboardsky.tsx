@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, ApiError, isNative } from '../lib/api';
 import { mode, setSetting, status } from '../lib/store';
 import { hjem, loadSteder, loginUrl, type Sted } from '../lib/hjem';
-import { KONTO_HOPPET, NextBtn, ob, Shell } from './onboard';
+import { KONTO_HOPPET, leggIHjem, NextBtn, ob, Shell } from './onboard';
 
 const A = '#d9a441';
 const MONO = "font-family:'IBM Plex Mono',monospace";
@@ -70,8 +70,12 @@ export function SkyInn({ back }: { back: () => void }) {
     return () => { clearInterval(t); window.removeEventListener('focus', f); document.removeEventListener('visibilitychange', f); };
   }, [st]);
   const loggInn = () => { setBlokkert(!åpneInnlogging()); setSt((s) => (s === 'tofa' ? 'tofa' : 'venter')); };
-  const videre = () => { ob.step.value = ob.etterInn.value; ob.etterInn.value = 1; };
-  const hopp = () => { ob.inn.value = 'hoppet'; videre(); };
+  const videre = () => {
+    const ark = leggIHjem.value;
+    if (ark) { leggIHjem.value = { ...ark, steg: 'hjem' }; return; }   // arket på Hjem: rett til «Velg hjem»
+    ob.step.value = ob.etterInn.value; ob.etterInn.value = 1;
+  };
+  const hopp = () => { if (leggIHjem.value) { leggIHjem.value.lukk(); return; } ob.inn.value = 'hoppet'; videre(); };
   const navn = konto?.navn || konto?.epost || '';
   const fordel = (t: string) => <span style="display:flex;gap:10px;align-items:center;font-size:13px;color:#c9c9c4"><span style="width:18px;height:18px;flex-shrink:0;border-radius:9px;background:#1c170d;border:1px solid #5a4420;color:#f0c46a;font-size:10px;display:flex;align-items:center;justify-content:center">✓</span>{t}</span>;
   return (
@@ -105,7 +109,7 @@ export function SkyInn({ back }: { back: () => void }) {
       <div style="display:flex;flex-direction:column;gap:10px;margin-top:auto">
         {st === 'inne' ? <NextBtn ok label="Neste" onClick={videre} />
           : <button onClick={loggInn} disabled={st === 'sjekker'} class="hj-kapsel" style="height:52px;border-radius:14px" data-testid="sky-logg-inn">{st === 'venter' || st === 'tofa' ? 'Åpne innloggingen igjen' : 'Logg inn eller lag konto'}</button>}
-        {st !== 'inne' && <button onClick={hopp} data-testid="sky-hopp" style="height:40px;border:none;background:none;color:#8b8b86;font-size:13px;cursor:pointer">Hopp over</button>}
+        {st !== 'inne' && <button onClick={hopp} data-testid="sky-hopp" style="height:40px;border:none;background:none;color:#8b8b86;font-size:13px;cursor:pointer">{leggIHjem.value ? 'Ikke nå' : 'Hopp over'}</button>}
       </div>
     </Shell>);
 }
@@ -132,11 +136,12 @@ export function VelgHjem({ back }: { back: () => void }) {
     } catch { if (levende.current) setListe('ute'); }
   };
   useEffect(() => {
-    if (ob.inn.value === 'hoppet') { setListe('ute'); return; }
+    if (ob.inn.value === 'hoppet' && !leggIHjem.value) { setListe('ute'); return; }
     void hent();
     void api.sky().then((s) => { if (levende.current && s.koblet) setAllerede(s.stedNavn || s.sted || 'et hjem'); }).catch(() => undefined);
   }, []);
   const avslutt = () => {
+    if (leggIHjem.value) { void loadSteder(); leggIHjem.value.lukk(); return; }   // arket på Hjem: bare lukk
     if (ob.inn.value === 'hoppet' || liste === 'ute') { try { localStorage.setItem(KONTO_HOPPET, String(Date.now())); } catch { /* privat modus */ } }
     setSetting('setupDone', true); mode.value = 'app'; void loadSteder();
   };
@@ -193,7 +198,7 @@ export function VelgHjem({ back }: { back: () => void }) {
       </div>
       <div style="display:flex;flex-direction:column;gap:10px;margin-top:auto">
         <NextBtn ok label="Ferdig" onClick={avslutt} />
-        <button onClick={() => { ob.etterInn.value = 5; ob.step.value = 0; }} style="height:40px;border:none;background:none;color:#d9a441;font-size:13px;cursor:pointer" data-testid="logg-inn-likevel">Logg inn nå</button>
+        <button onClick={() => { if (leggIHjem.value) { leggIHjem.value = { ...leggIHjem.value, steg: 'inn' }; return; } ob.etterInn.value = 5; ob.step.value = 0; }} style="height:40px;border:none;background:none;color:#d9a441;font-size:13px;cursor:pointer" data-testid="logg-inn-likevel">Logg inn nå</button>
       </div>
     </Shell>);
 
