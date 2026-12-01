@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { kall, S, visMelding } from './felles';
 import { Avatar } from './nye';
+import { Brukerforslag } from './brukere';
 import { IK, Kort, Pille, Prikkmeny, Sidehode, Sok, Statuser, Statuskort, Tabell, Td, Tr } from './ui';
 
 interface Person { epost: string; navn: string; servere: { id: string; name: string; kind: string; rolle: string; kvote?: number | null }[]; steder: { id: string; navn: string }[]; invitert: { laget: number; utloper: number } | null }
@@ -95,18 +96,9 @@ function Inviter({ d, ferdig, person, velg }: { d: Svar; ferdig: (ok: boolean) =
               </div>
             </label>
           )}
-          {!person && fokus && forslag.length > 0 && (
-            <div class="k-forslag" id="k-brukerforslag" role="listbox" aria-label="Brukere du deler med">
-              <span class="mono">BRUKERE DU DELER MED</span>
-              {forslag.map((p) => (
-                <button key={p.epost} role="option" onMouseDown={(e) => e.preventDefault()} onClick={() => { kjenn(); velg ? velg(p) : setEpost(p.epost); }}>
-                  <Avatar navn={p.navn || p.epost} px={34} ring={false} />
-                  <span class="k-forslag-tekst"><b>{p.navn || p.epost.split('@')[0]}</b><small>{p.epost}</small></span>
-                  <span class="k-forslag-hint">{p.invitert ? 'Invitert' : `${p.servere.length + p.steder.length} delt`} · Endre</span>
-                </button>
-              ))}
-            </div>
-          )}
+          {!person && fokus && <Brukerforslag id="k-brukerforslag" forslag={forslag.map((p) => ({ epost: p.epost, navn: p.navn, delt: p.servere.length + p.steder.length, invitert: Boolean(p.invitert) }))}
+            velg={(k) => { kjenn(); const p = d.personer.find((x) => x.epost === k.epost); if (p && velg) velg(p); else setEpost(k.epost); }}
+            hint={(k) => `${k.invitert ? 'Invitert' : `${k.delt} delt`} · Endre`} />}
           {d.servere.length > 0 && <>
             <b style="font-size:14px;margin-top:4px">Tjenester</b>
             {d.servere.map((s) => (
