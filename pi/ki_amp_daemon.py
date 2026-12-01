@@ -8117,6 +8117,7 @@ class Sky:
         self.tilkoblet, self.aktiv, self.hoved, self.sist_feil = False, None, None, ""
         self._ws, self._wake, self._http, self._subs = None, None, None, {}
         self._send_lock = None
+        self._flytt_oppgave = None
 
     # --- lagring ---
     def _les(self):
@@ -8284,11 +8285,29 @@ class Sky:
                 task.cancel()
         elif t == "inviter":
             asyncio.create_task(self._inviter(m))
+        elif t == "flytt":   # enheten er flyttet til et annet hjem (docs/HJEM-FAMILIE-KONTRAKT.md, punkt 3)
+            self._flytt_oppgave = asyncio.create_task(self._flytt(m))
         elif t == "naboer":   # Skjold-enhetene i samme hjem med LAN-adresse (også på andre nett/VLAN enn dette)
             eg = self.cfg.get("id") or self.ident
             self.naboer = {str(e["id"]): {"id": str(e["id"]), "navn": str(e.get("navn") or ""), "ip": str(e["ip"]), "port": int(e.get("port") or 8765),
                                           "produkt": str(e.get("produkt") or "")}
                            for e in (m.get("enheter") or []) if isinstance(e, dict) and e.get("id") and e.get("ip") and str(e["id"]) != eg}
+
+    async def _flytt(self, m):
+        """Skyen har flyttet enheten til et annet sted og sendt en koblingskode der. Vi kobler oss til med koden
+        (samme som vanlig kobling). kobl() skriver ny sky.json bare når skyen svarer OK, og lukker så økten, så run()
+        kobler til det nye stedet med den nye nøkkelen. Feiler det, beholder vi den gamle konfigurasjonen."""
+        kode, navn = str(m.get("kode") or ""), str(m.get("stedNavn") or "")
+        print(f"sky: flytter enheten til {navn or 'et annet sted'}", flush=True)
+        try:
+            await self.kobl(kode, self.cfg.get("url"))
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            print(f"sky: flytting til {navn or 'det nye stedet'} feilet, beholder gammelt sted: {e}", flush=True)
+            return False
+        print(f"sky: flyttet til {self.cfg.get('stedNavn') or navn} (sted {self.cfg.get('sted')})", flush=True)
+        return True
 
     async def _oppdag(self):
         import aiohttp
