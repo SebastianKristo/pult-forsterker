@@ -360,6 +360,28 @@ Legg inn postene Proton viser (verdiene i `<>` kommer fra Proton):
 Er Cloudflare Email Routing slått på for domenet, må det slås av (det eier MX-postene). Vent til Proton viser grønt
 for alle postene før du sender.
 
+#### Skjold-logoen som profilbilde i innboksen (BIMI)
+
+E-postprogrammer som støtter BIMI viser Skjold-logoen ved siden av e-posten fra skjold-lab.com, i stedet for en
+bokstav. Logoen ligger i riktig format (SVG Tiny PS, firkantet med bakgrunn) på
+`https://hjem.skjold-lab.com/bimi/skjold.svg` (fila er `skjold/app/public/bimi/skjold.svg`).
+
+1. DMARC må være `p=quarantine` eller `p=reject` (ikke `p=none`), for alle e-postene. Posten over er riktig.
+2. Legg inn BIMI-posten:
+
+| Type | Navn | Innhold |
+|---|---|---|
+| TXT | `default._bimi` | `v=BIMI1; l=https://hjem.skjold-lab.com/bimi/skjold.svg;` |
+
+Hvor logoen vises:
+- **Yahoo, AOL og flere mindre** viser den med bare postene over (når domenet har god sendehistorikk).
+- **Gmail og Apple Mail** viser den bare med et betalt merkesertifikat (VMC eller CMC fra DigiCert eller Entrust, et par
+  tusen kroner i året eller mer). Med sertifikatet legges `a=https://…/sertifikat.pem` til i posten.
+- **Gravatar** (gratis): lag en konto på gravatar.com med `ikke-svar@skjold-lab.com` og last opp
+  `skjold/app/public/icons/icon-512.png`. Noen e-postprogrammer bruker Gravatar for avsenderbilder.
+
+Sjekk oppsettet på bimigroup.org («BIMI Inspector») etter at DNS-endringen er ute.
+
 ### 3. Hemmelighetene i Workeren
 
 Tokenet skrives inn av deg, aldri i koden eller i GitHub:
