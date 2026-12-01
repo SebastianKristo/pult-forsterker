@@ -12,7 +12,26 @@ a { color: var(--gull); }
 .mono { font-family: 'IBM Plex Mono', ui-monospace, monospace; }
 .inn { animation: inn .35s cubic-bezier(.2,.8,.2,1) both; }
 @keyframes inn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-input:focus { outline: none; border-color: var(--gull2) !important; }
+input:focus, textarea:focus, select:focus { outline: none; border-color: var(--gull2) !important; box-shadow: 0 0 0 4px rgba(240, 196, 106, 0.14); }
+input, textarea, select { transition: border-color .15s, box-shadow .15s, background .15s; }
+input::placeholder, textarea::placeholder { color: #6a6a66; }
+/* Felt med ikon foran og etikett over (e-post i «Inviter person») */
+.k-ikonfelt { display: flex; flex-direction: column; gap: 7px; }
+.k-ikonfelt > span { font-size: 12px; font-weight: 600; color: var(--demp); letter-spacing: .02em; }
+.k-ikonfelt > div { position: relative; display: flex; align-items: center; }
+.k-ikonfelt > div > svg { position: absolute; left: 16px; color: var(--demp); pointer-events: none; transition: color .15s; }
+.k-ikonfelt > div > input { padding-left: 46px !important; }
+.k-ikonfelt > div:focus-within > svg { color: var(--gull); }
+/* Forslag under e-postfeltet: brukerne du alt deler med */
+.k-forslag { margin-top: -4px; display: flex; flex-direction: column; padding: 6px; border-radius: 16px; background: #121214; border: 1px solid var(--kant); box-shadow: 0 14px 34px rgba(0,0,0,.45); animation: inn .18s ease-out both; }
+.k-forslag > .mono { font-size: 10.5px; letter-spacing: .16em; color: var(--demp); padding: 8px 10px 6px; }
+.k-forslag button { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border: 0; border-radius: 12px; background: transparent; cursor: pointer; text-align: left; width: 100%; }
+.k-forslag button:hover, .k-forslag button:focus-visible { background: #1d1d20; outline: none; }
+.k-forslag button:active { transform: scale(.99); }
+.k-forslag-tekst { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.k-forslag-tekst b { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.k-forslag-tekst small { font-size: 12px; color: var(--demp); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.k-forslag-hint { font-size: 11.5px; color: var(--gull); white-space: nowrap; }
 @media (max-width: 860px) { .oppsett { grid-template-columns: 1fr !important; } .meny { flex-direction: row !important; overflow-x: auto; position: static !important; } .meny button { white-space: nowrap; } }
 .puls { width: 8px; height: 8px; border-radius: 4px; background: var(--gull); animation: puls 1.2s ease-in-out infinite; display: inline-block; }
 @keyframes puls { 50% { opacity: .25; transform: scale(.7); } }
