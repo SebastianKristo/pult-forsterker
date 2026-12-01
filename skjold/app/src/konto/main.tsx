@@ -13,9 +13,35 @@ import { Apper, CloudDashbord } from './cloud';
 import { SendEpost } from './post';
 import { Personer } from './personer';
 import { PassordKort } from './passord';
+import { FamilieKort, FamilieSide, hentFamilie, type Familie } from './familie';
 
 interface Meg { epost: string; valhalla: boolean; eier: boolean; tofa: boolean; tofaOk: boolean; vedlikehold?: Vedlikehold | null; kunngjoring?: Kunngjoring | null; som?: { admin: string; utloper: number } }
-interface Sted { id: string; navn: string; rolle: 'eier' | 'medlem'; enheter: number; online: number; medlemmer?: string[] }
+interface Sted { id: string; navn: string; rolle: 'eier' | 'medlem'; enheter: number; online: number; medlemmer?: string[]; egen?: boolean; familie?: boolean }
+interface UtenHjemEnhet { id: string; navn: string; produkt: string; rom?: string; online: boolean; lagtTil?: number }
+const PRODUKT: Record<string, string> = { s1: 'Skjold S1', node: 'Skjold Node', core: 'Skjold Core', touch: 'Skjold Touch' };
+
+/** «Uten hjem»: enhetene på kontoen som ikke er i et hjem. Hver står med sitt eget navn og kan flyttes til et hjem. */
+function UtenHjem({ egen, steder, endret }: { egen: Sted; steder: Sted[]; endret: () => void }) {
+  const [l, setL] = useState<UtenHjemEnhet[] | null>(null), [opptatt, setOpptatt] = useState('');
+  const last = async () => { try { setL((await kall<{ enheter: UtenHjemEnhet[] }>('GET', '/api/hjem/uten-hjem')).enheter || []); } catch { setL([]); } };
+  useEffect(() => { void last(); }, [egen.id, egen.enheter]);
+  const flytt = async (e: UtenHjemEnhet, til: Sted) => {
+    setOpptatt(e.id);
+    try { await kall('POST', `/api/hjem/steder/${encodeURIComponent(egen.id)}/enheter/${encodeURIComponent(e.id)}/flytt`, { til: til.id }); visMelding(e.navn + ' er flyttet til ' + til.navn); await last(); endret(); }
+    catch (x) { visMelding((x as { status?: number }).status === 409 ? e.navn + ' er ikke på nett. Slå den på og prøv igjen.' : (x as Error).message); }
+    finally { setOpptatt(''); }
+  };
+  if (!l?.length) return null;
+  return (
+    <Kort tittel="Uten hjem" antall={l.length} hjelp="Enheter som er satt opp med kontoen din, men ikke lagt i et hjem. Bare du ser dem, og de deles aldri.">
+      {l.map((e) => (
+        <Rad key={e.id} ikon={<Flis d={IK.eske} tone="demp" />} tittel={e.navn} status={<Status pa={e.online} tekst={e.online ? 'PÅ NETT' : 'AV'} tone={e.online ? 'gronn' : 'demp'} />}
+          linje={(PRODUKT[e.produkt] || 'Skjold') + (e.rom && e.rom !== e.navn ? ' · ' + e.rom : '')}>
+          {steder.length ? <Prikkmeny tittel="Flytt til hjem" av={!!opptatt} valg={[{ tekst: 'Flytt til hjem', overskrift: true }, ...steder.map((h) => ({ tekst: h.navn, gjor: () => void flytt(e, h) }))]} />
+            : <span style={S.liten}>Lag et hjem først</span>}
+        </Rad>))}
+    </Kort>);
+}
 interface Konto { epost: string; navn: string; bilde: string; opprettet: number; varselInnlogging?: boolean; tofa: { aktiv: boolean; kodeapp: boolean; reservekoderIgjen: number; passkeys: Nokkel[] }; steder: { id: string; navn: string }[]; sync: { del: string; storrelse: number; endret: number }[]; passkeyRot?: string | null }
 
 const qs = new URLSearchParams(location.search);
@@ -163,6 +189,7 @@ function Oversikt({ k, meg, steder, gaa, velgBilde, last }: { k: Konto; meg: Meg
     ['sikkerhet', 'Sikkerhet', (k.tofa.aktiv ? 'Totrinn på' : 'Totrinn av') + ' · ' + nok + (nok === 1 ? ' passkey' : ' passkeys'), IK.skjold],
     ['personer', 'Personer', t.personer === null ? 'Henter …' : t.personer + (t.personer === 1 ? ' person' : ' personer'), IK.personer],
     ['deling', 'Hjem', steder.length + ' hjem · ' + enheter + ' enheter', IK.hjem],
+    ['familie', 'Familie', 'Del alle hjemmene automatisk', IK.familie],
     ['cloud', 'Skjold Cloud', 'Alle tjenestene dine på ett sted', IK.sky],
     ['apper', 'Tilkoblede apper', '«Logg inn med Skjold»', IK.apper],
     ['data', 'Data og personvern', 'Eksport og sletting', IK.data],
@@ -201,7 +228,10 @@ function Oversikt({ k, meg, steder, gaa, velgBilde, last }: { k: Konto; meg: Meg
 const kb = (b: number) => (b >= 1024 * 1024 ? Math.round(b / 1024 / 1024 * 10) / 10 + ' MB' : Math.round(b / 1024 * 10) / 10 + ' kB');
 
 function App() {
-  const [meg, setMeg] = useState<Meg | null>(null), [k, setK] = useState<Konto | null>(null), [steder, setSteder] = useState<Sted[]>([]);
+  const [meg, setMeg] = useState<Meg | null>(null), [k, setK] = useState<Konto | null>(null), [alleSteder, setSteder] = useState<Sted[]>([]);
+  const [familie, setFamilie] = useState<Familie | null | undefined>(undefined);
+  // «Uten hjem» (egen) vises ikke som et hjem
+  const steder = alleSteder.filter((x) => !x.egen), egen = alleSteder.find((x) => x.egen);
   const [feil, setFeil] = useState(''), [side, setSide] = useState(qs.get('side') || (qs.has('velkommen') ? 'velkommen' : 'hjem'));
   const [navn, setNavn] = useState(''), [msg, setMsg] = useState(''), [nyttHjem, setNyttHjem] = useState('');
   const [endreNavn, setEndreNavn] = useState(false), [nyttApent, setNyttApent] = useState(false);
@@ -216,7 +246,8 @@ function App() {
       const neste = qs.get('neste');
       if (neste && (neste.startsWith('/oauth/authorize?') || neste.startsWith('/koble'))) { location.href = neste; return; }
       const [kk, ss] = await Promise.all([kall<Konto>('GET', '/api/hjem/konto'), kall<Sted[]>('GET', '/api/hjem/steder')]);
-      setK(kk); setSteder(ss); setNavn(kk.navn);
+      setK(kk); setSteder(Array.isArray(ss) ? ss : []); setNavn(kk.navn);
+      void hentFamilie().then(setFamilie).catch(() => setFamilie(null));
     } catch (e) { const d = (e as { data?: { vedlikehold?: Vedlikehold } }).data; if (d?.vedlikehold) setVh(d.vedlikehold); else setFeil((e as Error).message); }
   };
   useEffect(() => { void last(); }, []);
@@ -229,13 +260,13 @@ function App() {
   if (!meg || !k) return <div style="min-height:100vh;display:flex;align-items:center;justify-content:center"><Logo k={1.3} /></div>;
   // Skjold Cloud: egen side med fliser (konto, hjem, apper, tjenester, administrasjon)
   if (side === 'cloud') return (<>
-    <CloudDashbord konto={k} steder={steder} admin={meg.valhalla} tilKonto={(s) => setSide(s)} />
+    <CloudDashbord konto={k} steder={steder} familie={familie} utenHjem={egen?.enheter ?? 0} admin={meg.valhalla} tilKonto={(s) => setSide(s)} />
     <GodkjennVarsel /><Melding t={msg} /></>);
   const fornavn = (k.navn || k.epost.split('@')[0] || '').split(' ')[0];
   // Venstremenyen i grupper. Tom gruppe-tittel gir bare en skillelinje.
   const MENY: [string, [string, string, string][]][] = [
     ['Konto', [['hjem', 'Oversikt', 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z'], ['info', 'Personlig info', IK.person], ['sikkerhet', 'Sikkerhet', IK.skjold]]],
-    ['Deling', [['personer', 'Personer', IK.personer], ['deling', 'Hjem', IK.hjem]]],
+    ['Deling', [['personer', 'Personer', IK.personer], ['familie', 'Familie', IK.familie], ['deling', 'Hjem', IK.hjem]]],
     ['Tjenester', [['cloud', 'Skjold Cloud', IK.sky], ['apper', 'Tilkoblede apper', IK.apper]]],
     ['', [['data', 'Data og personvern', IK.data], ...(meg.eier && !meg.som ? [['post', 'Send e-post', IK.post] as [string, string, string]] : [])]],
   ];
@@ -268,7 +299,7 @@ function App() {
       </div>
       {[['1', 'Hva heter du?', <div style="display:flex;gap:8px"><input value={navn} onInput={(e) => setNavn(e.currentTarget.value)} placeholder="Navnet ditt" style={S.felt} /><button onClick={() => void kall('PATCH', '/api/hjem/konto', { navn }).then(() => { visMelding('Lagret'); void last(); })} class="k-knapp gull">Lagre</button></div>, !!k.navn],
         ['2', 'Lag hjemmet ditt', steder.length ? <span style={S.liten}>Du har {steder.length} hjem: {steder.map((x) => x.navn).join(', ')}</span> : <div style="display:flex;gap:8px"><input value={nyttHjem} onInput={(e) => setNyttHjem(e.currentTarget.value)} placeholder="For eksempel Hjemme" style={S.felt} /><button onClick={() => void lagHjem()} class="k-knapp gull">Lag</button></div>, steder.length > 0],
-        ['3', 'Koble til Skjold-enheten', <span style={S.liten}>Åpne Skjold-appen eller web-UI-et, gå til Innstillinger → Skjold-hjem → hjemmet → <b>Legg til enhet</b>, og skriv koden inn på enheten. Nye enheter på samme nett blir med av seg selv.</span>, steder.some((x) => x.enheter > 0)],
+        ['3', 'Koble til Skjold-enheten', <span style={S.liten}>Sett opp enheten i Skjold-appen. Logg inn der, så velger du hjemmet og enheten kobles til av seg selv. Nye enheter på samme nett blir med av seg selv.</span>, steder.some((x) => x.enheter > 0)],
         ['4', 'Slå på totrinnsbekreftelse (passkey eller kodeapp)', <button onClick={() => setSide('sikkerhet')} class="k-knapp" style="align-self:flex-start">Gå til Sikkerhet</button>, k.tofa.aktiv]].map(([n, t, c, ok]) => (
         <div key={String(n)} style={S.kort + ';flex-direction:row;gap:16px;align-items:flex-start'}>
           <span style={`width:34px;height:34px;flex-shrink:0;border-radius:17px;display:flex;align-items:center;justify-content:center;font-weight:700;${ok ? 'background:var(--gronn);color:#0b0b0c' : 'background:#1c170d;border:1px solid #5a4420;color:var(--gull)'}`}>{ok ? '✓' : n}</span>
@@ -293,6 +324,7 @@ function App() {
   else if (side === 'apper') innhold = <Apper />;
   else if (side === 'personer' || side === 'inviter') innhold = <Personer start={side === 'inviter'} />;
   else if (side === 'post' && meg.eier) innhold = <SendEpost />;
+  else if (side === 'familie') innhold = <FamilieSide meg={k.epost} gaa={setSide} endret={() => { void last(); }} />;
   else if (side === 'deling') {
     const enheter = steder.reduce((a, x) => a + (x.enheter || 0), 0), paNett = steder.reduce((a, x) => a + (x.online || 0), 0);
     const delt = steder.reduce((a, x) => a + Math.max(0, (x.medlemmer?.length ?? 1) - 1), 0);
@@ -305,20 +337,22 @@ function App() {
           <Statuskort etikett="På nett" tone={enheter ? (paNett ? 'gronn' : 'rod') : undefined} verdi={paNett} under={enheter ? `av ${enheter} enheter` : 'Ingen enheter ennå'} maler={enheter ? paNett / enheter : undefined} />
           <Statuskort etikett="Delt med" verdi={delt} under={delt === 1 ? 'person' : 'personer'} onClick={() => setSide('personer')} />
         </Statuser>
+        <FamilieKort f={familie} gaa={() => setSide('familie')} />
         <Kort tittel="Hjem" antall={steder.length}
           handl={<><button onClick={() => setSide('inviter')} class="k-knapp">Inviter person</button><button onClick={() => setNyttApent(!nyttApent)} class="k-knapp gull">+ Lag hjem</button></>}>
           {nyttApent && <div class="inn" style="display:flex;gap:8px;padding:4px 0 12px;flex-wrap:wrap"><input value={nyttHjem} autoFocus onInput={(e) => setNyttHjem(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Enter') void lagHjem(); }} placeholder="Navn, f.eks. Hytta" class="k-felt" style="max-width:300px;flex:1" /><button onClick={() => void lagHjem()} class="k-knapp gull">Lag</button><button onClick={() => setNyttApent(false)} class="k-knapp">Avbryt</button></div>}
           <Tabell kol={['Hjem', 'Enheter', 'På nett', 'Delt med', '']} mal="minmax(0,1.6fr) 90px 110px 100px 80px" tom="Ingen hjem ennå. Trykk «Lag hjem» for å begynne.">
             {steder.map((x) => <Tr key={x.id}>
-              <Td kl="hoved"><Flis d={IK.hjem} tone={x.online ? 'gull' : 'demp'} /><span class="k-navn"><b>{x.navn}</b><span>{x.rolle === 'eier' ? 'Du eier' : 'Medlem'}</span></span></Td>
+              <Td kl="hoved"><Flis d={IK.hjem} tone={x.online ? 'gull' : 'demp'} /><span class="k-navn"><b>{x.navn}</b><span>{x.rolle === 'eier' ? 'Du eier' : x.familie ? 'Via familien' : 'Medlem'}</span></span></Td>
               <Td e="Enheter" kl="mono">{x.enheter}</Td>
               <Td e="På nett"><Status pa={x.online > 0} tone={x.enheter ? (x.online ? 'gronn' : 'rod') : 'demp'} tekst={x.online + ' PÅ NETT'} /></Td>
               <Td e="Delt med" kl="mono">{Math.max(0, (x.medlemmer?.length ?? 1) - 1)}</Td>
               <Td kl="slutt"><a href="/?app" class="k-knapp liten">Åpne</a></Td>
             </Tr>)}
           </Tabell>
-          <span class="k-fot">Nye enheter kobles til i Skjold-appen: Innstillinger → Skjold-hjem → hjemmet → Legg til enhet. Vil du gi noen tilgang, bruk «Inviter person».</span>
+          <span class="k-fot">Nye enheter legges i et hjem når du setter dem opp i Skjold-appen. Del et hjem i appen («Del hjemmet»), eller lag en familie, så deles alle hjemmene automatisk.</span>
         </Kort>
+        {egen && <UtenHjem egen={egen} steder={steder} endret={() => void last()} />}
       </div>);
   }
   else if (side === 'data') {
