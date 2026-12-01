@@ -94,7 +94,7 @@ export function Felt({ etikett, children, handl }: { etikett: string; children: 
   return <div class="k-felt-rad"><span class="k-felt-e">{etikett}</span><span class="k-felt-v">{children}</span>{handl && <span class="k-handl">{handl}</span>}</div>;
 }
 
-export interface Valg { tekst: string; gjor?: () => void; fare?: boolean; av?: boolean; overskrift?: boolean }
+export interface Valg { tekst: string; gjor?: () => void; fare?: boolean; av?: boolean; overskrift?: boolean; skille?: boolean; ik?: string }
 /** «⋯»-meny. Lukkes ved klikk utenfor eller Esc. */
 export function Prikkmeny({ valg, tittel = 'Flere valg', av = false }: { valg: Valg[]; tittel?: string; av?: boolean }) {
   const [apen, setApen] = useState(false), ref = useRef<HTMLSpanElement>(null);
@@ -111,7 +111,8 @@ export function Prikkmeny({ valg, tittel = 'Flere valg', av = false }: { valg: V
         <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7" /><circle cx="12" cy="12" r="1.7" /><circle cx="19" cy="12" r="1.7" /></svg></button>
       {apen && <span class="k-meny-p" role="menu">{valg.map((v, i) => v.overskrift
         ? <span key={i} class="k-meny-o">{v.tekst}</span>
-        : <button key={i} role="menuitem" disabled={v.av} class={v.fare ? 'fare' : ''} onClick={() => { setApen(false); v.gjor?.(); }}>{v.tekst}</button>)}</span>}
+        : <button key={i} role="menuitem" disabled={v.av} class={(v.fare ? 'fare' : '') + (v.skille ? ' skille' : '')} onClick={() => { setApen(false); v.gjor?.(); }}>
+          {v.ik && <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={v.ik} /></svg>}<span>{v.tekst}</span></button>)}</span>}
     </span>);
 }
 

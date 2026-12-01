@@ -324,7 +324,7 @@ function siden(t: number | null | undefined): string {
 }
 
 /** Koblede servere: én rad per server, sortert etter tjeneste. Like tjenester skilles med servernavnet. */
-function Serverliste({ servere, delMed, byttAdresse }: { servere: Server[]; delMed: (sv: Server) => void; byttAdresse: (sv: Server) => void }) {
+function Serverliste({ servere, delMed, byttAdresse, fjern }: { servere: Server[]; delMed: (sv: Server) => void; byttAdresse: (sv: Server) => void; fjern: (sv: Server, navn: string) => void }) {
   const [sky, setSky] = useState<Record<string, string>>({});
   useEffect(() => { void hentSkyStatus().then(setSky); }, []);
   const rekke = (k: string) => { const i = SERVERREKKE.indexOf(k); return i < 0 ? 99 : i; };
@@ -355,14 +355,22 @@ function Serverliste({ servere, delMed, byttAdresse }: { servere: Server[]; delM
               : <span class="cs-adr demp">Bare deg</span>}</Td>
             <Td e="Status"><span class={'k-status ' + st[0]} title={st[2]}><i />{st[1]}</span></Td>
             <Td kl="slutt"><Prikkmeny tittel={'Valg for ' + tittel} valg={[
-              { tekst: 'Del med …', gjor: () => delMed(sv) },
-              { tekst: 'Endre adresse', av: !sv.remote, gjor: () => byttAdresse(sv) },
-              { tekst: 'Åpne', av: !url, gjor: () => { window.open(url, '_blank', 'noopener'); } }]} /></Td>
+              { tekst: 'Åpne', ik: MIK.apne, av: !url, gjor: () => { window.open(url, '_blank', 'noopener'); } },
+              { tekst: 'Del med …', ik: MIK.del, gjor: () => delMed(sv) },
+              { tekst: 'Endre adresse', ik: MIK.adresse, av: !sv.remote, gjor: () => byttAdresse(sv) },
+              { tekst: 'Fjern fra kontoen …', ik: MIK.fjern, fare: true, skille: true, gjor: () => fjern(sv, tittel) }]} /></Td>
           </Tr>);
       })}
     </Tabell></div>);
 }
 const IKS = { server: 'M4 5h16v5H4zM4 14h16v5H4zM7 7.5h.01M7 16.5h.01' };
+/** Ikonene i ⋯-menyen for serverne. */
+const MIK = {
+  apne: 'M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5',
+  del: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21a7 7 0 0 1 14 0M19 8v6M16 11h6',
+  adresse: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18',
+  fjern: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5',
+};
 
 type AutoNokkel = { id: string; navn: string; laget: number; sist: number | null; antall: number; slutt?: string };
 /** Koble servere automatisk: én nøkkel i SKJOLD_CLOUD_KEY, så kobler Skjold-tjenestene seg til av seg selv. */
@@ -463,6 +471,21 @@ export function CloudDashbord({ konto, steder, familie, utenHjem = 0, admin, til
   const [skjema, setSkjema] = useState<Tjeneste | null>(null), [sok, setSok] = useState(''), [alle, setAlle] = useState(false), [rediger, setRediger] = useState(false);
   const [servere, setServere] = useState<Server[]>([]), [deler, setDeler] = useState<Server | null>(null), [inviter, setInviter] = useState(false);
   /** Bytt Skjold-adressen på en server. Samme tunnel, så serveren trenger ikke gjøre noe. */
+  // Fjern en server fra kontoen (f.eks. en gammel som er flyttet). Adressen, «Logg inn med Skjold» og delingen forsvinner.
+  const fjernServer = async (sv: Server, navn: string) => {
+    const delt = sv.medlemmer.filter((m) => m.rolle !== 'owner').length;
+    const nyss = !!sv.sist && Date.now() / 1000 - sv.sist < 900;
+    if (!confirm(`Fjerne «${navn}» fra kontoen?\n\n`
+      + (sv.remote ? `Adressen ${sv.remote.hostname} slutter å virke. ` : '')
+      + '«Logg inn med Skjold» på serveren slutter å virke' + (delt ? `, og ${delt} ${delt === 1 ? 'person' : 'personer'} mister tilgangen` : '') + '.'
+      + (nyss ? '\n\nServeren har vært på nett det siste kvarteret. Er du sikker på at det er den gamle?' : '')
+      + '\n\nSelve serveren og dataene på den blir ikke rørt. Den kan kobles til igjen med en ny kode.')) return;
+    try {
+      await kall('DELETE', `/api/hjem/konto/servere/${sv.id}`);
+      visMelding(`«${navn}» er fjernet fra kontoen`);
+      setServere(servere.filter((x) => x.id !== sv.id));
+    } catch (e) { visMelding((e as Error).message); }
+  };
   const byttAdresse = async (sv: Server) => {
     const [pre = '', ...rest] = (sv.remote?.hostname || '').split('.')[0]!.split('-');
     const navn = prompt(`Ny adresse for «${sv.name}». Skriv navnet som kommer etter «${pre}-», eller «${pre}» for det korte (${pre}.${(sv.remote?.hostname || '').split('.').slice(1).join('.')}).`, rest.join('-') || pre);
@@ -593,7 +616,7 @@ export function CloudDashbord({ konto, steder, familie, utenHjem = 0, admin, til
 
           {servere.length > 0 && <Widget kl="span12 flat" tittel="Koblede servere" antall={servere.length} hjelp="Serverne som er koblet til kontoen. Del dem med familien – de får egen bruker med navn og profilbilde, og logger inn med «Logg inn med Skjold»." ik={IK.koble} farge="#8b8b86"
             handl={<a href="/koble" class="k-knapp liten">Koble til ny</a>}>
-            <Serverliste servere={servere} byttAdresse={(sv) => void byttAdresse(sv)}
+            <Serverliste servere={servere} byttAdresse={(sv) => void byttAdresse(sv)} fjern={(sv, navn) => void fjernServer(sv, navn)}
               delMed={() => document.getElementById('tilgang')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} />
           </Widget>}
 

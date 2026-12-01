@@ -3386,7 +3386,11 @@ const side = (tittel, innhold) => `<!doctype html><html lang="nb"><meta charset=
 .l{display:flex;gap:3px;align-items:flex-start;height:26px}.l i{width:4px;border-radius:2px;background:#f2f2ee}.l i:nth-child(3){background:#f0c46a}
 h1{margin:0;font-size:21px}p{margin:0;color:#a9a9a3}.m{font:11px/1.4 "IBM Plex Mono",monospace;letter-spacing:.14em;color:#f0c46a}
 ul{margin:0;padding-left:18px;color:#c9c9c4}button,a.b{height:46px;border-radius:23px;font:600 15px Sora,system-ui;cursor:pointer;border:1px solid #2e2e30;background:#1b1b1c;color:#f2f2ee;padding:0 20px;display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
-button.g{background:#f0c46a;border:none;color:#0b0b0c}.r{display:flex;gap:10px}.r>*{flex:1}small{color:#8b8b86}</style>
+button.g{background:#f0c46a;border:none;color:#0b0b0c}button:active,a.b:active{transform:scale(.98)}.r{display:flex;gap:10px}.r>*{flex:1}small{color:#8b8b86}
+.r.kol{flex-direction:column;gap:12px}.r.kol>*{flex:none}.r.kol button{height:52px;border-radius:16px;font-size:16px}
+input.kode{height:60px;border-radius:16px;border:1px solid #2e2e30;background:#0f0f10;color:#f2f2ee;font:600 24px "IBM Plex Mono",monospace;letter-spacing:.2em;text-align:center;text-transform:uppercase;outline:none;padding:0 12px;box-sizing:border-box;width:100%}
+input.kode::placeholder{color:#4a4a47}input.kode:focus{border-color:#d9a441;box-shadow:0 0 0 4px rgba(240,196,106,.14)}
+.feil{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border-radius:14px;background:#24120f;border:1px solid #5a2a22;color:#ffb3a7;font-size:13.5px}</style>
 <div class="k"><span class="l"><i style="height:14px"></i><i style="height:20px"></i><i style="height:26px"></i><i style="height:20px"></i><i style="height:14px"></i></span>${innhold}</div></html>`;
 const feilside = (tekst, status = 400) => html(side("Logg inn med Skjold", `<span class="m">LOGG INN MED SKJOLD</span><h1>Det gikk ikke</h1><p>${esc(tekst)}</p>`), status);
 
@@ -4026,8 +4030,9 @@ async function kobleSide(req, env, url, ctx) {
     return medOkt(html(side("Bekreft at det er deg", `<span class="m">SKJOLD CLOUD</span><h1>Bekreft at det er deg</h1><p>Kontoen din har totrinnsbekreftelse. Bekreft først, så kobler du til serveren.</p><a class="b" href="/konto/?neste=${encodeURIComponent(neste)}">Bekreft</a>`)));
   }
   const skjemaKode = (melding = "") => medOkt(html(side("Koble til Skjold Cloud", `<span class="m">SKJOLD CLOUD</span><h1>Koble til en server</h1>
-<p>Skriv inn koden som vises på serveren (for eksempel i Skjold Media under Innstillinger).</p>${melding ? `<p style="color:#e8564a">${esc(melding)}</p>` : ""}
-<form method="get" action="/koble" class="r" style="flex-direction:column"><input name="kode" autocomplete="off" autocapitalize="characters" placeholder="XXXX-XXXX" maxlength="9" style="height:52px;border-radius:14px;border:1px solid #2e2e30;background:#101011;color:#f2f2ee;font:600 22px 'IBM Plex Mono',monospace;letter-spacing:.16em;text-align:center"><button class="g">Fortsett</button></form>`)));
+<p>Skriv inn koden med åtte tegn som serveren viser, for eksempel i Skjold Media eller Skjold Backup under Innstillinger → Skjold Cloud.</p>${melding ? `<div class="feil" role="alert">ⓘ <span>${esc(melding)}</span></div>` : ""}
+<form method="get" action="/koble" class="r kol"><input class="kode" name="kode" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCD-EFGH" maxlength="9" aria-label="Koden fra serveren" autofocus required><button class="g">Fortsett</button></form>
+<small>Har du mange servere? Lag en koblingsnøkkel under Skjold Cloud → «Koble servere automatisk», så kobler de seg til selv.</small>`)));
   if (!/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(kode)) return skjemaKode(q.get("kode") ? "Koden har åtte tegn, for eksempel ABCD-EFGH." : "");
   const laast = await vernSjekk(env, req, { konto: epost, lag: (t) => html(side("Vent litt", `<span class="m">SKJOLD CLOUD</span><h1>Vent litt</h1><p>${esc(t)}</p>`), 429) });
   if (laast) return medOkt(laast);
@@ -4386,6 +4391,20 @@ async function servereApi(req, env, epost, del, b) {
     await alleFliser(env, srv);
     await logg(env, "cloud_adresse_byttet", epost, { tekst: srv.name + " → " + srv.remote.hostname });
     return json({ ok: true, hostname: srv.remote.hostname, url: srv.remote.url });
+  }
+  // Fjern en server fra kontoen (eieren): samme som når serveren kobler seg fra selv. Adressen (tunnelen),
+  // «Logg inn med Skjold» og delingen forsvinner. Serveren kan kobles til igjen med en ny kode.
+  const mf = /^\/servere\/(srv_[a-z0-9]+)$/.exec(del);
+  if (mf && m === "DELETE") {
+    const srv = (await mine()).find((x) => x.id === mf[1]);
+    if (!srv) return feil(404, "ukjent server");
+    for (const x of medlemmer(srv).filter((y) => y.rolle !== "owner")) await fjernFraServer(env, reg, epost, srv, x.epost).catch(() => {});
+    await fjerntilgangAv(env, reg, srv).catch(() => {});
+    await intern(reg, "/cloud/server-slett", { id: srv.id });
+    if (srv.client_id) await intern(reg, "/oidc/klient-slett", { id: srv.client_id });
+    await alleFliser(env, srv, true);
+    await logg(env, "cloud_server_fjernet", epost, { tekst: (srv.name || srv.kind) + " (" + srv.id + ")" });
+    return json({ ok: true });
   }
   const mm = /^\/servere\/(srv_[a-z0-9]+)\/medlemmer(?:\/(.+))?$/.exec(del);
   if (!mm) return feil(404, "finnes ikke");
