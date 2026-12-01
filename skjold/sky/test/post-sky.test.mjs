@@ -240,3 +240,22 @@ test("tilbakestill uten SMTP_TOKEN: sendt:false med grunn", async () => {
   const srv = await lagServer(mfAv, "glemt-av@test.no");
   assert.deepEqual((await tilbake(mfAv, srv, nullstill)).data, { sendt: false, grunn: "ikke_satt_opp" });
 });
+
+test("Valhalla: testsending til deg selv, e-post til en konto og status under Helse", async () => {
+  const t = await api(mf, "POST", "/api/valhalla/post/test", "sjef@skjold.no", {});
+  assert.equal(t.status, 200); assert.equal(t.data.sendt, true);
+  const slutt = Date.now() + 3000;
+  while (!til("sjef@skjold.no").some((x) => /Test fra Skjold Lab Valhalla/.test(x.data)) && Date.now() < slutt) await vent(20);
+  const e = til("sjef@skjold.no").find((x) => /Test fra Skjold Lab Valhalla/.test(x.data));
+  assert.ok(e, "testen kom ikke fram"); assert.equal(e.fra, "ikke-svar@skjold-lab.com");
+  await api(mf, "GET", "/api/hjem/meg", "kunde@eksempel.no");
+  const s = await api(mf, "POST", "/api/valhalla/kontoer/kunde%40eksempel.no", "sjef@skjold.no", { send: { emne: "Om kontoen din", tekst: "Hei! Vi har flyttet hjemmet ditt." } });
+  assert.equal(s.status, 200, JSON.stringify(s.data));
+  assert.match(tekstdel((await ventPa("kunde@eksempel.no")).data), /flyttet hjemmet ditt/);
+  assert.equal((await api(mf, "POST", "/api/valhalla/kontoer/ukjent%40eksempel.no", "sjef@skjold.no", { send: { emne: "x", tekst: "y" } })).status, 404);
+  const h = (await api(mf, "GET", "/api/valhalla/helse", "sjef@skjold.no")).data;
+  assert.equal(h.post.aktiv, true); assert.deepEqual(h.post.avsendere, ["ikke-svar@skjold-lab.com", "hei@skjold-lab.com"]);
+  assert.ok(h.post.siste.some((x) => x.type === "admin_epost" && x.epost === "kunde@eksempel.no"));
+  assert.ok(!JSON.stringify(h).includes("test-token"), "SMTP-tokenet lekker");
+  assert.equal(h.innstillinger.find((x) => x.navn === "SMTP_TOKEN").satt, true);
+});

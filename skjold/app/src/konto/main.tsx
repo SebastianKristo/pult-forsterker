@@ -8,13 +8,13 @@ import './konto.css';
 import { kall, S, melding, visMelding } from './felles';
 import { Aktivitet, Avatar, BildeKutt, GodkjennHer, GodkjennVarsel, Okter, PasskeyRad, harWebauthn, loggInnMedNokkel, registrerNokkel, type Nokkel } from './nye';
 import { Felt, IK, Ik, Kort, Logo as Flis, Pille, Prikkmeny, Rad, Sidehode, Status, Statuser, Statuskort, Tabell, Td, Tr } from './ui';
-import { VedlikeholdBanner, type Vedlikehold } from '../lib/vedlikehold';
+import { KunngjoringBanner, VedlikeholdBanner, type Kunngjoring, type Vedlikehold } from '../lib/vedlikehold';
 import { Apper, CloudDashbord } from './cloud';
 import { SendEpost } from './post';
 import { Personer } from './personer';
 import { PassordKort } from './passord';
 
-interface Meg { epost: string; valhalla: boolean; eier: boolean; tofa: boolean; tofaOk: boolean; vedlikehold?: Vedlikehold | null; som?: { admin: string; utloper: number } }
+interface Meg { epost: string; valhalla: boolean; eier: boolean; tofa: boolean; tofaOk: boolean; vedlikehold?: Vedlikehold | null; kunngjoring?: Kunngjoring | null; som?: { admin: string; utloper: number } }
 interface Sted { id: string; navn: string; rolle: 'eier' | 'medlem'; enheter: number; online: number; medlemmer?: string[] }
 interface Konto { epost: string; navn: string; bilde: string; opprettet: number; varselInnlogging?: boolean; tofa: { aktiv: boolean; kodeapp: boolean; reservekoderIgjen: number; passkeys: Nokkel[] }; steder: { id: string; navn: string }[]; sync: { del: string; storrelse: number; endret: number }[]; passkeyRot?: string | null }
 
@@ -364,7 +364,7 @@ function App() {
         </nav>
         <main style="display:flex;flex-direction:column;gap:18px;min-width:0">
           {meg.som && <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 16px;border-radius:14px;background:linear-gradient(90deg,#3a2a0c,#1c170d);border:1px solid #5a4420;font-size:13.5px"><b>Skjold Lab-støtte: du ser kontoen til {meg.epost}</b><span style={S.liten}>Sikkerhetsinnstillingene kan ikke endres herfra.</span><button onClick={() => void fetch('/api/valhalla/som', { method: 'DELETE', credentials: 'include' }).then(() => { location.href = '/valhalla/'; })} class="k-knapp gull" style="margin-left:auto">Avslutt</button></div>}
-          {vh?.aktiv && <VedlikeholdBanner v={vh} />}{innhold}</main>
+          {vh?.aktiv && <VedlikeholdBanner v={vh} />}{!vh?.aktiv && <KunngjoringBanner k={meg.kunngjoring} />}{innhold}</main>
       </div>
       <GodkjennVarsel />
       {kutt && <BildeKutt fil={kutt} ferdig={(u) => void lagreBilde(u)} avbryt={() => setKutt(null)} />}
