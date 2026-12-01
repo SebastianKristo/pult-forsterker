@@ -446,8 +446,9 @@ export default {
       const medOkt = (r) => { if (!okt.cookie) return r; const ny = new Response(r.body, r); ny.headers.append("set-cookie", okt.cookie); return ny; };
       const som = okt.bekreftet && rolle.eier ? await lesSom(req, env, epost) : null;
       if (p === "/api/hjem/meg") {
-        if (som) return medOkt(json({ epost: som.epost, valhalla: true, eier: true, tofa: false, tofaOk: true, vedlikehold: vh.aktiv ? vh : null, som: { admin: epost, utloper: som.utloper } }));
-        return medOkt(json({ epost, valhalla: rolle.valhalla && okt.bekreftet, eier: rolle.eier, tofa: rolle.tofa, tofaOk: okt.bekreftet, vedlikehold: vh.aktiv ? vh : null }));
+        const kg = kunngjoringUt(await kunngjoring(env));
+        if (som) return medOkt(json({ epost: som.epost, valhalla: true, eier: true, tofa: false, tofaOk: true, vedlikehold: vh.aktiv ? vh : null, kunngjoring: kg, som: { admin: epost, utloper: som.utloper } }));
+        return medOkt(json({ epost, valhalla: rolle.valhalla && okt.bekreftet, eier: rolle.eier, tofa: rolle.tofa, tofaOk: okt.bekreftet, vedlikehold: vh.aktiv ? vh : null, kunngjoring: kg }));
       }
       const BEKREFT = ["/api/hjem/konto/2fa/bekreft", "/api/hjem/konto/passkey/login-start", "/api/hjem/konto/passkey/login", "/api/hjem/konto/godkjenn/start", "/api/hjem/konto/godkjenn/status"];
       if (BEKREFT.includes(p)) return medOkt(await bekreftApi(req, env, epost, url, okt));
@@ -1015,6 +1016,15 @@ async function vedlikehold(env) {
   return VH.v;
 }
 
+// Kunngjøring (Valhalla): et banner til alle brukere på konto-siden. Mellomlagres 15 s per isolat, som vedlikehold.
+let KG = { t: 0, v: { aktiv: false } };
+async function kunngjoring(env) {
+  if (Date.now() - KG.t < 15000) return KG.v;
+  try { KG = { t: Date.now(), v: await (await intern(registerStub(env), "/kunngjoring", {})).json() }; } catch {}
+  return KG.v;
+}
+const kunngjoringUt = (k) => (k && k.aktiv && k.tekst && (!k.til || k.til * 1000 > Date.now()) ? { tekst: k.tekst, tone: k.tone || "info", til: k.til || 0 } : null);
+
 // ---------- WebAuthn (passkeys og sikkerhetsnøkler) ----------
 function b64url(bytes) { return tilB64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); }
 function fraB64url(s) { return b64urlTilBytes(String(s || "")); }
@@ -1152,7 +1162,8 @@ async function valhalla(req, env, epost, rolle, url) {
   if (m === "GET" && (deler.length === 0 || deler[0] === "oversikt" || deler[0] === "steder")) await finnHjem(env, epost, url.searchParams.has("synk"));
   if (deler.length === 0 || deler[0] === "oversikt") {
     const o = await (await intern(reg, "/oversikt", {})).json();
-    return json({ ...o, meg: epost, eier: rolle.eier, tjenesteeiere: eierListe(env), access: !!(env.ACCESS_TEAM_DOMAIN && env.ACCESS_AUD), vedlikehold: await (await intern(reg, "/vedlikehold", {})).json() });
+    return json({ ...o, meg: epost, eier: rolle.eier, tjenesteeiere: eierListe(env), access: !!(env.ACCESS_TEAM_DOMAIN && env.ACCESS_AUD), vedlikehold: await (await intern(reg, "/vedlikehold", {})).json(),
+      kunngjoring: await (await intern(reg, "/kunngjoring", {})).json() });
   }
   if (deler[0] === "vedlikehold" && m === "POST") {
     const b = await lesJson(req);
@@ -1164,9 +1175,12 @@ async function valhalla(req, env, epost, rolle, url) {
   // --- kontrollsenter: logg, statistikk, alle enheter
   if (deler[0] === "logg" && m === "GET") {
     const q = url.searchParams, n = (k) => q.get(k) || undefined;
-    return intern(reg, "/logg", { epost: n("epost"), type: n("type"), sted: n("sted"), enhet: n("enhet"), q: n("q"), for: n("for"), limit: Number(q.get("limit")) || 150, siden: Number(q.get("siden")) || undefined });
+    return intern(reg, "/logg", { epost: n("epost"), type: n("type"), sted: n("sted"), enhet: n("enhet"), q: n("q"), ip: n("ip"), for: n("for"), limit: Number(q.get("limit")) || 150,
+      siden: Number(q.get("siden")) || undefined, til: Number(q.get("til")) || undefined });
   }
-  if (deler[0] === "statistikk" && m === "GET") return intern(reg, "/statistikk", {});
+  if (deler[0] === "statistikk" && m === "GET") return intern(reg, "/statistikk", { dager: Number(url.searchParams.get("dager")) || 1 });
+  const nyttSvar = await valhallaDrift(req, env, epost, rolle, url, deler);
+  if (nyttSvar) return nyttSvar;
   if (deler[0] === "enheter" && m === "GET") {
     const { steder } = await (await intern(reg, "/steder-liste", {})).json();
     const ut = [];
@@ -1211,7 +1225,14 @@ async function valhalla(req, env, epost, rolle, url) {
       const r = await intern(stedStub(env, x.id), "/admin", {});
       return r.ok ? { ...(await r.json()) } : { ...x, feil: true };
     }));
-    return json({ ...reg1, tjenesteeier: eierListe(env).includes(mål), profil: info, okter, steder, sync: sync.deler || [], hendelser: hendelser.hendelser });
+    const [alleSrv, alleNokler, alleApper, samtykker, passord] = await Promise.all([
+      intern(reg, "/cloud/alle-servere", {}).then((r) => r.json()), intern(reg, "/cloud/alle-autonokler", {}).then((r) => r.json()),
+      intern(reg, "/oidc/alle-klienter", {}).then((r) => r.json()), intern(reg, "/oidc/samtykker", { epost: mål }).then((r) => r.json()),
+      intern(k, "/konto/passord/info", {}).then((r) => r.json())]);
+    return json({ ...reg1, tjenesteeier: eierListe(env).includes(mål), profil: info, okter, steder, sync: sync.deler || [], hendelser: hendelser.hendelser,
+      servere: alleSrv.servere.filter((x) => x.eier === mål || (x.medlemmer || []).some((y) => y.epost === mål)).map(serverUt),
+      nokler: alleNokler.nokler.filter((x) => x.eier === mål).map(nokkelUt), apper: alleApper.klienter.filter((x) => x.eier === mål).map(klientUt),
+      samtykker: samtykker.samtykker || [], passord: { har: !!passord.harPassord, endret: passord.endret || null } });
   }
   if (deler[0] === "kontoer" && deler.length === 2 && m === "POST") {
     const mål = decodeURIComponent(deler[1]).toLowerCase(), b = await lesJson(req);
@@ -1219,6 +1240,19 @@ async function valhalla(req, env, epost, rolle, url) {
     // andre administratorer – bare tjenesteeieren kan det (ellers kunne én admin svekke sikkerheten til eieren).
     if (!rolle.eier && mål !== epost && (eierListe(env).includes(mål) || (await (await intern(reg, "/bruker-les", { epost: mål })).json()).admin)) {
       return feil(403, "bare tjenesteeieren kan endre tjenesteeieren eller andre administratorer");
+    }
+    if (b.send) {   // e-post til kontoen fra Skjold Post (bare tjenesteeieren, som «Send e-post»)
+      if (!rolle.eier) return feil(403, "bare tjenesteeieren kan sende e-post fra domenet");
+      const o = post.postOppsett(env);
+      if (!o.aktiv) return feil(503, "Skjold Post er ikke satt opp (SMTP_TOKEN mangler)");
+      const emne = String(b.send.emne || "").replace(/[\r\n]+/g, " ").trim().slice(0, 200), tekst = String(b.send.tekst || "").slice(0, 20000);
+      if (!emne || !tekst.trim()) return feil(400, "emne og tekst må fylles ut");
+      if (!(await (await intern(reg, "/bruker-les", { epost: mål })).json()).forst) return feil(404, "ukjent konto");
+      const rl = await (await intern(reg, "/cloud/tell", { nokkel: "pb|" + epost, maks: POST_BREV_PER_TIME })).json();
+      if (!rl.ok) return feil(429, "for mange e-poster – prøv igjen om en time");
+      const r = await post.send(env, connect, { til: mål, ...post.MALER.brev({ emne, tekst }), auto: false, mal: "brev" });
+      await logg(env, "admin_epost", mål, { av: epost, tekst: emne.slice(0, 80) + (r.sendt ? ": sendt" : ": ikke sendt (" + r.grunn + ")") });
+      return r.sendt ? json({ ok: true, sendt: true }) : json({ feil: "E-posten ble ikke sendt: " + (r.melding || r.grunn), grunn: r.grunn }, 502);
     }
     if (b.loggUt || b.slettOkt) {   // logg ut alle (eller én) av kontoens enheter
       const k = kontoStub(env, mål);
@@ -1314,6 +1348,147 @@ async function valhalla(req, env, epost, rolle, url) {
     }
   }
   return feil(404, "finnes ikke");
+}
+
+// ---------- Valhalla: drift og overvåking (helse, servere, vern, apper, kunngjøring, Skjold Post) ----------
+// Ingen hemmeligheter går til nettleseren: serverhemmeligheter, klienthemmeligheter, tunnel-id-er og hashene av
+// koblingsnøklene blir i registeret, og miljøvariabler som er hemmelige vises bare som «satt / ikke satt».
+function serverUt(srv) {
+  const r = srv.remote || {};
+  return { id: srv.id, eier: srv.eier, kind: srv.kind, produkt: SERVERTYPER[srv.kind]?.navn || srv.kind, name: srv.name, version: srv.version || "",
+    urls: { remote: (srv.urls && srv.urls.remote) || "", local: (srv.urls && srv.urls.local) || [] }, laget: srv.laget || 0, sist: srv.sist || 0,
+    oidc: !!srv.client_id, auto: !!srv.instans,
+    remote: r.enabled ? { enabled: true, hostname: r.hostname, url: r.url } : { enabled: false, ...(r.feil ? { feil: String(r.feil).slice(0, 200) } : {}) },
+    medlemmer: medlemmer(srv).map((x) => ({ epost: x.epost, rolle: x.rolle, lagtTil: x.lagtTil || srv.laget })) };
+}
+const nokkelUt = (n) => ({ id: n.id, eier: n.eier, navn: n.navn, laget: n.laget, sist: n.sist || null, antall: n.antall || 0, slutt: n.slutt || "" });
+const klientUt = (k) => ({ id: k.id, navn: k.navn, eier: k.eier, redirects: k.redirects || [], opprettet: k.opprettet || 0, server: k.server || "", brukere: k.brukere || 0 });
+/** Miljøvariablene Valhalla viser. Hemmelige vises bare som satt / ikke satt. */
+const INNSTILLINGER = [["ACCESS_TEAM_DOMAIN"], ["ACCESS_AUD", 1], ["OWNER_EMAILS"], ["SESSION_SECRET", 1], ["PASSKEY_RP_ID"], ["PASSKEY_ORIGINS"], ["OIDC_ISSUER"],
+  ["TILLATTE_OPPHAV"], ["CF_ACCOUNT_ID", 1], ["CF_API_TOKEN", 1], ["MEDIA_TUNNEL_ZONE"], ["SMTP_VERT"], ["SMTP_PORT"], ["SMTP_SIKKERHET"], ["SMTP_BRUKER"],
+  ["SMTP_TOKEN", 1], ["SMTP_TOKENS", 1], ["POST_NAVN"], ["MOD_TOKEN", 1], ["DEV_INSECURE"]];
+const POST_TYPER = "post_brev,post_deling,post_innlogging,post_passord,invitasjon,admin_epost,admin_post_test";
+async function valhallaDrift(req, env, epost, rolle, url, deler) {
+  const reg = registerStub(env), m = req.method;
+  // --- helse for Cloud selv
+  if (deler[0] === "helse" && m === "GET") {
+    const maal = async (navn, f) => {
+      const t0 = Date.now();
+      try { const r = await f(); await r.arrayBuffer(); return { navn, ok: r.status < 500, ms: Date.now() - t0, status: r.status }; }
+      catch (e) { return { navn, ok: false, ms: Date.now() - t0, feil: String(e.message || e).slice(0, 160) }; }
+    };
+    const { steder } = await (await intern(reg, "/steder-liste", {})).json();
+    const [dob, sendinger, feilede, noekkel, alle] = await Promise.all([
+      Promise.all([
+        maal("Register", () => intern(reg, "/vedlikehold", {})),
+        maal("Konto", () => intern(kontoStub(env, epost), "/okt/liste", {})),
+        steder[0] ? maal("Sted", () => intern(stedStub(env, steder[0].id), "/admin", {})) : Promise.resolve({ navn: "Sted", ok: true, ms: 0, tekst: "ingen hjem å sjekke" }),
+        maal("Koder", () => intern(koderStub(env), "/helse", {})),
+        maal("Delinger", () => delingStub(env).fetch(new Request("https://do/helse"))),
+        maal("Høyttalere", () => hoyttalerStub(env).fetch(new Request("https://do/hoyttaler/helse")))]),
+      intern(reg, "/logg", { type: POST_TYPER, limit: 50 }).then((r) => r.json()),
+      intern(reg, "/logg", { type: POST_TYPER, q: "ikke sendt", limit: 10 }).then((r) => r.json()),
+      intern(reg, "/oidc/noekkel-info", {}).then((r) => r.json()),
+      intern(reg, "/cloud/alle-servere", {}).then((r) => r.json())]);
+    const o = post.postOppsett(env), v = env.CF_VERSION_METADATA;
+    let cfApi = null;
+    if (url.searchParams.get("cf") === "1" && tunnelPa(env)) {
+      try { await cf(env, "GET", "/accounts/" + env.CF_ACCOUNT_ID + "/tokens/verify"); cfApi = { ok: true }; }
+      catch (e) { try { await cf(env, "GET", "/user/tokens/verify"); cfApi = { ok: true }; } catch (e2) { cfApi = { ok: false, feil: String(e2.message || e2).slice(0, 200) }; } }
+    }
+    const naa = Math.floor(Date.now() / 1000), dogn = naa - 86400;
+    return json({
+      worker: { versjon: v ? { id: v.id || "", tag: v.tag || "", tid: v.timestamp || "" } : null, colo: (req.cf && req.cf.colo) || "", tid: naa },
+      durable: dob,
+      post: { aktiv: o.aktiv, vert: o.vert, port: o.port, sikkerhet: o.sikkerhet, navn: o.navn, avsendere: o.avsendere.map((x) => x.adresse),
+        sendt24t: sendinger.hendelser.filter((h) => h.t > dogn && !/ikke sendt/.test(h.tekst || "")).length,
+        feil24t: feilede.hendelser.filter((h) => h.t > dogn).length, siste: sendinger.hendelser.slice(0, 8), feilede: feilede.hendelser },
+      oidc: { ...noekkel, utsteder: utsteder(env, url) },
+      tunnel: { pa: tunnelPa(env), sone: tunnelSone(env), konto: !!env.CF_ACCOUNT_ID, token: !!env.CF_API_TOKEN, cfApi,
+        med: alle.servere.filter((x) => x.remote && x.remote.enabled).length, feil: alle.servere.filter((x) => x.remote && !x.remote.enabled && x.remote.feil).length },
+      access: !!(env.ACCESS_TEAM_DOMAIN && env.ACCESS_AUD), utvikler: String(env.DEV_INSECURE || "") === "1",
+      innstillinger: INNSTILLINGER.map(([navn, hemmelig]) => ({ navn, satt: !!env[navn], ...(hemmelig ? { hemmelig: true } : { verdi: env[navn] ? String(env[navn]).slice(0, 300) : "" }) })),
+      grenser: [
+        ["Vern per IP", VERN.ip.grense + " feil på " + VERN.ip.vindu / 60 + " min gir lås, lengst " + VERN.ip.maks / 3600 + " t"],
+        ["Vern per konto", VERN.konto.grense + " feil på " + VERN.konto.vindu / 60 + " min gir lås, lengst " + VERN.konto.maks / 3600 + " t"],
+        ["Passkey-forsøk", INN_MAKS_PER_TIME + " per IP i timen"], ["«Er det deg?»", GODKJENN_PER_TIME + " per konto i timen"],
+        ["Økter", "utløper etter " + OKT_DAGER + " dager"], ["Logg inn som", SOM_TID / 60 + " minutter"],
+        ["Hendelsesloggen", LOGG_MAKS.toLocaleString("nb-NO") + " hendelser"], ["Invitasjoner", INV_DAGER + " dager, " + INV_PER_TIME + " per konto i timen"],
+        ["Kobling med kode", KOBLE_MAKS_PER_TIME + " per IP i timen"], ["Apper (OIDC)", OIDC_MAKS_KLIENTER + " per konto, refresh-token " + OIDC_RT_SEK / 86400 + " dager"],
+        ["Send e-post", POST_BREV_PER_TIME + " per tjenesteeier i timen"], ["Delings-e-post", POST_DEL_PER_SERVER + " per server, " + POST_DEL_PER_MOTTAKER + " per mottaker i timen"],
+        ["«Ny innlogging»", POST_INNLOGGING_PER_TIME + " per konto i timen"]].map(([navn, verdi]) => ({ navn, verdi })),
+    });
+  }
+  // --- alle koblede servere og koblingsnøkler
+  if (deler[0] === "servere" && deler.length === 1 && m === "GET") {
+    const [s, n] = await Promise.all([intern(reg, "/cloud/alle-servere", {}).then((r) => r.json()), intern(reg, "/cloud/alle-autonokler", {}).then((r) => r.json())]);
+    return json({ servere: s.servere.map(serverUt).sort((a, x) => x.sist - a.sist), nokler: n.nokler.map(nokkelUt).sort((a, x) => (x.sist || x.laget) - (a.sist || a.laget)) });
+  }
+  if (deler[0] === "servere" && deler.length === 2 && m === "DELETE") {   // koble fra: samme som når serveren kobler seg fra selv
+    const id = deler[1];
+    if (!/^srv_[a-z0-9]+$/.test(id)) return feil(404, "ukjent server");
+    const srv = (await (await intern(reg, "/cloud/server-hent", { id })).json()).server;
+    if (!srv) return feil(404, "ukjent server");
+    await fjerntilgangAv(env, reg, srv).catch(() => {});
+    await intern(reg, "/cloud/server-slett", { id: srv.id });
+    if (srv.client_id) await intern(reg, "/oidc/klient-slett", { id: srv.client_id });
+    await alleFliser(env, srv, true);
+    await logg(env, "admin_server_fjernet", srv.eier, { av: epost, tekst: (srv.name || srv.kind) + " (" + srv.id + ")" });
+    return json({ ok: true });
+  }
+  if (deler[0] === "autonokler" && deler.length === 2 && m === "DELETE") {
+    const r = await (await intern(reg, "/cloud/autonokkel-slett-id", { id: deler[1] })).json();
+    if (!r.ok) return feil(404, "ukjent nøkkel");
+    await logg(env, "admin_autonokkel_slettet", r.nokkel.eier, { av: epost, tekst: r.nokkel.navn });
+    return json({ ok: true });
+  }
+  // --- vernet: låste IP-er og kontoer
+  if (deler[0] === "vern" && deler.length === 1 && m === "GET") {
+    const { vern } = await (await intern(reg, "/vern/liste", {})).json();
+    const naa = Math.floor(Date.now() / 1000);
+    return json({ vern: vern.map((v) => ({ ...v, type: v.nokkel.startsWith("konto:") ? "konto" : "ip", hvem: v.nokkel.startsWith("konto:") ? v.nokkel.slice(6) : v.nokkel.slice(3, 15), laast: v.laas > naa })) });
+  }
+  if (deler[0] === "vern" && deler[1] === "opphev" && m === "POST") {
+    const nokkel = String((await lesJson(req)).nokkel || "");
+    if (!/^(ip:[0-9a-f]{40}|konto:[^\s]{3,254})$/.test(nokkel)) return feil(400, "ugyldig nøkkel");
+    const r = await (await intern(reg, "/vern/opphev", { nokkel })).json();
+    if (!r.ok) return feil(404, "ingen lås å oppheve");
+    await logg(env, "admin_vern_opphevet", nokkel.startsWith("konto:") ? nokkel.slice(6) : "", { av: epost, tekst: nokkel.startsWith("konto:") ? "konto" : "IP " + nokkel.slice(3, 15) });
+    return json({ ok: true });
+  }
+  // --- apper (OIDC-klienter) for alle kontoer
+  if (deler[0] === "apper" && deler.length === 1 && m === "GET") {
+    const { klienter } = await (await intern(reg, "/oidc/alle-klienter", {})).json();
+    return json({ apper: klienter.map(klientUt).sort((a, x) => x.opprettet - a.opprettet) });
+  }
+  if (deler[0] === "apper" && deler.length === 2 && m === "DELETE") {
+    const k = (await (await intern(reg, "/oidc/klient-hent", { id: deler[1] })).json()).klient;
+    if (!k) return feil(404, "ukjent app");
+    if (k.server) return feil(409, "appen hører til en koblet server – koble fra serveren i stedet");
+    await intern(reg, "/oidc/klient-slett", { id: k.id });
+    await logg(env, "admin_app_slettet", k.eier, { av: epost, tekst: k.navn });
+    return json({ ok: true });
+  }
+  // --- kunngjøring til alle brukere
+  if (deler[0] === "kunngjoring" && m === "POST") {
+    const b = await lesJson(req);
+    const v = await (await intern(reg, "/kunngjoring-sett", { ...b, av: epost })).json();
+    KG = { t: 0, v: { aktiv: false } };
+    await logg(env, "admin_kunngjoring", "", { av: epost, tekst: v.aktiv ? "på: " + v.tekst.slice(0, 120) : "av" });
+    return json(v);
+  }
+  // --- Skjold Post: testsending til deg selv
+  if (deler[0] === "post" && deler[1] === "test" && m === "POST") {
+    const o = post.postOppsett(env);
+    if (!o.aktiv) return feil(503, "Skjold Post er ikke satt opp (SMTP_TOKEN mangler)");
+    const rl = await (await intern(reg, "/cloud/tell", { nokkel: "pt|" + epost, maks: 5 })).json();
+    if (!rl.ok) return feil(429, "høyst fem testsendinger i timen");
+    const r = await post.send(env, connect, { til: epost, ...post.MALER.brev({ emne: "Test fra Skjold Lab Valhalla",
+      tekst: "Dette er en testsending fra Valhalla. Kommer den fram, virker Skjold Post." }), auto: true, mal: "test" });
+    await logg(env, "admin_post_test", epost, { av: epost, tekst: r.sendt ? "sendt" : "ikke sendt (" + r.grunn + ")" });
+    return r.sendt ? json({ ok: true, sendt: true }) : json({ feil: "Testen ble ikke sendt: " + (r.melding || r.grunn), grunn: r.grunn }, 502);
+  }
+  return null;
 }
 
 async function api(req, env, epost, url) {
@@ -2590,6 +2765,8 @@ export class Delinger extends DurableObject {
 // ---------- Register: oversikt over kontoer og hjem for Skjold Lab Valhalla (tjenesteadministrasjon) ----------
 // Én instans («register»). Kontoer: første og siste innlogging, sperret, Valhalla-admin. Hjem: navn, eier, medlemmer.
 const LOGG_MAKS = 20000;   // hendelser som beholdes i Valhalla-loggen
+/** Hendelser som teller som sikkerhetsavvik (feilede forsøk) i Valhalla. */
+const AVVIK = new Set(["bekreft_feil", "sperret_forsok", "vern_sperret", "passord_feil", "passkey_inn_feil", "passkey_avvist", "oidc_token_gjenbrukt", "godkjenn_grense"]);
 export class Register extends DurableObject {
   async fetch(req) {
     const sti = new URL(req.url).pathname.slice(2);
@@ -2631,6 +2808,27 @@ export class Register extends DurableObject {
       }
       if (Math.random() < 0.05) for (const [k, v] of await st.list({ prefix: "vf:", limit: 200 })) if (naa - Math.max(v.sist || 0, v.laas || 0) > 2 * 86400) await st.delete(k);
       return json({ laast });
+    }
+    // Valhalla: hva vernet har låst nå (og tellere fra siste døgn), og opphev en lås
+    if (sti === "/vern/liste") {
+      const ut = [];
+      for (const [k, v] of await st.list({ prefix: "vf:", limit: 1000 })) {
+        if ((v.laas || 0) > naa || ((v.n || 0) > 0 && naa - (v.sist || 0) < 86400)) ut.push({ nokkel: k.slice(3), n: v.n || 0, laas: v.laas || 0, runde: v.runde || 0, sist: v.sist || 0 });
+      }
+      return json({ vern: ut.sort((a, x) => x.laas - a.laas || x.sist - a.sist) });
+    }
+    if (sti === "/vern/opphev") {
+      const k = "vf:" + String(b.nokkel || "").slice(0, 300);
+      if (!(await st.get(k))) return json({ ok: false });
+      await st.delete(k);
+      return json({ ok: true });
+    }
+    if (sti === "/kunngjoring") return json((await st.get("kunngjoring")) || { aktiv: false });
+    if (sti === "/kunngjoring-sett") {
+      const v = { aktiv: !!b.aktiv && !!String(b.tekst || "").trim(), tekst: String(b.tekst || "").replace(/[\r\n]+/g, " ").trim().slice(0, 300),
+        tone: b.tone === "viktig" ? "viktig" : "info", til: Number(b.til) || 0, fra: naa, av: String(b.av || "") };
+      await st.put("kunngjoring", v);
+      return json(v);
     }
     if (sti === "/hemmelighet") {
       let h = await st.get("hemmelighet");
@@ -2734,6 +2932,7 @@ export class Register extends DurableObject {
         for (const [k, h] of side) {
           sett++; siste = Number(k.slice(2)); end = k;
           if (b.siden && h.t < b.siden) { sett = 1e9; break; }
+          if ((b.til && h.t > b.til) || (b.ip && h.ip !== b.ip)) continue;
           if (uten.has(h.type) || (typer && !typer.has(h.type)) || (b.epost && h.epost !== b.epost && h.av !== b.epost) || (b.sted && h.sted !== b.sted) || (b.enhet && h.enhet !== b.enhet)) continue;
           if (q && !JSON.stringify(h).toLowerCase().includes(q)) continue;
           ut.push({ seq: siste, ...h });
@@ -2743,22 +2942,33 @@ export class Register extends DurableObject {
       }
       return json({ hendelser: ut, neste: ut.length >= grense ? siste : null });
     }
-    if (sti === "/statistikk") {   // siste døgn fra loggen: per type, per time og unike kontoer
-      const fra = naa - 86400, perType = {}, perTime = Array(24).fill(0), kontoer = new Set(), innlogginger = new Set();
-      let end, n = 0;
+    if (sti === "/statistikk") {   // fra loggen: siste døgn per time, eller 7/30 dager per dag – og forrige periode til sammenligning
+      const dager = [7, 30].includes(Number(b.dager)) ? Number(b.dager) : 1;
+      const lengde = dager === 1 ? 3600 : 86400, antall = dager === 1 ? 24 : dager, fra = naa - dager * 86400, forrigeFra = fra - dager * 86400;
+      const perType = {}, forrigeType = {}, bolker = Array(antall).fill(0), avvik = Array(antall).fill(0);
+      const kontoer = new Set(), innlogginger = new Set(), forrigeKontoer = new Set();
+      let end, n = 0, forrige = 0, forrigeHel = false;
       ute: while (n < 50000) {
         const side = await st.list({ prefix: "l:", reverse: true, limit: 1000, ...(end ? { end } : {}) });
         for (const [k, h] of side) {
           end = k; n++;
-          if (h.t < fra) break ute;
+          if (h.t < forrigeFra) { forrigeHel = true; break ute; }
+          if (h.t < fra) { forrige++; forrigeType[h.type] = (forrigeType[h.type] || 0) + 1; if (h.epost) forrigeKontoer.add(h.epost); continue; }
+          const i = Math.min(antall - 1, Math.floor((naa - h.t) / lengde));
           perType[h.type] = (perType[h.type] || 0) + 1;
-          perTime[Math.min(23, Math.floor((naa - h.t) / 3600))]++;
+          bolker[i]++;
+          if (AVVIK.has(h.type)) avvik[i]++;
           if (h.epost) kontoer.add(h.epost);
           if (h.type === "innlogging" && h.epost) innlogginger.add(h.epost);
         }
         if (side.size < 1000) break;
       }
-      return json({ perType, perTime: perTime.reverse(), aktiveKontoer24t: kontoer.size, innloggede24t: innlogginger.size, hendelser24t: perTime.reduce((a, x) => a + x, 0), totalt: (await st.get("logg-seq")) || 0 });
+      const sum = bolker.reduce((a, x) => a + x, 0);
+      return json({ dager, bolk: dager === 1 ? "time" : "dag", perType, forrigeType, bolker: bolker.reverse(), avvik: avvik.reverse(), hendelser: sum, forrige, forrigeHel,
+        aktiveKontoer: kontoer.size, forrigeAktive: forrigeKontoer.size, innloggede: innlogginger.size,
+        // eldre navn (døgnvisningen)
+        ...(dager === 1 ? { perTime: bolker, aktiveKontoer24t: kontoer.size, innloggede24t: innlogginger.size, hendelser24t: sum } : {}),
+        totalt: (await st.get("logg-seq")) || 0 });
     }
     if (sti === "/bruker-sett") {
       const e = String(b.epost || "").toLowerCase();
@@ -3221,6 +3431,12 @@ async function oidcRegister(st, sti, b) {
     }
     return json(n);
   }
+  if (sti === "/oidc/noekkel-info") { const n = await st.get("oidc-noekkel"); return json(n ? { finnes: true, kid: n.kid, alg: (n.pub && n.pub.alg) || "ES256" } : { finnes: false }); }
+  if (sti === "/oidc/alle-klienter") {
+    const brukere = {};
+    for (const v of (await st.list({ prefix: "oidc-samtykke:" })).values()) brukere[v.klient] = (brukere[v.klient] || 0) + 1;
+    return json({ klienter: [...(await st.list({ prefix: "oc:" })).values()].map((k) => ({ ...k, brukere: brukere[k.id] || 0 })) });
+  }
   if (sti === "/oidc/klient-hent") return json({ klient: (await st.get("oc:" + String(b.id || ""))) || null });
   if (sti === "/oidc/klienter") return json({ klienter: [...(await st.list({ prefix: "oc:" })).values()].filter((k) => k.eier === b.eier).sort((a, x) => a.opprettet - x.opprettet) });
   if (sti === "/oidc/klient-lagre") { await st.put("oc:" + b.klient.id, b.klient); return json({ ok: true }); }
@@ -3663,6 +3879,13 @@ async function cloudRegister(st, sti, b) {
   if (sti === "/cloud/server-hent") return json({ server: (await st.get("sv:" + String(b.id || ""))) || null });
   if (sti === "/cloud/server-lagre") { await st.put("sv:" + b.server.id, b.server); return json({ ok: true }); }
   if (sti === "/cloud/server-slett") { await st.delete("sv:" + b.id); return json({ ok: true }); }
+  // Valhalla: alle servere og koblingsnøkler på tvers av kontoene (hashene av nøklene blir i registeret)
+  if (sti === "/cloud/alle-servere") return json({ servere: [...(await st.list({ prefix: "sv:" })).values()] });
+  if (sti === "/cloud/alle-autonokler") return json({ nokler: [...(await st.list({ prefix: "ak:" })).values()] });
+  if (sti === "/cloud/autonokkel-slett-id") {
+    for (const [k, n] of await st.list({ prefix: "ak:" })) if (n.id === b.id) { await st.delete(k); return json({ ok: true, nokkel: n }); }
+    return json({ ok: false });
+  }
   // Skjold Post: mottakere som har meldt seg av delings-e-poster (bare SHA-256 av adressen lagres)
   if (sti === "/cloud/post-avmeld") { await st.put("pa:" + b.hash, naa); return json({ ok: true }); }
   if (sti === "/cloud/post-avmeldt") return json({ avmeldt: !!(await st.get("pa:" + String(b.hash || ""))) });
