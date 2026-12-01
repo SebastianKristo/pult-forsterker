@@ -994,10 +994,18 @@ async function kontoApi(req, env, epost, url, okt) {
       const o = await intern(stedStub(env, s.id), "/admin", {});
       if (o.ok && (await o.json()).eier === epost) return feil(409, "du eier fortsatt «" + s.navn + "» – overfør eierskapet eller slett hjemmet først");
     }
+    const fam = await familieFor(env, epost);
+    if (fam && fam.eier === epost && fam.medlemmer.length > 1) return feil(409, "du eier familien «" + fam.navn + "» – oppløs den først");
+    if (fam) {
+      if (fam.eier === epost) await intern(reg, "/familie/slett", { id: fam.id });
+      else { const { familie } = await (await intern(reg, "/familie/fjern", { id: fam.id, epost })).json(); await familieUt(env, familie.medlemmer.map((x) => x.epost), epost); }
+    }
     for (const s of steder) {
       const r = await intern(stedStub(env, s.id), "/admin-endre", { fjern: epost });
       if (r.ok) await synkMedlemmer(env, s.id, await r.json());
     }
+    const { id: eget } = await (await intern(k, "/eget", {})).json();
+    if (eget) await intern(stedStub(env, eget), "/admin-slett", {});
     await intern(k, "/konto/slett", {});
     await logg(env, "konto_slettet", epost);
     await intern(reg, "/bruker-slett", { epost });
@@ -1491,6 +1499,137 @@ async function valhallaDrift(req, env, epost, rolle, url, deler) {
   return null;
 }
 
+// ---------- «Uten hjem», flytting og familie (docs/HJEM-FAMILIE-KONTRAKT.md) ----------
+/** Id-en til kontoens «Uten hjem». Lager stedet om det mangler (også om det er slettet i Valhalla). */
+async function egetSted(env, epost) {
+  const { id } = await (await intern(kontoStub(env, epost), "/eget", { forslag: nyId("st_") })).json();
+  const o = await intern(stedStub(env, id), "/oversikt", { bruker: epost });
+  if (o.status === 404) {
+    await intern(stedStub(env, id), "/opprett", { id, navn: "Uten hjem", eier: epost, egen: true });
+    await logg(env, "uten_hjem_nytt", epost, { sted: id });
+  }
+  return id;
+}
+
+/** POST …/steder/{sted}/enheter/{id}/flytt { til } → 202, 409 hvis enheten ikke er på nett. */
+async function flyttEnhet(env, epost, fraId, enhet, b) {
+  const tilInn = String(b.til || "");
+  if (!tilInn) return feil(400, "til mangler");
+  const til = tilInn === "uten-hjem" ? await egetSted(env, epost) : tilInn;
+  if (!/^st_[a-z2-7]+$/.test(til)) return feil(404, "ukjent sted");
+  if (til === fraId) return feil(400, "enheten er allerede der");
+  let tilNavn = "";
+  for (const id of [fraId, til]) {
+    const o = await intern(stedStub(env, id), "/oversikt", { bruker: epost });
+    if (o.status === 403) return feil(403, "du må være medlem av begge stedene");
+    if (!o.ok) return feil(404, "ukjent sted");
+    tilNavn = (await o.json()).navn;
+  }
+  const sjekk = await intern(stedStub(env, fraId), "/flytt", { id: enhet, sjekk: true });
+  if (!sjekk.ok) return sjekk;
+  const k = await intern(stedStub(env, til), "/kode", {});
+  if (k.status !== 201) return k;
+  const { kode } = await k.json();
+  const r = await intern(stedStub(env, fraId), "/flytt", { id: enhet, kode, stedNavn: tilNavn });
+  if (!r.ok) return r;
+  await logg(env, "enhet_flyttet", epost, { sted: fraId, enhet, tekst: "til " + tilNavn + " (" + til + ")" });
+  return json({ ok: true, til, tilNavn }, 202);
+}
+
+const familieFor = async (env, epost) => (await (await intern(registerStub(env), "/familie/hent", { epost })).json()).familie;
+/** Legg til / fjern familie-tilganger i ett hjem, og hold kontoene i takt. */
+async function familieSted(env, stedId, b) {
+  if (!(b.leggTil || []).length && !(b.fjern || []).length) return;
+  const r = await intern(stedStub(env, stedId), "/familie", b);
+  if (!r.ok) return;
+  const svar = await r.json();
+  if (svar.lagtTil.length || svar.fjernet.length) await synkMedlemmer(env, stedId, svar);
+}
+/** Ny i familien: personen får alle hjemmene til de andre, og de andre får personens hjem. */
+async function familieInn(env, fam, ny) {
+  const andre = fam.medlemmer.map((m) => m.epost).filter((e) => e !== ny);
+  for (const m of andre) for (const s of await eideSteder(env, m)) await familieSted(env, s.id, { leggTil: [ny] });
+  for (const s of await eideSteder(env, ny)) await familieSted(env, s.id, { leggTil: andre });
+}
+/** Ut av familien: bare tilgangene som kom fra familien fjernes, begge veier. */
+async function familieUt(env, igjen, ut) {
+  for (const m of igjen) for (const s of await eideSteder(env, m)) await familieSted(env, s.id, { fjern: [ut] });
+  for (const s of await eideSteder(env, ut)) await familieSted(env, s.id, { fjern: igjen });
+}
+/** Familien slik klientene ser den (med navn, bilde og alle hjemmene til medlemmene). */
+async function familieVisning(env, f, epost) {
+  const medlemmer = await Promise.all(f.medlemmer.map(async (m) => {
+    const info = await (await intern(kontoStub(env, m.epost), "/konto/info", { epost: m.epost })).json();
+    return { epost: m.epost, navn: info.navn || "", rolle: m.rolle, ...(info.bilde ? { bilde: info.bilde } : {}) };
+  }));
+  const hjem = [];
+  for (const m of f.medlemmer) for (const s of await eideSteder(env, m.epost)) hjem.push({ id: s.id, navn: s.navn, eier: m.epost });
+  return { id: f.id, navn: f.navn, eier: f.eier, rolle: f.eier === epost ? "eier" : "medlem", medlemmer, hjem };
+}
+/** /api/hjem/familie – se kontrakten, del 5. */
+async function familieApi(req, env, epost, url, deler) {
+  const reg = registerStub(env), m = req.method;
+  const fam = await familieFor(env, epost);
+  const vis = async (f, status = 200) => json({ familie: f ? await familieVisning(env, f, epost) : null }, status);
+  const navnInn = (n) => String(n || "").replace(/[\r\n]+/g, " ").trim().slice(0, 60);
+  if (deler.length === 0) {
+    if (m === "GET") return vis(fam);
+    if (m === "POST") {
+      if (fam) return feil(409, "du er allerede med i en familie");
+      const r = await intern(reg, "/familie/lag", { epost, navn: navnInn((await lesJson(req)).navn) || "Familien" });
+      if (!r.ok) return r;
+      const { familie } = await r.json();
+      await logg(env, "familie_ny", epost, { tekst: familie.navn });
+      return vis(familie, 201);
+    }
+    if (!fam) return feil(404, "du er ikke med i en familie");
+    if (fam.eier !== epost) return feil(403, "bare eieren kan endre familien");
+    if (m === "PATCH") {
+      const navn = navnInn((await lesJson(req)).navn);
+      if (!navn) return feil(400, "navn mangler");
+      const { familie } = await (await intern(reg, "/familie/navn", { id: fam.id, navn })).json();
+      await logg(env, "familie_endret", epost, { tekst: navn });
+      return vis(familie);
+    }
+    if (m === "DELETE") {
+      await intern(reg, "/familie/slett", { id: fam.id });
+      const alle = fam.medlemmer.map((x) => x.epost);
+      for (const e of alle) for (const s of await eideSteder(env, e)) await familieSted(env, s.id, { fjern: alle.filter((x) => x !== e) });
+      await logg(env, "familie_slettet", epost, { tekst: fam.navn + " (" + alle.length + " medlemmer)" });
+      return json({ ok: true, familie: null });
+    }
+    return feil(405, "metode ikke støttet");
+  }
+  if (deler[0] !== "medlemmer") return feil(404, "finnes ikke");
+  if (!fam) return feil(404, "du er ikke med i en familie");
+  if (deler.length === 1 && m === "POST") {
+    if (fam.eier !== epost) return feil(403, "bare eieren kan legge til medlemmer");
+    const ny = String((await lesJson(req)).epost || "").trim().toLowerCase();
+    if (!gyldigEpost(ny)) return feil(400, "skriv en gyldig e-postadresse");
+    const r = await intern(reg, "/familie/legg", { id: fam.id, epost: ny });
+    if (!r.ok) return r;
+    const { familie } = await r.json();
+    await familieInn(env, familie, ny);
+    await logg(env, "familie_medlem", epost, { tekst: "la til " + post.maskert(ny) });
+    // e-post til den nye (samme invitasjon som «Inviter person»); for mange på en time ⇒ ingen e-post, men personen er med
+    const ok = (await (await intern(reg, "/cloud/tell", { nokkel: "inv|" + epost, maks: INV_PER_TIME })).json()).ok;
+    if (ok) await lagInvitasjon(env, url, epost, ny, ["familien «" + familie.navn + "» og alle hjemmene der"], "");
+    return vis(familie, 201);
+  }
+  if (deler.length === 2 && m === "DELETE") {
+    const hvem = decodeURIComponent(deler[1]).toLowerCase();
+    if (fam.eier !== epost && hvem !== epost) return feil(403, "bare eieren kan fjerne andre");
+    if (hvem === fam.eier) return feil(400, "eieren kan ikke gå ut – oppløs familien i stedet");
+    const r = await intern(reg, "/familie/fjern", { id: fam.id, epost: hvem });
+    if (!r.ok) return r;
+    const { familie } = await r.json();
+    await familieUt(env, familie.medlemmer.map((x) => x.epost), hvem);
+    await logg(env, "familie_ut", epost, { tekst: hvem === epost ? "gikk ut" : "fjernet " + post.maskert(hvem) });
+    return hvem === epost ? json({ ok: true, familie: null }) : vis(familie);
+  }
+  return feil(405, "metode ikke støttet");
+}
+
 async function api(req, env, epost, url) {
   const deler = url.pathname.split("/").filter(Boolean).slice(2); // etter api/hjem
   const konto = kontoStub(env, epost);
@@ -1499,6 +1638,29 @@ async function api(req, env, epost, url) {
     if (req.method === "DELETE") return intern(konto, "/sync/slett", {});
     return feil(405, "metode ikke støttet");
   }
+  if (deler[0] === "uten-hjem" && deler.length === 1 && req.method === "GET") {
+    const id = await egetSted(env, epost);
+    const r = await intern(stedStub(env, id), "/admin", {});
+    if (!r.ok) return r;
+    const d = await r.json();
+    return json({ id, enheter: d.enheter.map((e) => ({ id: e.id, navn: e.navn, produkt: e.produkt, rom: e.rom, online: e.online, lagtTil: e.lagtTil || null })) });
+  }
+  if (deler[0] === "kobl-ny" && deler.length === 1) {
+    if (req.method !== "POST") return feil(405, "metode ikke støttet");
+    const b = await lesJson(req);
+    const valgt = b.sted ? String(b.sted) : "uten-hjem";
+    const id = valgt === "uten-hjem" ? await egetSted(env, epost) : valgt;
+    if (!/^st_[a-z2-7]+$/.test(id)) return feil(404, "ukjent sted");
+    const o = await intern(stedStub(env, id), "/oversikt", { bruker: epost });
+    if (!o.ok) return o.status === 403 ? feil(403, "du er ikke medlem av stedet") : feil(404, "ukjent sted");
+    const ov = await o.json();
+    const k = await intern(stedStub(env, id), "/kode", {});
+    if (k.status !== 201) return k;
+    const { kode, utloper } = await k.json();
+    await logg(env, "koblingskode", epost, { sted: id, tekst: "kobl-ny" + (ov.egen ? " (uten hjem)" : "") });
+    return json({ kode, utloper, sted: id, stedNavn: ov.navn, egen: !!ov.egen }, 201);
+  }
+  if (deler[0] === "familie") return familieApi(req, env, epost, url, deler.slice(1));
   if (deler[0] !== "steder") return feil(404, "finnes ikke");
 
   if (deler.length === 1) {
@@ -1517,6 +1679,12 @@ async function api(req, env, epost, url) {
       const liste = ut.filter(Boolean);
       // registeret (Valhalla) holder oversikt over hjemmene – fyll inn hjem som ble laget før registeret fantes
       await intern(registerStub(env), "/steder", { steder: liste.filter((x) => x.rolle === "eier").map((x) => ({ id: x.id, navn: x.navn, eier: epost, medlemmer: x.medlemmer })) });
+      // «Uten hjem» tas med bare når det har enheter (lages ikke her)
+      const { id: eget } = await (await intern(konto, "/eget", {})).json();
+      if (eget && !liste.some((x) => x.id === eget)) {
+        const r = await intern(stedStub(env, eget), "/oversikt", { bruker: epost });
+        if (r.ok) { const o = await r.json(); if (o.enheter > 0) liste.push(o); }
+      }
       return json(liste);
     }
     if (req.method === "POST") {
@@ -1528,6 +1696,12 @@ async function api(req, env, epost, url) {
       await intern(konto, "/legg", { id, navn });
       await intern(registerStub(env), "/steder", { steder: [{ id, navn, eier: epost, medlemmer: [epost], ny: true }] });
       await logg(env, "hjem_nytt", epost, { sted: id, tekst: navn });
+      // nye hjem deles straks med familien
+      const fam = await familieFor(env, epost);
+      if (fam) {
+        await familieSted(env, id, { leggTil: fam.medlemmer.map((x) => x.epost).filter((e) => e !== epost) });
+        return json(await (await intern(stedStub(env, id), "/oversikt", { bruker: epost })).json(), 201);
+      }
       return json(await r.json(), 201);
     }
     return feil(405, "metode ikke støttet");
@@ -1535,14 +1709,19 @@ async function api(req, env, epost, url) {
 
   const stedId = deler[1];
   if (!/^st_[a-z2-7]+$/.test(stedId)) return feil(404, "ukjent sted");
+  if (deler[2] === "enheter" && deler.length === 5 && deler[4] === "flytt") {
+    if (req.method !== "POST") return feil(405, "metode ikke støttet");
+    return flyttEnhet(env, epost, stedId, decodeURIComponent(deler[3]), await lesJson(req));
+  }
   const rest = "/" + deler.slice(2).join("/");
   const h = new Headers(req.headers);
   h.set("x-skjold-bruker", epost);
+  const kropp = req.method === "GET" || req.method === "HEAD" ? undefined : await req.text();
   const r = await stedStub(env, stedId).fetch(
     new Request("https://do/u" + (rest === "/" ? "" : rest) + url.search, {
       method: req.method,
       headers: h,
-      body: req.method === "GET" || req.method === "HEAD" ? undefined : req.body,
+      body: kropp,
     }),
   );
   // hold kontoene i takt etter navneendring / sletting
@@ -1557,6 +1736,19 @@ async function api(req, env, epost, url) {
   }
   // deling: den som ble lagt til / fjernet får hjemmet i / ut av kontoen sin
   if ((deler[2] === "medlemmer" || deler[2] === "eier") && r.ok) await synkMedlemmer(env, stedId, await r.clone().json());
+  // «inviter: true»: send også invitasjonen på e-post (samme som «Inviter person»)
+  if (deler[2] === "medlemmer" && deler.length === 3 && req.method === "POST" && r.ok) {
+    let b = {};
+    try { b = JSON.parse(kropp || "{}"); } catch {}
+    if (b.inviter === true) {
+      const svar = await r.clone().json();
+      const ny = String(b.epost || "").trim().toLowerCase();
+      const ok = (await (await intern(registerStub(env), "/cloud/tell", { nokkel: "inv|" + epost, maks: INV_PER_TIME })).json()).ok;
+      const inv = ok ? await lagInvitasjon(env, url, epost, ny, ["hjemmet «" + svar.navn + "»"], "") : { sendt: false, grunn: "for_mange" };
+      await logg(env, "deling", epost, { sted: stedId, tekst: "POST /medlemmer (inviter)" });
+      return json({ ...svar, invitasjon: { sendt: inv.sendt, ...(inv.grunn ? { grunn: inv.grunn } : {}), ...(inv.lenke ? { lenke: inv.lenke } : {}) } });
+    }
+  }
   if (r.ok && req.method !== "GET" && (deler[2] !== "enheter" || (req.method === "DELETE" && deler.length === 4))) {
     const type = deler.length === 2 ? (req.method === "DELETE" ? "hjem_slettet" : "hjem_endret") : deler[2] === "medlemmer" ? "deling" : deler[2] === "eier" ? "eier_overfort"
       : deler[2] === "kobling" ? "koblingskode" : deler[2] === "enheter" ? "enhet_fjernet" : "hjem_endret";
@@ -1596,6 +1788,13 @@ export class Konto extends DurableObject {
     if (sti.startsWith("/i/sync/")) return this.sync(sti.slice(7), b);
     if (sti.startsWith("/i/konto/")) return this.konto(sti.slice(8), b);
     if (sti.startsWith("/i/okt/")) return this.okt(sti.slice(6), b);
+    // «Uten hjem»: kontoens eget, skjulte sted. Første forslag blir id-en; senere kall får den lagrede.
+    if (sti === "/i/eget") {
+      const har = await this.ctx.storage.get("egetSted");
+      if (har || !b.forslag) return json({ id: har || null, ny: false });
+      await this.ctx.storage.put("egetSted", b.forslag);
+      return json({ id: b.forslag, ny: true });
+    }
     let steder = (await this.ctx.storage.get("steder")) || [];
     if (sti === "/i/liste") return json({ steder });
     if (sti === "/i/legg") {
@@ -2001,9 +2200,19 @@ export class Sted extends DurableObject {
     const deler = sti.slice(2).split("/").filter(Boolean);
     const m = req.method;
 
+    // «Uten hjem» kan ikke deles, slettes, gis nytt navn eller meldes inn automatisk
+    if (d.egen) {
+      if (deler.length === 0 && m === "DELETE") return feil(400, "«Uten hjem» kan ikke slettes");
+      if (deler[0] === "medlemmer" && m === "POST") return feil(400, "«Uten hjem» kan ikke deles");
+      if (deler[0] === "eier" && m === "POST") return feil(400, "«Uten hjem» kan ikke overføres");
+    }
     if (deler.length === 0) {
       if (m === "GET") return json(this.oversikt(epost));
-      if (m === "PATCH") return this.endre(await lesJson(req), epost);
+      if (m === "PATCH") {
+        const b = await lesJson(req);
+        if (d.egen && (typeof b.navn === "string" || b.autoLegg === true)) return feil(400, "«Uten hjem» kan ikke få nytt navn eller automatisk innmelding");
+        return this.endre(b, epost);
+      }
       if (m === "DELETE") {
         if (d.eier !== epost) return feil(403, "bare eieren kan slette stedet");
         return this.slett();
@@ -2045,6 +2254,7 @@ export class Sted extends DurableObject {
     if (sti === "/opprett") {
       if (this.data) return feil(409, "finnes");
       this.data = { id: b.id, navn: b.navn, eier: b.eier, medlemmer: [b.eier], enheter: [], hoved: null, reserve: [], opprettet: Math.floor(Date.now() / 1000) };
+      if (b.egen) Object.assign(this.data, { egen: true, autoLegg: false });
       await this.lagre();
       return json(this.oversikt(b.eier));
     }
@@ -2063,6 +2273,7 @@ export class Sted extends DurableObject {
     }
     if (sti === "/admin-navn") {
       if (!this.data) return feil(404, "ukjent sted");
+      if (this.data.egen) return feil(400, "«Uten hjem» kan ikke få nytt navn");
       const n = String(b.navn || "").trim().slice(0, 60);
       if (!n) return feil(400, "navn mangler");
       this.data.navn = n; await this.lagre();
@@ -2070,8 +2281,15 @@ export class Sted extends DurableObject {
     }
     if (sti === "/admin-fjern-enhet") { if (!this.data) return feil(404, "ukjent sted"); return this.fjernEnhet(String(b.id || "")); }
     if (sti === "/admin-slett") { if (!this.data) return feil(404, "ukjent sted"); return this.slett(); }
-    if (sti === "/admin-endre") { if (!this.data) return feil(404, "ukjent sted"); return this.medlemEndring(b, null); }
+    if (sti === "/admin-endre") {
+      if (!this.data) return feil(404, "ukjent sted");
+      if (this.data.egen && (b.leggTil || b.eier)) return feil(400, "«Uten hjem» kan ikke deles");
+      return this.medlemEndring(b, null);
+    }
     if (sti === "/kobl") return this.kobl(b);
+    if (sti === "/kode") { if (!this.data) return feil(404, "ukjent sted"); return this.nyKode(); }
+    if (sti === "/familie") { if (!this.data) return feil(404, "ukjent sted"); return this.familieEndring(b); }
+    if (sti === "/flytt") { if (!this.data) return feil(404, "ukjent sted"); return this.flytt(b); }
     if (sti === "/eier") {
       const d = this.data;
       const id = req.headers.get("x-skjold-enhet");
@@ -2096,33 +2314,69 @@ export class Sted extends DurableObject {
       aktiv: this.velgAktiv(tilk),
       medlemmer: d.medlemmer,
       autoLegg: d.autoLegg !== false,
+      egen: !!d.egen,
+      familie: (d.familie || []).includes(epost),
     };
   }
 
   medlemsliste() {
     const d = this.data;
-    return { eier: d.eier, medlemmer: d.medlemmer.map((e) => ({ epost: e, rolle: e === d.eier ? "eier" : "medlem" })) };
+    const fam = new Set(d.familie || []);
+    return { eier: d.eier, medlemmer: d.medlemmer.map((e) => ({ epost: e, rolle: e === d.eier ? "eier" : "medlem", ...(fam.has(e) ? { familie: true } : {}) })) };
   }
 
   /** leggTil / fjern / eier (overfør til et medlem; legges til hvis det ikke er medlem). epost = den som gjør det (null = Valhalla). */
   async medlemEndring(b, epost) {
     const d = this.data, lagtTil = [], fjernet = [];
     const add = (e) => { if (e && !d.medlemmer.includes(e)) { d.medlemmer.push(e); lagtTil.push(e); } };
-    if (b.leggTil) add(String(b.leggTil).toLowerCase());
+    // familie-merket fjernes når noen deler for hånd: da er tilgangen ikke lenger bare fra familien
+    const avmerk = (e) => { if (d.familie) d.familie = d.familie.filter((x) => x !== e); };
+    if (b.leggTil) { const e = String(b.leggTil).toLowerCase(); add(e); avmerk(e); }
     if (b.fjern) {
       const f = String(b.fjern).toLowerCase();
       if (f === d.eier) return feil(400, "eieren kan ikke fjernes");
       if (d.medlemmer.includes(f)) { d.medlemmer = d.medlemmer.filter((x) => x !== f); fjernet.push(f); }
+      avmerk(f);
     }
     if (b.eier) {
       const ny = String(b.eier).toLowerCase();
       if (!/^[^@\s]{1,64}@[^@\s]{1,190}\.[a-z]{2,}$/i.test(ny)) return feil(400, "ugyldig e-postadresse");
       add(ny);
+      avmerk(ny);
       d.eier = ny;
     }
     await this.lagre();
     return json({ id: d.id, navn: d.navn, eier: d.eier, medlemmer: d.medlemmer, lagtTil, fjernet, liste: this.medlemsliste().medlemmer,
       rolle: epost ? (d.eier === epost ? "eier" : d.medlemmer.includes(epost) ? "medlem" : "ingen") : "valhalla" });
+  }
+
+  /** Familien: leggTil / fjern (lister). Bare tilganger merket «familie» fjernes. «Uten hjem» deles aldri. */
+  async familieEndring(b) {
+    const d = this.data, lagtTil = [], fjernet = [];
+    if (!d.egen) {
+      d.familie = d.familie || [];
+      for (const x of (b.leggTil || []).map((e) => String(e).toLowerCase())) {
+        if (x === d.eier || d.medlemmer.includes(x) || d.medlemmer.length >= 20) continue;
+        d.medlemmer.push(x); d.familie.push(x); lagtTil.push(x);
+      }
+      for (const x of (b.fjern || []).map((e) => String(e).toLowerCase())) {
+        if (!d.familie.includes(x)) continue;
+        d.familie = d.familie.filter((y) => y !== x);
+        if (x !== d.eier) { d.medlemmer = d.medlemmer.filter((y) => y !== x); fjernet.push(x); }
+      }
+      if (lagtTil.length || fjernet.length) await this.lagre();
+    }
+    return json({ id: d.id, navn: d.navn, eier: d.eier, medlemmer: d.medlemmer, lagtTil, fjernet });
+  }
+
+  /** Flytt: send koden til målstedet over enhetens WebSocket, og fjern enheten her. 409 hvis den ikke er på nett. */
+  async flytt(b) {
+    const d = this.data, id = String(b.id || "");
+    if (!d.enheter.some((e) => e.id === id)) return feil(404, "ukjent enhet");
+    if (b.sjekk) return this.tilkoblet().has(id) ? json({ ok: true }) : feil(409, "enheten er ikke på nett");
+    const ws = this.tilkoblet().get(id);
+    if (!ws || !this.send(ws, { t: "flytt", kode: String(b.kode || ""), stedNavn: String(b.stedNavn || "") })) return feil(409, "enheten er ikke på nett");
+    return this.fjernEnhet(id, { kode: 4005, grunn: "flyttet" });
   }
 
   enhetsliste() {
@@ -2295,7 +2549,7 @@ export class Sted extends DurableObject {
     }
   }
 
-  async fjernEnhet(id) {
+  async fjernEnhet(id, { kode = 4001, grunn = "fjernet fra stedet" } = {}) {
     const d = this.data;
     if (!d.enheter.some((e) => e.id === id)) return feil(404, "ukjent enhet");
     d.enheter = d.enheter.filter((e) => e.id !== id);
@@ -2307,7 +2561,7 @@ export class Sted extends DurableObject {
     for (const ws of this.ctx.getWebSockets(id)) {
       lukket = ws;
       try {
-        ws.close(4001, "fjernet fra stedet");
+        ws.close(kode, grunn);
       } catch {}
     }
     this.avbrytFor(id);
@@ -2767,6 +3021,44 @@ export class Delinger extends DurableObject {
 const LOGG_MAKS = 20000;   // hendelser som beholdes i Valhalla-loggen
 /** Hendelser som teller som sikkerhetsavvik (feilede forsøk) i Valhalla. */
 const AVVIK = new Set(["bekreft_feil", "sperret_forsok", "vern_sperret", "passord_feil", "passkey_inn_feil", "passkey_avvist", "oidc_token_gjenbrukt", "godkjenn_grense"]);
+// ---------- Familie (i registeret): «fam:<id>» → familien, «famk:<epost>» → familie-id ----------
+const FAMILIE_MAKS = 12;
+async function familieRegister(st, sti, b, naa) {
+  const e = String(b.epost || "").toLowerCase();
+  const hent = async (id) => (id ? (await st.get("fam:" + id)) || null : null);
+  if (sti === "/hent") return json({ familie: await hent(await st.get("famk:" + e)) });
+  if (sti === "/lag") {
+    if (await st.get("famk:" + e)) return feil(409, "du er allerede med i en familie");
+    const f = { id: "fa_" + tilfeldig(10, "abcdefghijklmnopqrstuvwxyz234567"), navn: String(b.navn || ""), eier: e, opprettet: naa, medlemmer: [{ epost: e, rolle: "eier", lagtTil: naa }] };
+    await st.put({ ["fam:" + f.id]: f, ["famk:" + e]: f.id });
+    return json({ familie: f }, 201);
+  }
+  const f = await hent(String(b.id || ""));
+  if (!f) return feil(404, "ukjent familie");
+  if (sti === "/navn") { f.navn = String(b.navn || ""); await st.put("fam:" + f.id, f); return json({ familie: f }); }
+  if (sti === "/legg") {
+    const har = await st.get("famk:" + e);
+    if (har === f.id) return feil(409, "personen er allerede med i familien");
+    if (har) return feil(409, "personen er med i en annen familie");
+    if (f.medlemmer.length >= FAMILIE_MAKS) return feil(400, "en familie kan ha høyst " + FAMILIE_MAKS + " medlemmer");
+    f.medlemmer.push({ epost: e, rolle: "medlem", lagtTil: naa });
+    await st.put({ ["fam:" + f.id]: f, ["famk:" + e]: f.id });
+    return json({ familie: f }, 201);
+  }
+  if (sti === "/fjern") {
+    if (!f.medlemmer.some((m) => m.epost === e)) return feil(404, "personen er ikke med i familien");
+    f.medlemmer = f.medlemmer.filter((m) => m.epost !== e);
+    await st.put("fam:" + f.id, f);
+    await st.delete("famk:" + e);
+    return json({ familie: f });
+  }
+  if (sti === "/slett") {
+    await st.delete(["fam:" + f.id, ...f.medlemmer.map((m) => "famk:" + m.epost)]);
+    return json({ familie: f });
+  }
+  return feil(404, "finnes ikke");
+}
+
 export class Register extends DurableObject {
   async fetch(req) {
     const sti = new URL(req.url).pathname.slice(2);
@@ -2780,6 +3072,7 @@ export class Register extends DurableObject {
       if (naa - (k.sist || 0) > 300) { k.sist = naa; await st.put("k:" + e, k); }   // «sist sett», høyst hvert 5. minutt
       return json(k);
     }
+    if (sti.startsWith("/familie/")) return familieRegister(st, sti.slice(8), b, naa);
     if (sti === "/bruker-les") {   // som /bruker, men uten å lage eller endre noe
       const k = await st.get("k:" + String(b.epost || "").toLowerCase());
       return json(k || { finnes: false, sperret: false, admin: false });
