@@ -439,9 +439,10 @@ struct SKProgressSteps: View {
     let step: Int
     var count = 4
     var body: some View {
-        // 5-column grid with 4 bars, as in the design
+        // grid with one empty column after the bars (5 columns and 4 bars in the design)
         GeometryReader { g in
-            let w = (g.size.width - 4 * 4) / 5
+            let cols = CGFloat(count + 1)
+            let w = max(0, (g.size.width - 4 * (cols - 1)) / cols)
             HStack(spacing: 4) {
                 ForEach(0..<count, id: \.self) { i in
                     RoundedRectangle(cornerRadius: 2).fill(i <= step ? Color.accent : Color.dots).frame(width: w, height: 3)

@@ -91,7 +91,7 @@ Disse utfyller tabellene over; ingen stier eller meldingstyper er endret.
   20. s; skyen sender også `ping` hvert 30. s og kobler fra etter 45 s uten livstegn. Enheten kobler til på nytt etter
   60 s uten melding fra skyen, med pause 2 → 60 s.
 - **WebSocket-lukkekoder fra skyen**: 4000 ingen ping, 4001 enheten fjernet, 4002 sted slettet, 4003 ny nøkkel,
-  4004 ny tilkobling for samme id.
+  4004 ny tilkobling for samme id, 4005 enheten er flyttet (etter `flytt`).
 - **`/api/sky`** (enheten) svarer også `url`, `id` og `feil` (siste tilkoblingsfeil). `POST {kode, url?}` – `url`
   overstyrer `KI_AMP_SKY_URL` (test). `/api/status` har `sky: {koblet, sted, erAktivHoved}`.
 
@@ -112,3 +112,13 @@ Målet er at en enhet som først er med i et sted, alltid kan nås fra `https://
 - Slå av per sted: `PATCH /api/hjem/steder/{sted} {"autoLegg": false}` (bryteren «Legg til nye enheter automatisk» i
   web-UI-et). `GET …/steder` har feltet `autoLegg`. Slå av på én enhet: `KI_AMP_SKY_AUTO=0`.
 - Koden går ukryptert over LAN-et fra hovedenheten til enheten. Den virker én gang og i ti minutter.
+
+## «Uten hjem», flytting og familie
+Se [HJEM-FAMILIE-KONTRAKT.md](HJEM-FAMILIE-KONTRAKT.md) for hele avtalen. Kort:
+- Hver konto har et skjult sted «Uten hjem» (`egen: true`) for enheter uten hjem. `GET /api/hjem/uten-hjem` viser det;
+  `GET /api/hjem/steder` tar det med bare når det har enheter.
+- `POST /api/hjem/kobl-ny {sted?}` gir en koblingskode, til «Uten hjem» som standard.
+- `POST …/steder/{sted}/enheter/{id}/flytt {til}` sender `{"t":"flytt","kode","stedNavn"}` til enheten, som kobler
+  seg til målet med `/enhet/kobl`. Enheten må være på nett (ellers 409).
+- Familie (`/api/hjem/familie`): alle i familien deler alle hjemmene sine, også nye. Tilgang fra familien er merket
+  `familie` i stedet og fjernes når noen går ut; det som er delt for hånd, blir. Familiene ligger i `Register`.
