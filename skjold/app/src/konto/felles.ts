@@ -12,7 +12,7 @@ export const S = {
   // Samme mål som .k-knapp i konto.css. Nye sider bruker klassene (class="k-knapp" / "k-knapp gull").
   knapp: 'height:38px;padding:0 16px;border-radius:19px;border:1px solid var(--kant);background:#19191b;cursor:pointer;font-size:13.5px;font-weight:600',
   gull: 'height:38px;padding:0 18px;border-radius:19px;border:1px solid var(--gull);background:var(--gull);color:#0b0b0c;cursor:pointer;font-size:13.5px;font-weight:600',
-  felt: 'height:42px;border-radius:12px;border:1px solid var(--kant);background:#101011;padding:0 14px;font-size:15px;width:100%',
+  felt: 'height:48px;border-radius:14px;border:1px solid var(--kant);background:#0f0f10;padding:0 16px;font-size:15px;width:100%;box-sizing:border-box',
   rad: 'display:flex;align-items:center;gap:14px;padding:14px 0;border-top:1px solid #1d1d1f',
   liten: 'font-size:12.5px;color:var(--demp);line-height:1.45'
 };

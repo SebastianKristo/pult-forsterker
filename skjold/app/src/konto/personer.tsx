@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { kall, S, visMelding } from './felles';
 import { Avatar } from './nye';
-import { Kort, Pille, Prikkmeny, Sidehode, Sok, Statuser, Statuskort, Tabell, Td, Tr } from './ui';
+import { IK, Kort, Pille, Prikkmeny, Sidehode, Sok, Statuser, Statuskort, Tabell, Td, Tr } from './ui';
 
 interface Person { epost: string; navn: string; servere: { id: string; name: string; kind: string; rolle: string; kvote?: number | null }[]; steder: { id: string; navn: string }[]; invitert: { laget: number; utloper: number } | null }
 interface Svar { personer: Person[]; servere: { id: string; name: string; kind: string; kvote: boolean }[]; steder: { id: string; navn: string }[]; post: boolean }
@@ -46,8 +46,11 @@ function Valg({ pa, tekst, under, endre }: { pa: boolean; tekst: string; under?:
     </label>);
 }
 
-function Inviter({ d, ferdig, person }: { d: Svar; ferdig: (ok: boolean) => void; person?: Person }) {
-  const [epost, setEpost] = useState(person?.epost ?? ''), [melding, setMelding] = useState('');
+function Inviter({ d, ferdig, person, velg }: { d: Svar; ferdig: (ok: boolean) => void; person?: Person; velg?: (p: Person) => void }) {
+  const [epost, setEpost] = useState(person?.epost ?? ''), [melding, setMelding] = useState(''), [fokus, setFokus] = useState(false);
+  // Brukerne du alt deler med, som forslag i feltet. Velger du en, åpnes tilgangen deres i stedet for en ny invitasjon.
+  const q = epost.trim().toLowerCase();
+  const forslag = d.personer.filter((p) => !q || p.epost.toLowerCase().includes(q) || (p.navn || '').toLowerCase().includes(q)).slice(0, 6);
   const [sv, setSv] = useState<Record<string, Tilgang>>(() => Object.fromEntries((person?.servere ?? []).map((x) => [x.id, { rolle: x.rolle === 'admin' ? 'admin' : 'medlem', kvote: x.kvote }])));
   const [st, setSt] = useState<Record<string, boolean>>(() => Object.fromEntries((person?.steder ?? []).map((x) => [x.id, true])));
   const tg = (id: string): Tilgang => sv[id] ?? { rolle: 'av' };
@@ -81,7 +84,29 @@ function Inviter({ d, ferdig, person }: { d: Svar; ferdig: (ok: boolean) => void
         </> : <>
           <b style="font-size:20px">{person ? 'Tilgang for ' + (person.navn || person.epost) : 'Inviter person'}</b>
           <span style={S.liten}>{person ? person.epost + ' · Kryss av det personen skal ha. Det du tar bort, mister personen med en gang. Ingen e-post sendes.' : 'Velg hva personen skal få tilgang til. Skjold lager kontoen, deler alt og sender en invitasjon på e-post. Personen logger inn med passkey i alle Skjold-appene.'}</span>
-          {!person && <input value={epost} onInput={(e) => setEpost(e.currentTarget.value)} placeholder="E-postadressen til personen" type="email" autoFocus style={S.felt} />}
+          {!person && (
+            <label class="k-ikonfelt">
+              <span>E-post</span>
+              <div>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={IK.post} /></svg>
+                <input value={epost} onInput={(e) => setEpost(e.currentTarget.value)} onFocus={() => setFokus(true)} onBlur={() => setTimeout(() => setFokus(false), 150)}
+                  placeholder="Skriv e-post eller velg en bruker" type="email" inputMode="email" autoComplete="off" autoFocus style={S.felt}
+                  role="combobox" aria-expanded={fokus && forslag.length > 0} aria-controls="k-brukerforslag" />
+              </div>
+            </label>
+          )}
+          {!person && fokus && forslag.length > 0 && (
+            <div class="k-forslag" id="k-brukerforslag" role="listbox" aria-label="Brukere du deler med">
+              <span class="mono">BRUKERE DU DELER MED</span>
+              {forslag.map((p) => (
+                <button key={p.epost} role="option" onMouseDown={(e) => e.preventDefault()} onClick={() => { kjenn(); velg ? velg(p) : setEpost(p.epost); }}>
+                  <Avatar navn={p.navn || p.epost} px={34} ring={false} />
+                  <span class="k-forslag-tekst"><b>{p.navn || p.epost.split('@')[0]}</b><small>{p.epost}</small></span>
+                  <span class="k-forslag-hint">{p.invitert ? 'Invitert' : `${p.servere.length + p.steder.length} delt`} · Endre</span>
+                </button>
+              ))}
+            </div>
+          )}
           {d.servere.length > 0 && <>
             <b style="font-size:14px;margin-top:4px">Tjenester</b>
             {d.servere.map((s) => (
@@ -183,7 +208,7 @@ export function Personer({ start = false }: { start?: boolean }) {
       </Kort>
     </div>
       {endre && d && <Inviter d={d} person={endre} ferdig={(ok) => { setEndre(null); if (ok) void lastBegge(); }} />}
-      {inviter && d && <Inviter d={d} ferdig={(ok) => { setInviter(false); if (ok) void lastBegge(); }} />}
+      {inviter && d && <Inviter d={d} velg={(p) => { setInviter(false); setEndre(p); }} ferdig={(ok) => { setInviter(false); if (ok) void lastBegge(); }} />}
   </>);
 }
 
@@ -253,6 +278,6 @@ export function TilgangTabell({ endret, utenKnapp = false, inviter: inviterUte, 
       {!utenKnapp && <span style={S.liten}>Hak av for å dele med en gang. «Endre» velger rolle og lagringsgrense.</span>}
     </span>
     {endre && <Inviter d={d} person={endre} ferdig={(ok) => { setEndre(null); if (ok) { void last(); endret?.(); } }} />}
-    {inviter && <Inviter d={d} ferdig={(ok) => { lukk(); if (ok) { void last(); endret?.(); } }} />}
+    {inviter && <Inviter d={d} velg={(p) => { lukk(); setEndre(p); }} ferdig={(ok) => { lukk(); if (ok) { void last(); endret?.(); } }} />}
   </>);
 }
