@@ -81,9 +81,10 @@ EQ og innstillinger ligger fortsatt i `AppModel`. Avledede verdier for v4 (grupp
 | `Haptics.swift` | `Haptics.tap/thump/tick/bump/success/warning/error`. |
 | `IntroView.swift` | Intro-animasjonen (4,7 s) med CSS-nøkkelrammer gjenskapt i `TimelineView`. |
 | `WelcomeView.swift` | 01 Velkomst og `HeroCarousel`. |
-| `OnboardingView.swift` | 02–08 Oppsett: finn enhet (Bonjour og demokort), QR, Wi-Fi, rom, høyttalertest, programvare. |
+| `OnboardingView.swift` | 02–08 Oppsett: Logg inn på Skjold Cloud (`CloudLoginStep`, `ob = AppModel.obLogin`), finn enhet (Bonjour og demokort), QR, Wi-Fi, rom, høyttalertest, programvare, Velg hjem (`VelgHjemStep`, `ob = AppModel.obHjem`, bare med ekte enhet og innlogget). |
 | `QRScannerView.swift` | Kameraskanner med VisionKit `DataScannerViewController`. |
 | `Hjem.swift` | Skjold-hjem (`docs/SKJOLD_HJEM.md`): `HjemAPI` (skyens API, relé-URL-er, CF_Authorization-informasjonskapsel), `HjemSted`/`HjemEnhet`, `extension AppModel` (steder, `selectSted`, `velgEnhet`, `devices`), `StedPicker` (tittel «Hytta ▾» på Hjem/Rom), `HjemBadges`, Innstillinger → Steder (`StederSettingsView`) og → Skjold-hjem (`SkyDeviceView`, `/api/sky`), `HjemLoginView` (WKWebView). |
+| `HjemFamilie.swift` | Skjold Cloud (`docs/HJEM-FAMILIE-KONTRAKT.md`): oppsettstegene `CloudLoginStep` og `VelgHjemStep` (`POST /api/hjem/kobl-ny` → `/api/sky {kode}` på enheten), «Uten hjem» (`UtenHjemCard`), `FlyttMeny` (`…/enheter/{id}/flytt`), `DelHjemSheet` (deling med `inviter`, «Familie»-merke), `FamilieView` (Innstillinger → Familie). |
 | `SettingsView.swift` | 18–20 Innstillinger: kategorier per enhet, items, radiofavoritter, oppdatering/backup, standby-klokker (`ClockFace`), APPEN → valg av fanelinje. |
 
 ---
@@ -143,7 +144,9 @@ Alle handlinger går fortsatt gjennom `AppModel`. I demomodus sendes ingenting. 
 ## Skjold-hjem
 
 - Valgt sted (`stedId`, tom = Dette nettverket) bytter romlista til stedets enheter (`devices` i stedet for `known`). Hver enhet brukes direkte på LAN hvis `lan` svarer innen 1,5 s, ellers via relé `https://<sky>/api/hjem/steder/{sted}/enheter/{id}` – en full URL som `host`, så `Net.url`/`DeviceLink`/SSE virker uendret.
-- Innlogging: WKWebView mot skyen; `CF_Authorization` kopieres til `HTTPCookieStorage.shared` (og lagres i UserDefaults for gjenoppretting). ASWebAuthenticationSession deler ikke informasjonskapsler med appen og krever et callback-endepunkt i Workeren. Google-IdP blokkerer innebygde nettlesere – bruk engangskode i Access.
+- Innlogging: WKWebView mot skyen (`/inn`: passkey, passord eller e-postkode). `CF_Authorization` (Access), `__Host-skjold_id` og `skjold_okt` (Skjold-innloggingen) kopieres til `HTTPCookieStorage.shared` og lagres i UserDefaults for gjenoppretting. Vinduet lukkes når `GET /api/hjem/meg` godtar dem (med `tofaOk`).
+- «Uten hjem» (`egen: true`) vises aldri som et hjem: enhetene står med eget navn i stedsmenyen og under Innstillinger → Steder.
+- ASWebAuthenticationSession deler ikke informasjonskapsler med appen og krever et callback-endepunkt i Workeren. Google-IdP blokkerer innebygde nettlesere – bruk engangskode i Access.
 - 401 eller omdirigering til `*.cloudflareaccess.com` gir «Logg inn på Skjold-hjem».
 
 ## Må testes i Xcode
