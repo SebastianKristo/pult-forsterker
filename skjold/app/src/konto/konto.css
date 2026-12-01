@@ -43,7 +43,7 @@ button.ferdig { background: #16301f !important; border-color: #2e6b45 !important
 .cw-konto { align-items: center; justify-content: center; text-align: center; padding: 26px 18px; }
 .cw-hjem { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; }
 .cw-sted { display: flex; flex-direction: column; gap: 4px; min-height: 120px; padding: 14px 16px; border-radius: 16px; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.06); text-decoration: none; color: var(--tekst); transition: background .2s; }
-.cw-sted:hover, .cr:hover, .cw-adm:hover { background: rgba(255,255,255,.07); }
+.cw-sted:hover, .cr:hover { background: rgba(255,255,255,.07); }
 .cr-liste { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 4px 14px; }
 .cr { display: flex; align-items: center; gap: 12px; padding: 9px 8px; border-radius: 12px; text-decoration: none; color: var(--tekst); transition: background .2s; }
 .ca-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 22px 12px; max-width: 980px; margin: 0 auto; width: 100%; }
@@ -53,10 +53,87 @@ button.ferdig { background: #16301f !important; border-color: #2e6b45 !important
 .ca:hover .ca-ik { transform: translateY(-3px) scale(1.04); }
 .ca-n { font-size: 12.5px; text-align: center; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cloud-alle { max-width: 1180px; margin: 0 auto; padding: 20px 28px 30px; }
-.cw-admin { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
-.cw-adm { display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; border-radius: 16px; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.06); text-decoration: none; color: var(--tekst); text-align: left; cursor: pointer; font: inherit; }
-.cloud-pille { height: 38px; padding: 0 18px; border-radius: 19px; border: 1px solid rgba(255,255,255,.1); background: rgba(255,255,255,.06); color: var(--tekst); cursor: pointer; font-size: 13.5px; }
-@media (max-width: 900px) { .cw.span4, .cw.span8, .cw.span12, .cw-konto { grid-column: span 12 !important; } .cloud-top { padding: 14px 16px; flex-wrap: wrap; } .cloud-sok { order: 3; max-width: none; flex-basis: 100%; } .cloud-grid { padding: 10px 16px 20px; gap: 14px; } }
+/* Flisene i nedre del: flat bakgrunn (passer med tabellene), tett hode med «?» og handlinger til høyre */
+.cw-t { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.cw-tn { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.cw-tn b { font-size: 15.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cw-u { font-size: 12.5px; color: var(--demp); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cw-handl { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.cw.flat { --tt-bg: #151517; background: #151517; box-shadow: none; border-color: var(--kant); overflow: visible; }
+.cw.flat .cw-h { background: none; border-bottom: none; padding: 16px 20px 4px; }
+.cw.flat .cw-b { padding: 8px 20px 16px; }
+.cw.flat .cw-ik { width: 30px; height: 30px; border-radius: 9px; }
+.k-knapp.pa { background: #26262a; border-color: #3a3a3e; }
+
+/* Koblede servere */
+.cs-logo { width: 34px; height: 34px; border-radius: 10px; background: #141415; }
+.cs-adr { font-size: 13px; color: var(--tekst); text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: 'IBM Plex Mono', monospace; font-size: 12.5px; }
+a.cs-adr:hover { color: var(--gull); text-decoration: underline; text-underline-offset: 3px; }
+.cs-adr.demp { color: var(--demp); font-family: Sora, sans-serif; font-size: 12.5px; }
+.cs-av { display: flex; align-items: center; }
+.cs-av-i { display: flex; border: 2px solid #151517; border-radius: 50%; margin-left: -7px; }
+.cs-av-i:first-child { margin-left: 0; }
+.cs-pluss { width: 28px; height: 28px; align-items: center; justify-content: center; background: #26262a; color: var(--demp); font: 500 10.5px 'IBM Plex Mono', monospace; }
+
+/* Koble servere automatisk */
+.cs-ny { display: flex; gap: 8px; align-items: center; max-width: 520px; margin-bottom: 6px; }
+.cs-ny .k-felt { flex: 1; height: 36px; }
+.cs-ny .k-knapp { flex-shrink: 0; }
+.cs-nokkel { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; margin: 6px 0 10px; border-radius: 14px; background: #1c170d; border: 1px solid #5a4420; }
+.cs-nokkel-t { display: flex; flex-direction: column; gap: 2px; font-size: 14px; }
+.cs-nokkel-t span, .cs-nokkel-h { font-size: 12.5px; color: var(--demp); line-height: 1.5; }
+.cs-nokkel-h b { color: var(--tekst); font-weight: 600; }
+.cs-kode { flex: 1; min-width: 200px; padding: 9px 12px; border-radius: 10px; background: #0b0b0c; border: 1px solid var(--kant); font: 12.5px 'IBM Plex Mono', monospace; word-break: break-all; user-select: all; }
+.cs-vis { align-self: flex-start; margin-top: 6px; height: 30px; font-size: 12.5px; }
+
+/* Administrasjon: små fliser med logo, navn og én linje */
+.cs-admin { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
+.cs-adm { display: flex; align-items: center; gap: 11px; padding: 10px 12px; border-radius: 14px; background: rgba(255,255,255,.03); border: 1px solid var(--linje); text-decoration: none; color: var(--tekst); text-align: left; cursor: pointer; font: inherit; min-width: 0; transition: background .2s, border-color .2s; }
+.cs-adm:hover { background: rgba(255,255,255,.06); border-color: var(--kant); filter: none; }
+.cs-adm .k-logo { width: 34px; height: 34px; border-radius: 10px; }
+.cs-adm .k-navn { flex: 1; }
+.cs-adm .k-navn b { font-size: 13.5px; }
+.cs-adm .k-navn span { font-size: 12px; }
+.cs-adm.mangler .k-logo { opacity: .55; }
+.cs-adm-p { color: var(--demp); font-size: 15px; flex-shrink: 0; }
+.cs-adm.mangler .cs-adm-p { width: 22px; height: 22px; border-radius: 11px; border: 1px solid var(--kant); display: flex; align-items: center; justify-content: center; font-size: 14px; }
+
+/* «Hvem har tilgang til hva»: logo og navn over hver kolonne, diskret rulling når det ikke er plass */
+.k-rull { overflow-x: auto; margin: 0 -4px; padding-bottom: 2px; scrollbar-width: thin; scrollbar-color: #2c2c30 transparent; }
+.k-rull::-webkit-scrollbar { height: 6px; }
+.k-rull::-webkit-scrollbar-track { background: transparent; }
+.k-rull::-webkit-scrollbar-thumb { background: #2c2c30; border-radius: 3px; }
+.k-tilgang { border-collapse: collapse; width: 100%; min-width: max-content; font-size: 13.5px; }
+.k-tt-p { position: sticky; left: 0; z-index: 1; background: var(--tt-bg, var(--kort)); }
+th.k-tt-p { text-align: left; vertical-align: bottom; padding: 2px 8px 10px 4px; font: 500 12px Sora, sans-serif; color: var(--demp); }
+.k-tt-k { min-width: 62px; max-width: 96px; padding: 2px 4px 10px; vertical-align: top; font-weight: 400; }
+.k-tt-k img, .k-tt-k i { display: block; width: 26px; height: 26px; border-radius: 8px; margin: 0 auto 6px; object-fit: cover; background: #141415; }
+.k-tt-k span { display: block; font-size: 12.5px; font-weight: 600; color: var(--tekst); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.k-tilgang .k-pille { height: 17px; padding: 0 6px; font-size: 9.5px; }
+.k-tilgang td .k-navn { max-width: 210px; }
+.k-tt-k span.u { font-size: 11px; font-weight: 400; color: var(--demp); }
+@media (max-width: 900px) {
+  .cw .cs-srv .k-tr { grid-template-columns: minmax(0, 1fr) auto 32px; gap: 4px 10px; }
+  .cw .cs-srv .k-tr > .k-td:nth-child(1) { grid-column: 1; grid-row: 1; }
+  .cw .cs-srv .k-tr > .k-td:nth-child(2) { grid-column: 1; grid-row: 2; padding-left: 45px; font-size: 12px; }
+  .cw .cs-srv .k-tr > .k-td:nth-child(3) { grid-column: 2 / 4; grid-row: 2; padding-left: 0; justify-content: flex-end; }
+  .cw .cs-srv .k-tr > .k-td:nth-child(4) { grid-column: 2; grid-row: 1; padding-left: 0; }
+  .cw .cs-srv .k-tr > .k-td:nth-child(5) { grid-column: 3; grid-row: 1; padding-left: 0; }
+  .cw .cs-srv .k-tr > .k-td::before { display: none; }
+  .cw .cs-srv .cs-adr.demp { font-size: 12px; }
+  .cw-t { min-width: 210px; }
+  .cw .cs-nok .k-tr { grid-template-columns: repeat(3, minmax(0, 1fr)) 32px; gap: 8px 10px; }
+  .cw .cs-nok .k-tr > .k-td:nth-child(1) { grid-column: 1 / 4; grid-row: 1; }
+  .cw .cs-nok .k-tr > .k-td:nth-child(n+2):nth-child(-n+4) { grid-row: 2; padding-left: 0; flex-direction: column; align-items: flex-start; gap: 1px; font-size: 12.5px; }
+  .cw .cs-nok .k-tr > .k-td:nth-child(2) { grid-column: 1; padding-left: 50px; }
+  .cw .cs-nok .k-tr > .k-td:nth-child(3) { grid-column: 2; }
+  .cw .cs-nok .k-tr > .k-td:nth-child(4) { grid-column: 3; }
+  .cw .cs-nok .k-tr > .k-td:nth-child(n+2):nth-child(-n+4)::before { width: auto; font-size: 11px; }
+  .cw .cs-nok .k-tr > .k-td:nth-child(5) { grid-column: 4; grid-row: 1; }
+  .k-tilgang td .k-navn { max-width: 116px; }
+  .k-tilgang td .k-navn span { display: none; }
+}
+@media (max-width: 900px) { .cw.span4, .cw.span8, .cw.span12, .cw-konto { grid-column: span 12 !important; } .cw-h { flex-wrap: wrap; } .cw.flat .cw-h { padding: 14px 16px 4px; } .cw.flat .cw-b { padding: 8px 16px 14px; } .cs-admin { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); } .cloud-top { padding: 14px 16px; flex-wrap: wrap; } .cloud-sok { order: 3; max-width: none; flex-basis: 100%; } .cloud-grid { padding: 10px 16px 20px; gap: 14px; } }
 
 /* ---------- Konto: felles byggeklosser (ui.tsx), samme mønster som Administrasjon i Skjold Drive ---------- */
 :root { --flate: #101011; --flate2: #19191b; --linje: #1f1f22; --rod2: #ff9a8a; }
@@ -207,9 +284,6 @@ button.k-stat:not(:disabled):active { transform: scale(.98); }
   .k-rad-u { padding-left: 0; }
 }
 @media (max-width: 420px) { .k-statuser { gap: 8px; } }
-.k-tt { padding: 2px 8px 8px; font: 500 10.5px 'IBM Plex Mono', monospace; letter-spacing: .12em; color: var(--demp); text-transform: uppercase; }
-.k-tt span { color: var(--tekst); }
-.k-tt span + span { color: var(--demp); font-size: 11px; }
 .k-stat-e i { flex-shrink: 0; }
 .k-stat-e { white-space: nowrap; overflow: hidden; }
 .k-rad-n b { min-width: 0; }
