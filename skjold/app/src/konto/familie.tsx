@@ -4,6 +4,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { kall, S, visMelding } from './felles';
 import { Avatar } from './nye';
+import { Brukerforslag, filtrer, glemKjente, useKjente } from './brukere';
 import { IK, Kort, Logo as Flis, Pille, Prikkmeny, Rad, Sidehode, Statuser, Statuskort } from './ui';
 
 export interface FamilieMedlem { epost: string; navn: string; rolle: 'eier' | 'medlem'; bilde?: string }
@@ -22,6 +23,8 @@ export async function hentFamilie(): Promise<Familie | null> {
 export function FamilieSide({ meg, endret, gaa }: { meg: string; endret: () => void; gaa: (side: string) => void }) {
   const [f, setF] = useState<Familie | null | undefined>(undefined);
   const [navn, setNavn] = useState(''), [epost, setEpost] = useState(''), [opptatt, setOpptatt] = useState(false), [nyttNavn, setNyttNavn] = useState<string | null>(null);
+  // Eksisterende brukere (de du deler med) som forslag i feltet for nye medlemmer.
+  const kjente = useKjente(); const [fokus, setFokus] = useState(false);
   const last = async () => { try { setF(await hentFamilie()); } catch (e) { visMelding((e as Error).message); setF(null); } };
   useEffect(() => { void last(); }, []);
   const gjor = async (fn: () => Promise<{ familie?: Familie | null } | unknown>, ok: string, hjemEndret = true) => {
@@ -71,7 +74,8 @@ export function FamilieSide({ meg, endret, gaa }: { meg: string; endret: () => v
     </div>);
 
   const eier = f.rolle === 'eier', fullt = f.medlemmer.length >= MAKS_FAMILIE;
-  const leggTil = async () => { const e = epost.trim(); if (!gyldig(e)) return; if (await gjor(() => kall('POST', '/api/hjem/familie/medlemmer', { epost: e }), e + ' er lagt til')) setEpost(''); };
+  const leggTil = async (hvem = epost) => { const e = hvem.trim(); if (!gyldig(e)) return; if (await gjor(() => kall('POST', '/api/hjem/familie/medlemmer', { epost: e }), e + ' er lagt til')) { setEpost(''); glemKjente(); } };
+  const forslag = filtrer(kjente, epost, f.medlemmer.map((m) => m.epost));
   return (
     <div class="inn k-side">
       <Sidehode tittel={f.navn} under={eier ? 'Du eier familien. Alle her deler hjemmene sine med hverandre.' : 'Du er med i familien. Alle her deler hjemmene sine med hverandre.'}>
@@ -96,9 +100,15 @@ export function FamilieSide({ meg, endret, gaa }: { meg: string; endret: () => v
                 </Rad>))}
             </div>
             {eier && (fullt ? <span class="k-fot">Familien er full ({MAKS_FAMILIE} personer).</span> : (
-              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
-                <input type="email" value={epost} onInput={(e) => setEpost(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Enter') void leggTil(); }} placeholder="navn@eksempel.no" class="k-felt" style="flex:1;min-width:200px" autoCapitalize="off" spellcheck={false} data-testid="familie-epost" />
-                <button disabled={opptatt || !gyldig(epost)} onClick={() => void leggTil()} class="k-knapp gull">Legg til</button>
+              <div style="display:flex;flex-direction:column;gap:10px;margin-top:10px">
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <input type="email" value={epost} onInput={(e) => setEpost(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Enter') void leggTil(); }}
+                    onFocus={() => setFokus(true)} onBlur={() => setTimeout(() => setFokus(false), 150)}
+                    placeholder={kjente.length ? 'Skriv e-post eller velg en bruker' : 'navn@eksempel.no'} class="k-felt" style="flex:1;min-width:200px" autoCapitalize="off" spellcheck={false} data-testid="familie-epost"
+                    role="combobox" aria-expanded={fokus && forslag.length > 0} aria-controls="familie-forslag" />
+                  <button disabled={opptatt || !gyldig(epost)} onClick={() => void leggTil()} class="k-knapp gull">Legg til</button>
+                </div>
+                {fokus && <Brukerforslag id="familie-forslag" forslag={forslag} velg={(p) => void leggTil(p.epost)} hint={() => '+ Legg til'} />}
               </div>))}
             {eier && !fullt && <span class="k-fot">Personen legges rett til og får en e-post. Har hen ikke konto, lager hen den med samme e-postadresse.</span>}
           </Kort>
