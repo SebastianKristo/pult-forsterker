@@ -298,3 +298,15 @@ button.k-stat:not(:disabled):active { transform: scale(.98); }
 @media (max-width: 860px) { .k-kort-h .k-handl { flex-shrink: 1; min-width: 0; } .k-kort-h .k-handl .k-knapp { flex-shrink: 0; } }
 .k-sok { min-width: 0; }
 @media (max-width: 860px) { .oppsett { padding: 16px 16px 48px !important; gap: 18px !important; } .meny { margin: 0 -16px; } .k-topp { padding-left: 16px !important; padding-right: 16px !important; } }
+
+/* Familie: hero, avatarstabel og lenkekortet (Hjem-siden og dashbordet) */
+.fam-hero { display: flex; align-items: center; gap: 18px; padding: 16px; border-radius: 16px; background: radial-gradient(120% 100% at 100% 0%, rgba(240,196,106,.12), transparent 60%), #101011; border: 1px solid #3a2e17; }
+.fam-ring { position: relative; width: 64px; height: 64px; flex-shrink: 0; }
+.fam-ring i { position: absolute; width: 28px; height: 28px; border-radius: 50%; border: 3px solid #101011; }
+.fam-ring i:nth-child(1) { left: 18px; top: 0; } .fam-ring i:nth-child(2) { left: 0; top: 18px; } .fam-ring i:nth-child(3) { right: 0; top: 18px; } .fam-ring i:nth-child(4) { left: 18px; bottom: 0; }
+.fam-kort { display: flex; align-items: center; gap: 14px; width: 100%; padding: 14px 16px; border-radius: 16px; border: 1px solid #3a2e17; background: linear-gradient(135deg, #1c170d, #141415 65%); cursor: pointer; text-align: left; }
+.fam-stabel { display: flex; flex-shrink: 0; }
+.fam-stabel > span { display: flex; border-radius: 50%; box-shadow: 0 0 0 2px #17140e; }
+.fam-stabel > span + span { margin-left: -9px; }
+.fam-tom { width: 36px; height: 36px; border-radius: 50% !important; border: 1px dashed #5a4420; color: var(--gull); align-items: center; justify-content: center; box-shadow: none !important; }
+@media (hover: hover) { .fam-kort:hover { border-color: #5a4420; } }

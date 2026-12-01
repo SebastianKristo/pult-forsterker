@@ -7,6 +7,7 @@ import { TilgangTabell } from './personer';
 import { Avatar } from './nye';
 import { Felt, Hjelp, Kort, Logo, Pille, Prikkmeny, Rad, Sidehode, Tabell, Td, Tr } from './ui';
 import type { Tone } from './ui';
+import { FamilieKort, type Familie } from './familie';
 
 export interface Tjeneste { id: string; navn: string; url: string; type: string; notat: string; sted: string; server?: boolean; deltAv?: string }
 interface Medlem { epost: string; navn: string; bilde: string; rolle: 'owner' | 'admin' | 'member'; lagtTil: number }
@@ -457,7 +458,7 @@ function StatusRad({ t, skjold }: { t: Tjeneste; skjold: boolean }) {
     </a>);
 }
 
-export function CloudDashbord({ konto, steder, admin, tilKonto }: { konto: CloudKonto; steder: StedKort[]; admin: boolean; tilKonto: (side: string) => void }) {
+export function CloudDashbord({ konto, steder, familie, utenHjem = 0, admin, tilKonto }: { konto: CloudKonto; steder: StedKort[]; familie?: Familie | null; utenHjem?: number; admin: boolean; tilKonto: (side: string) => void }) {
   const [liste, setListe] = useState<Tjeneste[] | null>(null), [apper, setApper] = useState<Klient[]>([]);
   const [skjema, setSkjema] = useState<Tjeneste | null>(null), [sok, setSok] = useState(''), [alle, setAlle] = useState(false), [rediger, setRediger] = useState(false);
   const [servere, setServere] = useState<Server[]>([]), [deler, setDeler] = useState<Server | null>(null), [inviter, setInviter] = useState(false);
@@ -559,8 +560,15 @@ export function CloudDashbord({ konto, steder, admin, tilKonto }: { konto: Cloud
                   <span style={S.liten}>{s.rolle === 'eier' ? 'Du eier' : 'Delt med deg'}</span>
                   <span style="font-size:26px;font-weight:600;margin-top:auto">{s.online}<span style="font-size:14px;color:var(--demp);font-weight:400"> / {s.enheter} enheter</span></span>
                 </a>))}
-              {!steder.length && <span style={S.liten}>Ingen hjem ennå. <a href="/konto/?side=deling">Lag et hjem</a></span>}
+              {utenHjem > 0 && (
+                <a href="/konto/?side=deling" class="cw-sted" style="border-style:dashed">
+                  <span style="display:flex;align-items:center;gap:8px"><i style="width:8px;height:8px;border-radius:4px;border:1px solid #6b6b70" /><b>Uten hjem</b></span>
+                  <span style={S.liten}>Ikke lagt i et hjem ennå</span>
+                  <span style="font-size:26px;font-weight:600;margin-top:auto">{utenHjem}<span style="font-size:14px;color:var(--demp);font-weight:400"> {utenHjem === 1 ? 'enhet' : 'enheter'}</span></span>
+                </a>)}
+              {!steder.length && !utenHjem && <span style={S.liten}>Ingen hjem ennå. <a href="/konto/?side=deling">Lag et hjem</a></span>}
             </div>
+            {familie !== undefined && <div style="margin-top:12px"><FamilieKort f={familie} gaa={() => tilKonto('familie')} /></div>}
           </Widget>
 
           <Widget kl="span4" tittel="Apper" ik={IK.grid} lenke={['Alle', () => setAlle(true)]}>
