@@ -519,6 +519,7 @@ export function CloudDashbord({ konto, steder, familie, utenHjem = 0, admin, til
   const stack = navngitt('skjold stack') || navngitt('labdeck');
   const drive = navngitt('skjold drive') || forst('filer');
   const kontor = navngitt('skjold kontor');
+  const lab = navngitt('skjold lab') || navngitt('skjoldlab'), kalender = navngitt('kalender') || forst('kalender'), glimt = navngitt('glimt') || forst('ki');
   const navn = konto.navn || konto.epost.split('@')[0] || '';
   const enheter = steder.reduce((a, x) => a + (x.enheter || 0), 0), paNett = steder.reduce((a, x) => a + (x.online || 0), 0);
   const IK = {
@@ -538,12 +539,15 @@ export function CloudDashbord({ konto, steder, familie, utenHjem = 0, admin, til
     ...(stack ? [{ navn: 'Stack', href: stack.url, farge: '#e8c46a', ik: IK.grid, ny: true, logo: 'stack' }] : []),
     ...(skriv ? [{ navn: 'Skriv', href: skriv.url, farge: '#7a8cff', ik: TYPER.dokumenter!.ik, ny: true, logo: 'skriv' }] : []),
     ...(notat ? [{ navn: 'Notat', href: notat.url, farge: '#5fb3a1', ik: 'M5 4h14v16H5zM8 8h8M8 12h8M8 16h5', ny: true, logo: 'notat' }] : []),
+    ...(lab ? [{ navn: 'Skjold Lab', href: lab.url, farge: '#8a8a86', ik: IK.grid, ny: true, logo: 'lab' }] : []),
+    ...(kalender ? [{ navn: 'Kalender', href: kalender.url, farge: '#e05a4a', ik: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4', ny: true, logo: 'kalender' }] : []),
+    ...(glimt ? [{ navn: 'Glimt', href: glimt.url, farge: '#e3b04b', ik: 'M12 3l2 7 7 2-7 2-2 7-2-7-7-2 7-2z', ny: true, logo: 'glimt' }] : []),
     { navn: 'Konto', href: '/konto/?side=info', farge: '#3b6fd8', ik: IK.konto },
     { navn: 'Sikkerhet', href: '/konto/?side=sikkerhet', farge: '#2f9e6e', ik: IK.sikker },
     { navn: 'Apper', href: '/konto/?side=apper', farge: '#2fa39a', ik: IK.apper },
     { navn: 'Koble til', href: '/koble', farge: '#e0952a', ik: IK.koble },
     ...(admin ? [{ navn: 'Valhalla', href: '/valhalla/', farge: '#e8564a', ik: IK.valhalla }] : []),
-    ...tj.filter((t) => t !== musikk && t !== media && t !== skriv && t !== notat && t !== bilder && t !== stack && t !== drive && t !== kontor).map((t) => ({ navn: t.navn, href: t.url, farge: (TYPER[t.type] ?? TYPER.annet!).farge, ik: (TYPER[t.type] ?? TYPER.annet!).ik, ny: true, logo: /skjold backup|hytte/i.test(t.navn) ? 'backup' : undefined })),
+    ...tj.filter((t) => t !== musikk && t !== media && t !== skriv && t !== notat && t !== bilder && t !== stack && t !== drive && t !== kontor && t !== lab && t !== kalender && t !== glimt).map((t) => ({ navn: t.navn, href: t.url, farge: (TYPER[t.type] ?? TYPER.annet!).farge, ik: (TYPER[t.type] ?? TYPER.annet!).ik, ny: true, logo: /skjold backup|hytte/i.test(t.navn) ? 'backup' : undefined })),
   ];
   const treff = sok.trim() ? appListe.filter((a) => a.navn.toLowerCase().includes(sok.trim().toLowerCase())) : null;
   const ny = (): Tjeneste => ({ id: '', navn: '', url: '', type: 'homelab', notat: '', sted: '' });
@@ -596,7 +600,7 @@ export function CloudDashbord({ konto, steder, familie, utenHjem = 0, admin, til
           </Widget>
 
           <Widget kl="span4" tittel="Apper" ik={IK.grid} lenke={['Alle', () => setAlle(true)]}>
-            <div class="ca-grid liten">{appListe.slice(0, 9).map((a) => <App key={a.navn + a.href} {...a} />)}</div>
+            <div class="ca-grid liten">{appListe.filter((a) => a.logo).slice(0, 12).map((a) => <App key={a.navn + a.href} {...a} />)}</div>
           </Widget>
 
           <Widget kl="span8" tittel="Tjenester" under={liste ? `${tj.length} tjenester · homelab, backup, musikk og medier` : 'Henter …'} ik={IK.cloud}
