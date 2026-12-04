@@ -44,13 +44,13 @@ const FORSLAG: [string, string, string][] = [
 function logoFor(navn = ''): string | null {
   const n = navn.toLowerCase();
   for (const [re, l] of [[/musikk|klang/, 'musikk'], [/media/, 'media'], [/bilder/, 'bilder'], [/skriv|kobling/, 'skriv'], [/notat|marg/, 'notat'],
-    [/stack|labdeck/, 'stack'], [/drive/, 'drive'], [/kontor/, 'kontor'], [/skjold backup|hytte/, 'backup'], [/skjold-hjem/, 'hjem']] as [RegExp, string][]) if (re.test(n)) return l;
+    [/stack|labdeck/, 'stack'], [/drive/, 'drive'], [/kontor/, 'kontor'], [/skjold backup|hytte/, 'backup'], [/glimt/, 'glimt'], [/kalender/, 'kalender'], [/skjold ?lab|homelab/, 'lab'], [/skjold-hjem/, 'hjem']] as [RegExp, string][]) if (re.test(n)) return l;
   return null;
 }
 
 function Ikon({ type, px = 44, navn }: { type: string; px?: number; navn?: string }) {
   const logo = logoFor(navn);
-  if (logo) return <img src={'/logo/tjenester/' + logo + '.png?v=4'} alt="" width={px} height={px} style={`width:${px}px;height:${px}px;flex-shrink:0;border-radius:${px * 0.28}px;object-fit:cover;background:#141415`} />;
+  if (logo) return <img src={'/logo/tjenester/' + logo + '.png?v=5'} alt="" width={px} height={px} style={`width:${px}px;height:${px}px;flex-shrink:0;border-radius:${px * 0.28}px;object-fit:cover;background:#141415`} />;
   const t = TYPER[type] ?? TYPER.annet!;
   return <span style={`width:${px}px;height:${px}px;flex-shrink:0;border-radius:${px * 0.28}px;display:flex;align-items:center;justify-content:center;background:${t.farge}22;border:1px solid ${t.farge}55;color:${t.farge}`}>
     <svg width={px * 0.5} height={px * 0.5} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d={t.ik} /></svg></span>;
@@ -347,7 +347,7 @@ function Serverliste({ servere, delMed, byttAdresse, fjern }: { servere: Server[
           : ['demp', sv.sist ? 'SETT ' + siden(sv.sist).toUpperCase() : 'IKKE SETT', sv.sist ? 'Sist sett ' + tid(sv.sist) : 'Har ikke meldt seg ennå'];
         return (
           <Tr key={sv.id}>
-            <Td kl="hoved">{p ? <img class="k-logo cs-logo" src={'/logo/tjenester/' + p.logo + '.png?v=4'} alt="" /> : <Logo d={IKS.server} tone="demp" />}
+            <Td kl="hoved">{p ? <img class="k-logo cs-logo" src={'/logo/tjenester/' + p.logo + '.png?v=5'} alt="" /> : <Logo d={IKS.server} tone="demp" />}
               <span class="k-navn"><b title={sv.name}>{tittel}</b>{linje && <span>{linje}</span>}</span></Td>
             <Td e="Adresse">{sv.remote ? <a href={sv.remote.url} target="_blank" rel="noopener noreferrer" class="cs-adr">{sv.remote.hostname}</a> : <span class="cs-adr demp">Bare hjemmenettet</span>}</Td>
             <Td e="Delt med">{andre.length ? <span class="cs-av" title={andre.map((m) => m.navn || m.epost).join(', ')}>
@@ -432,7 +432,7 @@ const IK_NOKKEL = 'M15 7a4 4 0 1 1-3.9 4.9L4 19v2h3v-2h2v-2h2l1.1-1.1A4 4 0 0 1 
 /** En flis i Administrasjon: logo eller ikon, navn og én kort linje. Den lange forklaringen ligger i verktøytipset. */
 function Adm({ navn, linje, om, href, ny = false, gjor, logo, ik }: { navn: string; linje: string; om?: string; href?: string; ny?: boolean; gjor?: () => void; logo?: string; ik?: string }) {
   const innhold = <>
-    {logo ? <img class="k-logo cs-logo" src={'/logo/tjenester/' + logo + '.png?v=4'} alt="" /> : <Logo d={ik} tone="demp" />}
+    {logo ? <img class="k-logo cs-logo" src={'/logo/tjenester/' + logo + '.png?v=5'} alt="" /> : <Logo d={ik} tone="demp" />}
     <span class="k-navn"><b>{navn}</b><span>{linje}</span></span>
     <span class="cs-adm-p" aria-hidden="true">{gjor ? '+' : ny ? '↗' : '›'}</span>
   </>;
@@ -445,7 +445,7 @@ function Adm({ navn, linje, om, href, ny = false, gjor, logo, ik }: { navn: stri
 function App({ navn, href, farge, ik, ny = false, logo }: { navn: string; href: string; farge: string; ik: string; ny?: boolean; logo?: string }) {
   return (
     <a href={href} target={ny ? '_blank' : undefined} rel={ny ? 'noopener noreferrer' : undefined} class="ca">
-      {logo ? <img class="ca-ik" src={'/logo/tjenester/' + logo + '.png?v=4'} alt="" style="object-fit:cover;background:#141415" />
+      {logo ? <img class="ca-ik" src={'/logo/tjenester/' + logo + '.png?v=5'} alt="" style="object-fit:cover;background:#141415" />
         : <span class="ca-ik" style={`background:linear-gradient(145deg,${farge},${farge}aa)`}><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#0b0b0c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d={ik} /></svg></span>}
       <span class="ca-n">{navn}</span>
     </a>);

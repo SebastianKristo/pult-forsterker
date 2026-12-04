@@ -242,7 +242,7 @@ export function TilgangTabell({ endret, utenKnapp = false, inviter: inviterUte, 
           <thead><tr>
             <th class="k-tt-p">Person</th>
             {kolonner.map((k) => <th key={k.id} class="k-tt-k" title={k.under ? k.navn + ' · ' + k.under : k.navn}>
-              {k.logo ? <img src={'/logo/tjenester/' + k.logo + '.png?v=4'} alt="" /> : <i />}
+              {k.logo ? <img src={'/logo/tjenester/' + k.logo + '.png?v=5'} alt="" /> : <i />}
               <span>{k.navn}</span>{k.under && <span class="u">{k.under}</span>}</th>)}
             <th />
           </tr></thead>

@@ -3,6 +3,7 @@
 //   node skjold/design/merke/tjenester/lag-logoer.mjs   (trenger Playwright med Chromium, lokalt eller globalt)
 //   skjold/app/public/logo/tjenester/<navn>.png   flisene i Cloud (128 px, runde hjørner)
 //   skjold/nettside/assets/img/sw/skjold-<navn>-logo.svg   Skriv og Notat på programvaresiden
+// glimt.png er Glimt-merket fra Skjoldlab og lages av glimt/merke/lag-merke.mjs i skjold-repoet (ikon(), 128 px).
 import { writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
