@@ -4791,6 +4791,7 @@ const TJENESTE_SCOPES = {
   "backup.les": { fra: ["skjold-backup"], til: "*", tekst: "lese status og databasekopier" },
   "musikk.klynge": { fra: ["skjold-musikk"], til: ["skjold-musikk"], tekst: "klyngen i Skjold Musikk" },
   "drive.snarvei": { fra: ["skjold-notat", "skjold-skriv"], til: ["skjold-drive"], tekst: "snarveier i Skjold Drive" },
+  "glimt.chat": { fra: ["skjold-notat", "skjold-skriv", "skjold-drive", "skjold-kontor"], til: ["skjold-glimt"], tekst: "KI fra Skjold Glimt" },
 };
 const tjenesteScopeOk = (scope, fra, til) => {
   const s = TJENESTE_SCOPES[scope];
