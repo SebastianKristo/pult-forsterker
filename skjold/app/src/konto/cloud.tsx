@@ -304,7 +304,8 @@ const SERVERTYPER: Record<string, { navn: string; logo: string }> = {
   'skjold-bilder': { navn: 'Skjold Bilder', logo: 'bilder' }, 'skjold-drive': { navn: 'Skjold Drive', logo: 'drive' },
   'skjold-kontor': { navn: 'Skjold Kontor', logo: 'kontor' }, 'skjold-skriv': { navn: 'Skjold Skriv', logo: 'skriv' },
   'skjold-notat': { navn: 'Skjold Notat', logo: 'notat' }, 'skjold-stack': { navn: 'Skjold Stack', logo: 'stack' },
-  'skjold-backup': { navn: 'Skjold Backup', logo: 'backup' },
+  'skjold-backup': { navn: 'Skjold Backup', logo: 'backup' }, 'skjold-lab': { navn: 'Skjold Lab', logo: 'lab' },
+  'skjold-kalender': { navn: 'Skjold Kalender', logo: 'kalender' }, 'skjold-glimt': { navn: 'Skjold Glimt', logo: 'glimt' },
 };
 const SERVERREKKE = Object.keys(SERVERTYPER);
 
