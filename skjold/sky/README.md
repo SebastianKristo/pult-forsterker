@@ -157,8 +157,8 @@ signert med ES256. Utsteder: `https://hjem.skjold-lab.com` (kan overstyres med v
 | `POST /oauth/revoke` | `token=<refresh_token>` (RFC 7009): appserveren trekker tilbake innloggingen når brukeren logger ut |
 | `GET /oauth/app/godkjenn` | `Bearer` med `skjold.godkjenn` → `{ventende: [{rid, navn, sted, t, valg}]}` |
 | `POST /oauth/app/godkjenn/<rid>` | `{svar: <tall> \| "avvis"}` → `{status: "godkjent" \| "avvist"}` |
-| `GET /oauth/app/koble?kode=XXXX-XXXX` | Hva koden fra en server gjelder (`navn`, `type`, `versjon`, `fra`, `adresser`, `innlogging`, `fjerntilgang`) |
-| `POST /oauth/app/koble` | `{kode, svar: "ja" \| "nei", fjern?}` → `{status: "koblet" \| "avvist", navn, adresse}` (som `/koble`) |
+| `GET /oauth/app/koble?kode=XXXX-XXXX` | Hva koden fra en server gjelder (`navn`, `type`, `versjon`, `fra`, `adresser`, `innlogging`, `fjerntilgang`). Med flere servere i koden er `navn` alle navnene, og `servere` har én oppføring per server |
+| `POST /oauth/app/koble` | `{kode, svar: "ja" \| "nei", fjern?}` → `{status: "koblet" \| "avvist", navn, adresse}` (som `/koble`; gjelder alle serverne i koden) |
 | `GET /oauth/userinfo` | `Authorization: Bearer <access_token>` → `sub`, `email`, `email_verified`, `name`, `picture` |
 | `GET /oauth/bilde/<sub>` | Profilbildet (`picture`) |
 
@@ -225,6 +225,23 @@ Uten kopiering: serveren ber om en kode, viser den med QR, og brukeren godkjenne
 4. Med `Authorization: Basic server_id:server_secret`: `PUT /api/cloud/servers/<id>` (samme felt som start: navn,
    versjon, adresser, redirect-URI-er – oppdaterer klienten og flisen) og `DELETE …` (fjerner server, klient og flis).
 
+`remote` i `pair/start` (valgfritt):
+- `{enabled: false}`: serveren vil ikke ha Skjold-adresse. `/koble` viser da ikke «Slå på fjerntilgang», og Cloud lager
+  verken tunnel eller token, selv om skjemaet sender `fjern=1`. Uten feltet er det som før.
+- `name`: ønsket navn på adressen (forslaget på `/koble`).
+- `path` (eller `sti`): stien tjenesten ligger under hos serveren, f.eks. `/kalender/`. Se «Sti i tunneladressen» under.
+
+**Flere servere med én kode.** En server som er flere tjenester (Skjoldlab er både Skjold Lab og Skjold Kalender)
+sender `servers: [{kind, name, version, urls, redirect_uris, port, upstream, instance_id, remote}, …]` (1–5). Hver
+oppføring har de samme feltene som en enkelt server. Svaret har `servers: [{kind, name, instance_id}]` i tillegg, og det
+er slik serveren ser at lista ble forstått. `/koble` viser alle serverne, med valget om fjerntilgang per server
+(`fjern0`/`navn0`, `fjern1`/`navn1` …), og «Koble til alle» godkjenner alle med én gang. `pair/poll` gir da
+`{servers: [{kind, instance_id, server_id, server_secret, oidc, account, remote}, …]}` i samme rekkefølge.
+Avvis gjelder alle. Uten `servers` er alt som før (feltene øverst, ett svar).
+
+Bakoverkompatibelt: send gjerne feltene til den første serveren øverst i tillegg til `servers`. En eldre Skjold Cloud
+ignorerer `servers`, gir koden bare til feltene øverst og svarer uten `servers`. Da ber serveren om en egen kode for resten.
+
 **Access:** legg `api/cloud/` til i Bypass-applikasjonen «Skjold-hjem OIDC». `/koble` skal ligge bak Access.
 
 ### Koble servere automatisk (SKJOLD_CLOUD_KEY)
@@ -238,8 +255,10 @@ Eieren lager en **koblingsnøkkel** i Skjold Cloud (kortet «Koble servere autom
   på nytt (ny `server_secret`, samme navn på fjerntilgangen), f.eks. etter at containeren er laget på nytt.
 - `port` og `upstream`: hvor tunnelen skal sende trafikken, sett fra containeren som kjører cloudflared (standard
   `127.0.0.1`; en annen container på samme Docker-nettverk, f.eks. `skjold-notat`, går også).
-- `remote`: `{name}` for et bestemt navn, eller `{enabled: false}` for å la være. Uten `name` brukes et forslag fra
-  servernavnet (`skriv-hjemme`), og `-2`, `-3` … hvis det er opptatt.
+- `remote`: `{name}` for et bestemt navn, eller `{enabled: false}` for å la være, og `path` som i `pair/start`. Uten
+  `name` brukes et forslag fra servernavnet (`skriv-hjemme`), og `-2`, `-3` … hvis det er opptatt.
+- `servers: [...]`: flere servere med ett kall, som i `pair/start`. Svaret blir `{servers: [...]}`, én oppføring per
+  server, og hver har sin egen `instance_id`.
 
 **Korte adresser:** eieren av Skjold Cloud (`OWNER_EMAILS`) får `musikk.skjold-lab.com`, `skriv.skjold-lab.com` osv.
 (navnet `@`, eller navnet lik prefikset) – det er standard for eieren ved automatisk kobling. Andre får `<prefiks>-<navn>`.
@@ -295,12 +314,27 @@ bindestrek, unikt, reserverte navn avvises). Ved godkjenning lager Skjold Cloud 
 1. en tunnel `skjold-media-<server_id>` (`config_src: cloudflare`) med ingress `media-<navn>.<sone>` →
    `http://127.0.0.1:<port>` (`port` fra start, standard 7979),
 2. en proxied CNAME `media-<navn>` → `<tunnel_id>.cfargotunnel.com`,
-3. tunnel-tokenet, som serveren får i poll-svaret: `remote: {enabled, hostname, url, tunnel_id, tunnel_token}`.
+3. tunnel-tokenet, som serveren får i poll-svaret: `remote: {enabled, hostname, url, path, tunnel_id, tunnel_token}`.
 
 Adressen blir `urls.remote` i Skjold Cloud og legges til innloggingsappens redirect-URI-er. Serveren kjører
 `cloudflared` med tokenet. `PUT /api/cloud/servers/<id>/remote {enabled, name?}` (Basic) slår av og på eller bytter navn
 og svarer med remote-objektet; `DELETE /api/cloud/servers/<id>` sletter også tunnelen og DNS-posten. Feiler
 Cloudflare, kobles serveren likevel, uten tunnel (`remote.error`).
+
+**Sti i tunneladressen.** Noen tjenester ligger under en sti hos serveren, f.eks. Skjold Kalender på `/kalender/` hos
+Skjoldlab. Serveren oppgir den med `remote.path` ved kobling. Valget og hvorfor:
+
+- Ingress i Cloudflare Tunnel kan matche på sti, men ikke skrive den om. Tunnelen sender derfor alt for
+  `kalender-<navn>.<sone>` til roten av serveren (`http://127.0.0.1:<port>`), som før.
+- Cloud lagrer stien og lager adressen med den: `remote.url` = `https://kalender-<navn>.<sone>/kalender/`, og `path` står i
+  svaret. Flisen i Skjold Cloud, `urls.remote` og redirect-URI-en til innloggingsappen bruker den adressen, så de åpner
+  riktig side uansett hva serveren gjør med roten.
+- Serveren sender selv `/` videre til stien når `Host` er tunnelvertsnavnet for den tjenesten (`remote.hostname`).
+  Det er bare en omdirigering til en side brukeren uansett kan åpne, så det gjør ikke noe at `Host` kan settes av klienten.
+  Cloud sender ingen egen header: ingress kan ikke legge til headere, og en header ville uansett vært lett å forfalske
+  for den som når serveren direkte.
+
+Stien settes ved kobling. Et nytt navn (`PUT …/remote {name}`) beholder den.
 
 **Oppsett:** lag et API-token i Cloudflare (My Profile → API Tokens → Create Token → Custom) med
 **Account › Cloudflare Tunnel › Edit** og **Zone › DNS › Edit** for sonen, og legg det inn som hemmelighet:

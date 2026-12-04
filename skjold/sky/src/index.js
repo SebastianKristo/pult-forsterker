@@ -3633,14 +3633,14 @@ async function oidcApp(req, env, url, iss) {
     const ko = await (await intern(reg, "/cloud/kobling-kode", { kode })).json();
     if (!ko.data || ko.data.exp < Math.floor(Date.now() / 1000)) return svar({ error: "not_found", error_description: "Koden er ukjent eller utløpt. Be serveren om en ny kode." }, 404);
     if (ko.data.status !== "venter") return svar({ error: "used", error_description: "Denne koden er allerede brukt." }, 409);
-    const d = ko.data, kanTunnel = tunnelPa(env) && rolle.valhalla && !!TUNNEL_PREFIKS[d.kind];
-    if (!skriv) {
-      return svar({ kode, navn: d.name, type: SERVERTYPER[d.kind]?.navn || d.kind, versjon: d.version || "", fra: [d.by, d.land].filter(Boolean).join(", "),
-        adresser: [d.urls.remote, ...d.urls.local].filter(Boolean), innlogging: d.redirect_uris.length > 0, fjerntilgang: kanTunnel });
-    }
+    const d = ko.data, liste = koblingServere(d), navn = koblingNavn(d);
+    const omEn = (x) => ({ navn: x.name, type: SERVERTYPER[x.kind]?.navn || x.kind, versjon: x.version || "", adresser: [x.urls.remote, ...x.urls.local].filter(Boolean),
+      innlogging: x.redirect_uris.length > 0, fjerntilgang: tilbyTunnel(env, rolle, x) });
+    if (!skriv) return svar({ kode, ...omEn(liste[0]), navn, fra: [d.by, d.land].filter(Boolean).join(", "), fjerntilgang: liste.some((x) => tilbyTunnel(env, rolle, x)), servere: liste.map(omEn) });
     const ja = bb.svar === "ja";
-    const r = await kobleBeslutt(env, req, reg, iss, epost, ko.device_code, d, ja, { fjern: kanTunnel && bb.fjern !== false, kilde: s.klientNavn || "en app" });
-    return svar(ja ? { status: "koblet", navn: d.name, adresse: r.srv.remote.enabled ? r.srv.remote.hostname : "", innlogging: !!r.oidcSvar } : { status: "avvist", navn: d.name });
+    const r = await kobleBeslutt(env, req, reg, iss, epost, ko.device_code, d, ja, { fjern: liste.map((x) => tilbyTunnel(env, rolle, x) && bb.fjern !== false), kilde: s.klientNavn || "en app" });
+    const med = r.find((x) => x.srv.remote.enabled);
+    return svar(ja ? { status: "koblet", navn, adresse: med ? med.srv.remote.hostname : "", innlogging: r.some((x) => !!x.oidcSvar) } : { status: "avvist", navn });
   }
   return svar({ error: "not_found" }, 404);
 }
@@ -3865,8 +3865,46 @@ function serverInfo(b) {
   // annen container på samme Docker-nettverk (f.eks. skjold-notat når API-et kjører tunnelen og web er egen container).
   const upstream = b.upstream === undefined || b.upstream === null || b.upstream === "" ? "127.0.0.1" : String(b.upstream).toLowerCase();
   if (!/^[a-z0-9](?:[a-z0-9.-]{0,61}[a-z0-9])?$/.test(upstream)) return { feil: "ugyldig upstream" };
-  return { kind, name, version, urls: { remote, local }, redirect_uris: redirects, port, upstream };
+  // Ønsket om fjerntilgang: {enabled: false} betyr at serveren ikke vil ha Skjold-adresse (da tilbys den ikke på /koble),
+  // `name` er ønsket navn, og `path` (eller `sti`) er stien tjenesten ligger under hos serveren, f.eks. «/kalender/».
+  const r = b.remote && typeof b.remote === "object" ? b.remote : {};
+  const sti = rensSti(r.path ?? r.sti);
+  if (sti === null) return { feil: "ugyldig remote.path" };
+  const fjernValg = { av: r.enabled === false, navn: r.name ? String(r.name).toLowerCase().trim().slice(0, 30) : "", sti };
+  return { kind, name, version, urls: { remote, local }, redirect_uris: redirects, port, upstream, fjernValg };
 }
+/** Stien en tjeneste ligger under hos serveren («/kalender/»). Tom for roten, ellers /…/ med skråstrek til slutt; null er ugyldig. */
+function rensSti(v) {
+  if (v === undefined || v === null || v === "" || v === "/") return "";
+  const s = String(v).trim();
+  if (s.length > 100 || !/^\/[A-Za-z0-9._~\/-]*$/.test(s) || /\/\/|\/\.\.?(\/|$)/.test(s)) return null;
+  return s.endsWith("/") ? s : s + "/";
+}
+const instansId = (v) => (/^[A-Za-z0-9_-]{8,64}$/.test(String(v || "")) ? String(v) : "");
+const MAKS_SERVERE = 5;
+/** pair/start og pair/auto: én server (feltene øverst, som før) eller flere med én kode (`servers: [...]`, høyst 5).
+ * Med `servers` brukes bare lista (feltene øverst er der for eldre versjoner av Skjold Cloud). → {feil} eller {liste, flere} */
+function serverListe(b) {
+  if (!Array.isArray(b.servers)) {
+    const i = serverInfo(b);
+    return i.feil ? i : { liste: [{ ...i, instans: instansId(b.instance_id) }], flere: false };
+  }
+  if (!b.servers.length || b.servers.length > MAKS_SERVERE) return { feil: "servers må ha 1–" + MAKS_SERVERE + " servere" };
+  const liste = [];
+  for (const [n, x] of b.servers.entries()) {
+    const i = serverInfo(x && typeof x === "object" ? x : {});
+    if (i.feil) return { feil: "servers[" + n + "]: " + i.feil };
+    liste.push({ ...i, instans: instansId(x.instance_id) });
+  }
+  const sett = liste.filter((x) => x.instans).map((x) => x.kind + "|" + x.instans);
+  if (new Set(sett).size !== sett.length) return { feil: "samme instance_id og kind står to ganger i servers" };
+  return { liste, flere: true };
+}
+/** Serverne i en kobling (en kode laget før `servers` fantes, har bare feltene øverst). */
+const koblingServere = (d) => (Array.isArray(d.servere) && d.servere.length ? d.servere : [d]);
+const koblingNavn = (d) => koblingServere(d).map((x) => x.name).join(" og ");
+/** Skal /koble tilby fjerntilgang for denne serveren? Bare administratorer, Skjold-tjenester og når serveren ikke har sagt nei. */
+const tilbyTunnel = (env, rolle, x) => tunnelPa(env) && !!rolle.valhalla && !!TUNNEL_PREFIKS[x.kind] && !(x.fjernValg && x.fjernValg.av);
 
 /** Flisen i Skjold Cloud for en koblet server (id = server_id). Legg til/oppdater, eller fjern med fjern=true. */
 async function cloudFlis(env, epost, srv, fjern = false, deltAv = "") {
@@ -3894,14 +3932,17 @@ async function cloudApi(req, env, url) {
     const ip = await sha256hex("skjold-ip:" + (req.headers.get("cf-connecting-ip") || "lokal"));
     const rl = await (await intern(reg, "/cloud/tell", { nokkel: "kp|" + ip, maks: KOBLE_MAKS_PER_TIME })).json();
     if (!rl.ok) return svar({ error: "slow_down", error_description: "for mange forsøk – prøv igjen om en time" }, 429);
-    const info = serverInfo(await lesJson(req));
-    if (info.feil) return svar({ error: "invalid_request", error_description: info.feil }, 400);
+    const sl = serverListe(await lesJson(req));
+    if (sl.feil) return svar({ error: "invalid_request", error_description: sl.feil }, 400);
     const device_code = tilfeldig(40, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
     const kode = tilfeldig(4, KODE_TEGN) + "-" + tilfeldig(4, KODE_TEGN);
     const naa = Math.floor(Date.now() / 1000);
-    await intern(reg, "/cloud/kobling-ny", { device_code, kode, data: { ...info, status: "venter", exp: naa + KOBLE_SEK, laget: naa, poll: 0,
+    // Feltene til den første serveren ligger også øverst, så koden ser ut som før for /koble og appene.
+    await intern(reg, "/cloud/kobling-ny", { device_code, kode, data: { ...sl.liste[0], servere: sl.liste, flere: sl.flere, status: "venter", exp: naa + KOBLE_SEK, laget: naa, poll: 0,
       ip: req.headers.get("cf-connecting-ip") || "", land: (req.cf && req.cf.country) || "", by: (req.cf && req.cf.city) || "" } });
-    return svar({ device_code, user_code: kode, verification_uri: iss + "/koble", verification_uri_complete: iss + "/koble?kode=" + kode, expires_in: KOBLE_SEK, interval: KOBLE_INTERVALL });
+    // `servers` i svaret forteller serveren at lista ble forstått (en eldre Skjold Cloud svarer uten, og gir koden bare til feltene øverst).
+    return svar({ device_code, user_code: kode, verification_uri: iss + "/koble", verification_uri_complete: iss + "/koble?kode=" + kode, expires_in: KOBLE_SEK, interval: KOBLE_INTERVALL,
+      ...(sl.flere ? { servers: sl.liste.map((x) => ({ kind: x.kind, name: x.name, instance_id: x.instans || null })) } : {}) });
   }
   // Automatisk kobling: serveren har en koblingsnøkkel fra eieren (SKJOLD_CLOUD_KEY) og kobles med en gang, uten kode.
   // Med samme `instance_id` kobles den samme serveren på nytt (ny hemmelighet, samme navn på fjerntilgangen).
@@ -3915,25 +3956,26 @@ async function cloudApi(req, env, url) {
     if (!nokkel) return svar({ error: "invalid_client", error_description: "ukjent eller tilbaketrukket koblingsnøkkel" }, 401);
     const rolle = await kontoRolle(env, nokkel.eier);
     if (rolle.sperret) return svar({ error: "access_denied", error_description: "kontoen er sperret" }, 403);
-    const b = await lesJson(req);
-    const info = serverInfo(b);
-    if (info.feil) return svar({ error: "invalid_request", error_description: info.feil }, 400);
-    const instans = /^[A-Za-z0-9_-]{8,64}$/.test(String(b.instance_id || "")) ? String(b.instance_id) : "";
-    let navn = b.remote && b.remote.name ? String(b.remote.name).toLowerCase().trim() : "";
-    const tidligere = instans ? (await (await intern(reg, "/cloud/server-instans", { eier: nokkel.eier, instans, kind: info.kind })).json()).server : null;
-    if (tidligere) {   // samme server igjen (f.eks. ny container): fjern den gamle og behold navnet på fjerntilgangen
-      if (!navn && tidligere.remote && tidligere.remote.enabled) navn = tidligere.remote.navn;
-      await fjerntilgangAv(env, reg, tidligere);
-      await intern(reg, "/cloud/server-slett", { id: tidligere.id });
-      if (tidligere.client_id) await intern(reg, "/oidc/klient-slett", { id: tidligere.client_id });
-      await alleFliser(env, tidligere, true);
+    const sl = serverListe(await lesJson(req));
+    if (sl.feil) return svar({ error: "invalid_request", error_description: sl.feil }, 400);
+    const ut = [];
+    for (const info of sl.liste) {
+      const tidligere = info.instans ? (await (await intern(reg, "/cloud/server-instans", { eier: nokkel.eier, instans: info.instans, kind: info.kind })).json()).server : null;
+      let navn = info.fjernValg.navn;
+      if (tidligere) {   // samme server igjen (f.eks. ny container): fjern den gamle og behold navnet på fjerntilgangen
+        if (!navn && tidligere.remote && tidligere.remote.enabled) navn = tidligere.remote.navn;
+        await fjerntilgangAv(env, reg, tidligere);
+        await intern(reg, "/cloud/server-slett", { id: tidligere.id });
+        if (tidligere.client_id) await intern(reg, "/oidc/klient-slett", { id: tidligere.client_id });
+        await alleFliser(env, tidligere, true);
+      }
+      const fjern = tilbyTunnel(env, rolle, info);
+      const { svar: s2 } = await kobleServer(env, reg, iss, nokkel.eier, info, { fjern, navn, provFlere: true });   // automatisk kobling skal ikke stoppe på et opptatt navn
+      ut.push(sl.flere ? { kind: info.kind, instance_id: info.instans || null, ...s2 } : s2);
+      await logg(env, "cloud_server_koblet", nokkel.eier, { ...kilde(req), tekst: info.name + " (automatisk, nøkkel «" + nokkel.navn + "»)" });
     }
-    const fjern = tunnelPa(env) && rolle.valhalla && !!TUNNEL_PREFIKS[info.kind] && !(b.remote && b.remote.enabled === false);
-    const { srv, svar: s2 } = await kobleServer(env, reg, iss, nokkel.eier, info, { fjern, navn, provFlere: true });   // automatisk kobling skal ikke stoppe på et opptatt navn
-    if (instans) { srv.instans = instans; await intern(reg, "/cloud/server-lagre", { server: srv }); }
     await intern(reg, "/cloud/autonokkel-brukt", { hash });
-    await logg(env, "cloud_server_koblet", nokkel.eier, { ...kilde(req), tekst: info.name + " (automatisk, nøkkel «" + nokkel.navn + "»)" });
-    return svar(s2);
+    return svar(sl.flere ? { servers: ut } : ut[0]);
   }
   if (p === "/api/cloud/pair/poll" && req.method === "POST") {
     const b = await lesJson(req);
@@ -4042,33 +4084,47 @@ async function kobleSide(req, env, url, ctx) {
   if (!k.data || k.data.exp < naa) { await vernFeil(env, req, "koble", epost); return skjemaKode("Koden er ukjent eller utløpt. Be serveren om en ny kode."); }
   if (k.data.status !== "venter") return skjemaKode("Denne koden er allerede brukt.");
   const d = k.data, csrf = await oktSign(env, "koble|" + epost + "|" + kode + "|" + okt.sid);
-  const kanTunnel = tunnelPa(env) && rolle.valhalla && !!TUNNEL_PREFIKS[d.kind];
+  const liste = koblingServere(d), flere = liste.length > 1, navnAlle = koblingNavn(d);
+  // Feltnavn per server: «fjern» og «navn» for én server (som før), «fjern0», «navn0» … for flere.
+  const felt = (navn, i) => navn + (flere ? String(i) : "");
   if (req.method === "POST") {
     const opphav = skjemaOpphav(req);
     if ((opphav ? opphav !== url.origin : /^(cross-site|same-site)$/i.test(req.headers.get("sec-fetch-site") || "")) || !likTid(q.get("csrf") || "", csrf)) return feilside("Skjemaet var utløpt. Prøv igjen.", 403);
     if (q.get("svar") !== "ja") {
       await kobleBeslutt(env, req, reg, iss, epost, k.device_code, d, false);
-      return medOkt(html(side("Avvist", `<span class="m">SKJOLD CLOUD</span><h1>Avvist</h1><p>«${esc(d.name)}» ble ikke koblet til kontoen din.</p><a class="b" href="/cloud">Til Skjold Cloud</a>`)));
+      return medOkt(html(side("Avvist", `<span class="m">SKJOLD CLOUD</span><h1>Avvist</h1><p>«${esc(navnAlle)}» ble ikke koblet til kontoen din.</p><a class="b" href="/cloud">Til Skjold Cloud</a>`)));
     }
-    const { srv, oidcSvar } = await kobleBeslutt(env, req, reg, iss, epost, k.device_code, d, true, { fjern: kanTunnel && q.get("fjern") === "1", navn: q.get("navn") });
-    const tunnelTekst = srv.remote.enabled ? ` Den blir nådd på <b style="color:#f2f2ee">${esc(srv.remote.hostname)}</b> om et minutt.` : srv.remote.feil ? ` Fjerntilgang ble ikke slått på: ${esc(srv.remote.feil)}` : "";
-    return medOkt(html(side("Koblet til", `<span class="m">SKJOLD CLOUD</span><h1>«${esc(d.name)}» er koblet til</h1><p>Serveren fyller inn resten selv om noen sekunder.${oidcSvar ? " Du kan logge inn på den med Skjold-kontoen." : ""}${tunnelTekst}</p><a class="b" href="/cloud">Til Skjold Cloud</a>`)));
+    const r = await kobleBeslutt(env, req, reg, iss, epost, k.device_code, d, true, {
+      fjern: liste.map((x, i) => tilbyTunnel(env, rolle, x) && q.get(felt("fjern", i)) === "1"), navn: liste.map((x, i) => q.get(felt("navn", i))) });
+    const tunnelTekst = ({ srv }) => srv.remote.enabled ? ` ${flere ? esc(srv.name) : "Den"} blir nådd på <b style="color:#f2f2ee">${esc(srv.remote.hostname)}</b> om et minutt.` : srv.remote.feil ? ` Fjerntilgang ble ikke slått på${flere ? " for " + esc(srv.name) : ""}: ${esc(srv.remote.feil)}` : "";
+    const innlogging = r.some((x) => x.oidcSvar);
+    const tittel = flere ? `${liste.length} servere er koblet til` : `«${esc(d.name)}» er koblet til`;
+    return medOkt(html(side("Koblet til", `<span class="m">SKJOLD CLOUD</span><h1>${tittel}</h1>${flere ? `<ul>${liste.map((x) => `<li>${esc(x.name)}</li>`).join("")}</ul>` : ""}<p>${flere ? "Serverne fyller" : "Serveren fyller"} inn resten selv om noen sekunder.${innlogging ? " Du kan logge inn på den med Skjold-kontoen." : ""}${r.map(tunnelTekst).join("")}</p><a class="b" href="/cloud">Til Skjold Cloud</a>`)));
   }
-  const adr = [d.urls.remote, ...d.urls.local].filter(Boolean).map((u) => `<li>${esc(u)}</li>`).join("");
   const fra = [d.by, d.land].filter(Boolean).join(", ") || d.ip;
   // Typen er det serveren sier om seg selv. Gir typen tjenestetoken til andre servere (f.eks. Backup), sies det tydelig.
-  const andre = Object.values(TJENESTE_SCOPES).filter((s) => s.fra.includes(d.kind)).map((s) => s.tekst);
-  return medOkt(html(side("Koble til Skjold Cloud", `<span class="m">SKJOLD CLOUD · ${esc(kode)}</span><h1>Koble «${esc(d.name)}» til kontoen din?</h1>
-<p>${esc(SERVERTYPER[d.kind]?.navn || d.kind)}${d.version ? " " + esc(d.version) : ""}${fra ? " · ba om koden fra " + esc(fra) : ""}</p>${adr ? `<ul>${adr}</ul>` : ""}
+  const andre = [...new Set(Object.values(TJENESTE_SCOPES).filter((s) => liste.some((x) => s.fra.includes(x.kind))).map((s) => s.tekst))];
+  const tunnelValg = (x, i) => {
+    const sfx = flere ? String(i) : "";
+    return `<label style="display:flex;flex-direction:column;gap:8px;padding:14px;border-radius:14px;background:#101011;border:1px solid #2e2e30"><span style="display:flex;gap:10px;align-items:center"><input type="checkbox" name="${felt("fjern", i)}" value="1" checked form="koble" style="width:18px;height:18px;accent-color:#f0c46a"><b>Slå på fjerntilgang${flere ? " for " + esc(x.name) : ""}</b></span>
+<small>Skjold Cloud lager en sikker tunnel, så serveren nås utenfor hjemmet uten å åpne porter.${rolle.eier ? ` Skriv «${esc(tunnelPrefiks(x.kind))}» for den korte adressen ${esc(tunnelPrefiks(x.kind))}.${esc(tunnelSone(env))}.` : ""}</small>
+<span style="display:flex;align-items:center;gap:4px;font:13px 'IBM Plex Mono',monospace;color:#a9a9a3">Navn: <input id="tnavn${sfx}" name="${felt("navn", i)}" form="koble" value="${esc(x.fjernValg?.navn || (rolle.eier ? tunnelPrefiks(x.kind) : tunnelnavnForslag(x.kind, x.name)))}" maxlength="30" pattern="[a-z0-9-]{3,30}" style="width:9.5em;height:32px;border-radius:8px;border:1px solid #2e2e30;background:#0b0b0c;color:#f2f2ee;font:inherit;padding:0 8px"></span>
+<span style="font:13px 'IBM Plex Mono',monospace;color:#f2f2ee">Adresse: <b id="tadr${sfx}"></b></span>
+<script>(()=>{const p=${JSON.stringify(tunnelPrefiks(x.kind))},z=${JSON.stringify(tunnelSone(env))},s=${JSON.stringify(x.fjernValg?.sti || "")},i=document.getElementById("tnavn${sfx}"),a=document.getElementById("tadr${sfx}");
+const v=()=>{const n=(i.value||"").toLowerCase().trim();a.textContent="https://"+(n===p||n==="@"?p:p+"-"+n)+"."+z+s};i.addEventListener("input",v);v()})()</script></label>`;
+  };
+  const omServer = (x, i) => {
+    const adr = [x.urls.remote, ...x.urls.local].filter(Boolean).map((u) => `<li>${esc(u)}</li>`).join("");
+    const linje = esc(SERVERTYPER[x.kind]?.navn || x.kind) + (x.version ? " " + esc(x.version) : "");
+    return (flere ? `<h2 style="margin:18px 0 4px;font-size:18px">${esc(x.name)}</h2><p>${linje}</p>` : `<p>${linje}${fra ? " · ba om koden fra " + esc(fra) : ""}</p>`)
+      + (adr ? `<ul>${adr}</ul>` : "") + (tilbyTunnel(env, rolle, x) ? tunnelValg(x, i) : "");
+  };
+  const innlogging = liste.some((x) => x.redirect_uris.length);
+  return medOkt(html(side("Koble til Skjold Cloud", `<span class="m">SKJOLD CLOUD · ${esc(kode)}</span><h1>${flere ? `Koble ${liste.length} servere til kontoen din?` : `Koble «${esc(d.name)}» til kontoen din?`}</h1>
+${flere ? `<p>Én godkjenning kobler alle${fra ? " · ba om koden fra " + esc(fra) : ""}.</p>` : ""}${liste.map(omServer).join("\n")}
 ${andre.length ? `<p style="color:#f0c46a">Serveren kan også få tilgang til de andre serverne dine i Skjold Cloud: ${esc(andre.join(", "))}.</p>` : ""}
-<small>Serveren får en egen nøkkel${d.redirect_uris.length ? ", du kan logge inn på den med Skjold-kontoen," : ""} og vises i Skjold Cloud. Den får ikke tilgang til hjemmene eller enhetene dine. Koble bare til servere du kjenner.</small>
-${kanTunnel ? `<label style="display:flex;flex-direction:column;gap:8px;padding:14px;border-radius:14px;background:#101011;border:1px solid #2e2e30"><span style="display:flex;gap:10px;align-items:center"><input type="checkbox" name="fjern" value="1" checked form="koble" style="width:18px;height:18px;accent-color:#f0c46a"><b>Slå på fjerntilgang</b></span>
-<small>Skjold Cloud lager en sikker tunnel, så serveren nås utenfor hjemmet uten å åpne porter.${rolle.eier ? ` Skriv «${esc(tunnelPrefiks(d.kind))}» for den korte adressen ${esc(tunnelPrefiks(d.kind))}.${esc(tunnelSone(env))}.` : ""}</small>
-<span style="display:flex;align-items:center;gap:4px;font:13px 'IBM Plex Mono',monospace;color:#a9a9a3">Navn: <input id="tnavn" name="navn" form="koble" value="${esc(rolle.eier ? tunnelPrefiks(d.kind) : tunnelnavnForslag(d.kind, d.name))}" maxlength="30" pattern="[a-z0-9-]{3,30}" style="width:9.5em;height:32px;border-radius:8px;border:1px solid #2e2e30;background:#0b0b0c;color:#f2f2ee;font:inherit;padding:0 8px"></span>
-<span style="font:13px 'IBM Plex Mono',monospace;color:#f2f2ee">Adresse: <b id="tadr"></b></span>
-<script>(()=>{const p=${JSON.stringify(tunnelPrefiks(d.kind))},z=${JSON.stringify(tunnelSone(env))},i=document.getElementById("tnavn"),a=document.getElementById("tadr");
-const v=()=>{const n=(i.value||"").toLowerCase().trim();a.textContent="https://"+(n===p||n==="@"?p:p+"-"+n)+"."+z};i.addEventListener("input",v);v()})()</script></span></label>` : ""}
-<form id="koble" method="post" action="/koble" class="r"><input type="hidden" name="kode" value="${esc(kode)}"><input type="hidden" name="csrf" value="${esc(csrf)}"><button name="svar" value="nei">Avvis</button><button class="g" name="svar" value="ja">Koble til</button></form>`)));
+<small>${flere ? "Serverne får hver sin nøkkel" : "Serveren får en egen nøkkel"}${innlogging ? ", du kan logge inn med Skjold-kontoen," : ""} og vises i Skjold Cloud. ${flere ? "De får" : "Den får"} ikke tilgang til hjemmene eller enhetene dine. Koble bare til servere du kjenner.</small>
+<form id="koble" method="post" action="/koble" class="r"><input type="hidden" name="kode" value="${esc(kode)}"><input type="hidden" name="csrf" value="${esc(csrf)}"><button name="svar" value="nei">Avvis</button><button class="g" name="svar" value="ja">Koble til${flere ? " alle" : ""}</button></form>`)));
 }
 
 /** Svaret på en kode fra en server: avvis, eller koble den til (fra /koble og fra appene via /oauth/app/koble). */
@@ -4076,13 +4132,19 @@ async function kobleBeslutt(env, req, reg, iss, epost, device_code, d, ja, valg 
   const fra = valg.kilde ? " (fra " + valg.kilde + ")" : "";
   if (!ja) {
     await intern(reg, "/cloud/kobling-sett", { device_code, data: { ...d, status: "avvist" } });
-    await logg(env, "cloud_kobling_avvist", epost, { tekst: d.name + fra });
-    return {};
+    await logg(env, "cloud_kobling_avvist", epost, { tekst: koblingNavn(d) + fra });
+    return [];
   }
-  const r = await kobleServer(env, reg, iss, epost, d, { fjern: !!valg.fjern, navn: valg.navn });
-  await intern(reg, "/cloud/kobling-sett", { device_code, data: { ...d, status: "godkjent", svar: r.svar } });
-  await logg(env, "cloud_server_koblet", epost, { ...kilde(req), tekst: d.name + fra });
-  return r;
+  // Én godkjenning kobler alle serverne i koden. valg.fjern og valg.navn er lister (én per server).
+  const ut = [];
+  for (const [i, x] of koblingServere(d).entries()) {
+    ut.push({ ...(await kobleServer(env, reg, iss, epost, x, { fjern: !!(valg.fjern && valg.fjern[i]), navn: valg.navn && valg.navn[i] })), info: x });
+    await logg(env, "cloud_server_koblet", epost, { ...kilde(req), tekst: x.name + fra });
+  }
+  // Svaret serveren henter med poll: som før for én server, og {servers: [...]} når den ba om flere med `servers`.
+  const svarUt = d.flere ? { servers: ut.map((r) => ({ kind: r.info.kind, instance_id: r.info.instans || null, ...r.svar })) } : ut[0].svar;
+  await intern(reg, "/cloud/kobling-sett", { device_code, data: { ...d, status: "godkjent", svar: svarUt } });
+  return ut;
 }
 
 /** Godkjenn en server for kontoen: nøkkel, innloggingsapp (OIDC), fjerntilgang og flis i Skjold Cloud. Brukes av
@@ -4091,7 +4153,8 @@ async function kobleServer(env, reg, iss, epost, d, valg = {}, tidligere = null)
   const naa = Math.floor(Date.now() / 1000);
   const server_secret = "sks_" + tilfeldig(40, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
   const srv = { id: "srv_" + tilfeldig(16, "abcdefghijklmnopqrstuvwxyz0123456789"), eier: epost, kind: d.kind, name: d.name, version: d.version, urls: d.urls,
-    hemmelighet: await sha256hex(server_secret), laget: naa, sist: naa, client_id: "", port: d.port || 7979, upstream: d.upstream || "127.0.0.1", remote: { enabled: false } };
+    hemmelighet: await sha256hex(server_secret), laget: naa, sist: naa, client_id: "", port: d.port || 7979, upstream: d.upstream || "127.0.0.1", remote: { enabled: false },
+    ...(d.instans ? { instans: d.instans } : {}), ...(d.fjernValg && d.fjernValg.sti ? { sti: d.fjernValg.sti } : {}) };
   let oidcSvar = null;
   if (d.redirect_uris.length) {
     const client_secret = "skh_" + tilfeldig(40, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
@@ -4248,7 +4311,7 @@ async function tunnelLag(env, srv, navn, port) {
     const dns = await cf(env, "POST", "/zones/" + (await cfSone(env)) + "/dns_records", { type: "CNAME", name: vert, content: t.id + ".cfargotunnel.com", proxied: true,
       comment: "Skjold Cloud: " + srv.name + " (" + srv.id + ", " + srv.eier + ")" });
     const token = await cf(env, "GET", acct + "/cfd_tunnel/" + t.id + "/token");
-    return { lagret: { enabled: true, navn, hostname: vert, url: "https://" + vert, tunnel_id: t.id, dns_id: dns.id, port }, token };
+    return { lagret: { enabled: true, navn, hostname: vert, url: tunnelUrl(vert, srv), tunnel_id: t.id, dns_id: dns.id, port }, token };
   } catch (e) {
     await cf(env, "DELETE", acct + "/cfd_tunnel/" + t.id + "?cascade=true").catch(() => {});
     throw e;
@@ -4259,7 +4322,11 @@ async function tunnelSlett(env, r) {
   if (r.dns_id) await cf(env, "DELETE", "/zones/" + (await cfSone(env)) + "/dns_records/" + r.dns_id).catch((e) => console.log("DNS", String(e)));
   await cf(env, "DELETE", "/accounts/" + env.CF_ACCOUNT_ID + "/cfd_tunnel/" + r.tunnel_id + "?cascade=true").catch((e) => console.log("tunnel", String(e)));
 }
-const remoteSvar = (r, token) => (r && r.enabled ? { enabled: true, hostname: r.hostname, url: r.url, tunnel_id: r.tunnel_id, tunnel_token: token || null } : { enabled: false, ...(r && r.feil ? { error: r.feil } : {}) });
+const remoteSvar = (r, token) => (r && r.enabled ? { enabled: true, hostname: r.hostname, url: r.url, path: pathAv(r.url), tunnel_id: r.tunnel_id, tunnel_token: token || null } : { enabled: false, ...(r && r.feil ? { error: r.feil } : {}) });
+const pathAv = (u) => { try { return new URL(u).pathname || "/"; } catch { return "/"; } };
+/** Tunneladressen med stien tjenesten ligger under (srv.sti, f.eks. «/kalender/»). Ingress kan ikke skrive om stier, så
+ * tunnelen sender alt til roten av serveren, og serveren sender selv «/» videre til stien når Host er tunnelvertsnavnet. */
+const tunnelUrl = (vert, srv) => "https://" + vert + (srv.sti || "");
 const callback = (url) => url.replace(/\/+$/, "") + "/api/auth/skjold/callback";
 
 /** Slå på (eller bytt navn) for en server: tunnel + DNS, adressen i /cloud og redirect-URI-en på innloggingsappen. */
@@ -4285,7 +4352,7 @@ async function fjerntilgangNyttNavn(env, reg, srv, navn) {
   } catch (e) { await intern(reg, "/cloud/tunnelnavn-fri", { navn: tunnelNokkel(srv.kind, navn), server: srv.id }); throw e; }
   if (gml.dns_id) await cf(env, "DELETE", "/zones/" + (await cfSone(env)) + "/dns_records/" + gml.dns_id).catch((e) => console.log("DNS", String(e)));
   await intern(reg, "/cloud/tunnelnavn-fri", { navn: tunnelNokkel(srv.kind, gml.navn), server: srv.id });
-  srv.remote = { ...gml, navn, hostname: vert, url: "https://" + vert, dns_id: dns.id };
+  srv.remote = { ...gml, navn, hostname: vert, url: tunnelUrl(vert, srv), dns_id: dns.id };
   srv.urls = { ...srv.urls, remote: srv.remote.url };
   if (srv.client_id) {
     const k = (await (await intern(reg, "/oidc/klient-hent", { id: srv.client_id })).json()).klient;

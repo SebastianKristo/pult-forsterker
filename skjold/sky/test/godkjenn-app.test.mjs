@@ -178,6 +178,18 @@ test("koble til en server med kode fra appen, og grensen for svar", async () => 
   assert.equal(poll.status, 200); assert.match(poll.data.server_secret, /^sks_/); assert.ok(poll.data.oidc.client_id);
   assert.equal((await app("/oauth/app/koble", t.access_token, "POST", { kode: start.data.user_code, svar: "ja" })).status, 404);
 
+  // én kode for to servere: appen får begge i `servere` og godkjenner dem med ett svar
+  const flere = await hent("/api/cloud/pair/start", { bruker: "", metode: "POST", kropp: { servers: [
+    { kind: "skjold-lab", name: "Skjoldlab", urls: { local: ["http://192.168.1.20:3000"] }, remote: { enabled: false } },
+    { kind: "skjold-kalender", name: "Skjold Kalender", urls: { local: ["http://192.168.1.20:3000/kalender/"] }, remote: { enabled: false, path: "/kalender/" } }] } });
+  const info2 = await app("/oauth/app/koble?kode=" + flere.data.user_code, t.access_token);
+  assert.equal(info2.data.navn, "Skjoldlab og Skjold Kalender");
+  assert.deepEqual(info2.data.servere.map((x) => x.type), ["Skjold Lab", "Skjold Kalender"]);
+  assert.equal(info2.data.fjerntilgang, false);
+  assert.equal((await app("/oauth/app/koble", t.access_token, "POST", { kode: flere.data.user_code, svar: "ja" })).data.status, "koblet");
+  const poll2 = await hent("/api/cloud/pair/poll", { bruker: "", metode: "POST", kropp: { device_code: flere.data.device_code } });
+  assert.deepEqual(poll2.data.servers.map((x) => x.kind), ["skjold-lab", "skjold-kalender"]);
+
   // høyst 30 svar i timen per innlogging
   let siste = 0;
   for (let i = 0; i < 30; i++) siste = (await app("/oauth/app/godkjenn/finnesikke" + i, t.access_token, "POST", { svar: 11 })).status;
