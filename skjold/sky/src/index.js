@@ -3907,6 +3907,18 @@ const koblingNavn = (d) => koblingServere(d).map((x) => x.name).join(" og ");
 const tilbyTunnel = (env, rolle, x) => tunnelPa(env) && !!rolle.valhalla && !!TUNNEL_PREFIKS[x.kind] && !(x.fjernValg && x.fjernValg.av);
 
 /** Flisen i Skjold Cloud for en koblet server (id = server_id). Legg til/oppdater, eller fjern med fjern=true. */
+/** Den offentlige adressen i serverens redirect-URI-er (https, ikke privat IP), eller "". */
+async function adresseFraKlient(env, srv) {
+  if (!srv.client_id) return "";
+  try {
+    const k = (await (await intern(registerStub(env), "/oidc/klient-hent", { id: srv.client_id })).json()).klient;
+    for (const r of (k && k.redirects) || []) {
+      const u = new URL(r);
+      if (u.protocol === "https:" && !/^(10|127|192\.168|172\.(1[6-9]|2\d|3[01]))\./.test(u.hostname) && !/\.local$/.test(u.hostname)) return u.origin;
+    }
+  } catch {}
+  return "";
+}
 async function cloudFlis(env, epost, srv, fjern = false, deltAv = "") {
   const k = kontoStub(env, epost);
   const liste = (await (await intern(k, "/konto/tjenester", {})).json()).tjenester || [];
@@ -3915,7 +3927,8 @@ async function cloudFlis(env, epost, srv, fjern = false, deltAv = "") {
     const gml = liste.find((t) => t.id === srv.id);
     // Interne Docker-adresser (172.17–31.x) kan ikke brukes fra hjemmenettet, så de vises ikke.
     const lokal = srv.urls.local.find((u) => { try { return !/^172\.(1[7-9]|2\d|3[01])\./.test(new URL(u).hostname); } catch { return false; } }) || "";
-    const url = srv.urls.remote || lokal;
+    // Reserve: tjenestens egen adresse fra «Logg inn med Skjold» (f.eks. KLANG_PUBLIC_URL), når den ikke meldte inn noen.
+    const url = srv.urls.remote || lokal || await adresseFraKlient(env, srv);
     // Et generisk navn («Skjold», tomt) blir navnet på tjenesten, f.eks. «Skjold Media».
     const navn = !srv.name || /^skjold$/i.test(srv.name.trim()) ? (SERVERTYPER[srv.kind]?.navn || srv.name) : srv.name;
     if (url) uten.splice(gml ? liste.indexOf(gml) : uten.length, 0, { id: srv.id, navn, url, type: SERVERTYPER[srv.kind]?.type || "annet",
