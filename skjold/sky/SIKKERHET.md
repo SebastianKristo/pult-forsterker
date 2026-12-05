@@ -15,9 +15,10 @@ Cloudflare Access står foran hele `hjem.skjold-lab.com`, unntatt stiene i Bypas
 | `/oauth/app/*`, `/oauth/userinfo` | ja | appservere | access_token (ES256, `typ: at`, `aud` = utsteder), `fid` og samtykke, vern |
 | `/.well-known/*`, `/oauth/jwks`, `/oauth/bilde/*` | ja | alle | offentlig (nøkkel, profilbilde fra `sub`) |
 | `/api/cloud/*` | ja | servere | servernøkkel (Basic), koblingsnøkkel (`skk_`), `device_code`, vern |
+| `/api/nettleser/*` | ja | Skjold Nettleser | token `skn_` (SHA-256 lagret), koblingskode (8 tegn, 10 min) + hemmelighet (48 tegn), vern; CORS `*` uten cookies |
 | `/enhet/*` | ja | Skjold-enheter | enhetsnøkkel (64 hex, SHA-256 lagret), koblingskode (6 tegn, 10 min), vern |
 | `/hoyttaler/*`, `/del/*`, `/api/vedlikehold`, `/api/post/avmeld` | ja | alle | anonyme, grenser per IP; avmelding med HMAC |
-| `/api/hjem/*`, `/api/valhalla/*`, `/koble`, `/epost-inn` | nei | innloggede | Access-JWT (eller `__Host-skjold_id`), økt med totrinn, roller, CSRF (Origin) |
+| `/api/hjem/*`, `/api/valhalla/*`, `/koble`, `/nettleser/koble`, `/epost-inn` | nei | innloggede | Access-JWT (eller `__Host-skjold_id`), økt med totrinn, roller, CSRF (Origin) |
 | statiske filer (`/`, `/konto/`, `/valhalla/`) | nei | innloggede | Access; sikkerhetshoder fra `skjold/app/public/_headers` |
 
 Uten Access (bypass-stiene, eller om Access er feilsatt) er Workeren selv siste forsvarslinje: alt over sjekkes i
@@ -62,7 +63,7 @@ Ingen hemmeligheter logges. Hendelsesloggen (Valhalla) har e-post, IP, by og lan
 
 - Mislykkede forsøk telles per IP (SHA-256) og per konto i registeret: `/api/inn/passkey`, `…/2fa/bekreft`,
   `…/passkey/login`, `/koble` (ukjent kode), `/enhet/kobl`, `/oauth/token`, `/oauth/revoke`, `/oauth/app/*`,
-  `/api/cloud/*` (feil nøkkel, ukjent `device_code`) og `/api/post/avmeld`.
+  `/api/cloud/*` (feil nøkkel, ukjent `device_code`), `/api/nettleser/koble/token` og `/api/hjem/nettleser/godkjenn` (ukjent kode) og `/api/post/avmeld`.
 - IP: 20 feil på 15 minutter låser i 1 minutt, så 2, 4, 8 … (høyst et døgn). Konto: 10 feil på 15 minutter, høyst en
   time (så ingen kan stenge andre ute lenge). Etter et døgn i ro begynner det på nytt. Svaret er 429 med `Retry-After`,
   og låsingen logges som `vern_sperret`.

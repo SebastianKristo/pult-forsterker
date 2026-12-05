@@ -344,6 +344,36 @@ domene for medietunnelene om ønskelig). Uten `CF_API_TOKEN` og `CF_ACCOUNT_ID` 
 `media-*`-adressene skal ikke ligge bak Access. Merk at mye video gjennom Cloudflares proxy på gratisplanen er en
 gråsone i vilkårene.
 
+## Skjold Nettleser (synk av bokmerker, faner og historikk)
+
+Kontrakten ligger i `nettleser/docs/KONTRAKT.md` i `skjold`-repoet. Alt krypteres i nettleseren. Cloud lagrer bare
+krypterte blokker og kan ikke lese dem.
+
+Kobling med kode, uten hemmelighet i appen:
+
+1. `POST /api/nettleser/koble/start {navn}` → `{kode: "ABCD-EFGH", hemmelig, utloper, url}`. Koden varer i 10 minutter.
+   Høyst 30 per time per IP.
+2. Brukeren åpner `/nettleser/koble?kode=…`, logger inn og trykker «Koble til» (eller «Avbryt»). Siden kaller
+   `POST /api/hjem/nettleser/godkjenn {kode, avvis?}` med økten (CSRF, totrinn og sperring som resten av `/api/hjem`).
+3. `POST /api/nettleser/koble/token {kode, hemmelig}` → 202 `{venter: true}`, én gang 200 `{token: "skn_…", epost,
+   enhet}`, ellers 410 (avvist, utløpt eller ukjent). Feil kode eller hemmelighet telles i vernet.
+
+Med `Authorization: Bearer skn_…` (CORS `*`, ingen cookies):
+
+- `GET /api/nettleser/meg` → `{epost, enhet, navn, enheter: [{id, navn, sist}]}`
+- `GET /api/nettleser/data[?bare=meta]` → `{blokker: {<navn>: {data, t, enhet}}}`
+- `PUT /api/nettleser/data/<navn> {data, forrige?}` → `{ok, t}`, eller 409 `{t}` når `forrige` er eldre enn det
+  som er lagret. Navn: `bokmerker`, `historikk` eller `faner-<enhet>` (bare enhetens egen). `data` høyst 400 000 tegn.
+- `DELETE /api/nettleser/token` kobler fra denne enheten. Fanene dens slettes.
+
+Kontosiden: `GET /api/hjem/nettleser/enheter` og `DELETE /api/hjem/nettleser/enheter/<id>`.
+
+Lagring: tokenet lagres bare som SHA-256, i registeret (hash → konto og enhet) og hos enheten i kontoens Durable
+Object. Blokkene ligger i kontoens Durable Object, delt i biter på høyst 32 000 tegn (under 100 kB). Høyst 50
+nettlesere per konto.
+
+**Access:** `api/nettleser/` må slippe forbi Access (som `api/cloud/`). `/nettleser/koble` kan ligge bak Access.
+
 ## Skjold Post: e-post via Proton
 
 Skjold Cloud sender e-post fra `skjold-lab.com` gjennom Proton Mail med eget domene. Workeren snakker SMTP direkte med
