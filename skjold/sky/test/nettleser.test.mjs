@@ -157,3 +157,24 @@ test("kontosiden: liste og koble fra", async () => {
   // dataene til kontoen er der fortsatt for de andre enhetene
   assert.equal((await send("/api/nettleser/data", { metode: "GET", token: b.token })).data.blokker.historikk.data, "h");
 });
+
+test("tjenester: serverne på kontoen med adresser, uten hemmeligheter, bare egen konto", async () => {
+  const kobl = async (epost, kropp) => {
+    const { nokkel } = (await api(mf, "POST", "/api/hjem/konto/autokobling", epost, { navn: "Test" })).data;
+    const r = await mf.dispatchFetch(B + "/api/cloud/pair/auto", { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + nokkel },
+      body: JSON.stringify({ version: "1.0", redirect_uris: [], remote: { enabled: false }, ...kropp }) });
+    assert.equal(r.status, 200);
+  };
+  await kobl("tjeneste@test.no", { kind: "skjold-musikk", name: "Musikk", urls: { remote: "https://musikk.eksempel.no", local: ["http://192.168.1.20:4747"] } });
+  await kobl("annen@test.no", { kind: "skjold-drive", name: "Annens drive", urls: { remote: "", local: ["http://192.168.1.40:8484"] } });
+  const { token } = await koble("tjeneste@test.no");
+  const r = await send("/api/nettleser/tjenester", { metode: "GET", token });
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get("access-control-allow-origin"), "*");
+  assert.equal(r.data.servers.length, 1);
+  assert.equal(r.data.servers[0].kind, "skjold-musikk");
+  assert.equal(r.data.servers[0].urls.remote, "https://musikk.eksempel.no");
+  assert.ok(r.data.cloud_url.startsWith("http"));
+  assert.ok(!JSON.stringify(r.data).includes("hemmelig"));
+  assert.equal((await send("/api/nettleser/tjenester", { metode: "GET" })).status, 401);
+});

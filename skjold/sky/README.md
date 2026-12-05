@@ -361,6 +361,7 @@ Kobling med kode, uten hemmelighet i appen:
 Med `Authorization: Bearer skn_…` (CORS `*`, ingen cookies):
 
 - `GET /api/nettleser/meg` → `{epost, enhet, navn, enheter: [{id, navn, sist}]}`
+- `GET /api/nettleser/tjenester` – serverne på kontoen med adresser (til Skjold-tjenestene i ny fane).
 - `GET /api/nettleser/data[?bare=meta]` → `{blokker: {<navn>: {data, t, enhet}}}`
 - `PUT /api/nettleser/data/<navn> {data, forrige?}` → `{ok, t}`, eller 409 `{t}` når `forrige` er eldre enn det
   som er lagret. Navn: `bokmerker`, `historikk` eller `faner-<enhet>` (bare enhetens egen). `data` høyst 400 000 tegn.
