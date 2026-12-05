@@ -2,7 +2,8 @@
 """Ferdige fastvarer for nettleserflashing (skjold-lab.com/flasher/<produkt>/ og Skjold Flasher), uten egne hemmeligheter.
 
     python3 esphome/lag_ferdig.py sensor ut/   → skjold-sensor.yaml, skjold-sensor-d1mini.yaml, skjold-sensor-manifest.json
-    python3 esphome/lag_ferdig.py bryter ut/   → skjold-bryter.yaml, skjold-bryter-d1mini.yaml, skjold-bryter-manifest.json
+    python3 esphome/lag_ferdig.py bryter ut/   → skjold-bryter.yaml, skjold-bryter-d1mini.yaml, skjold-bryter-devkit.yaml,
+                                                 skjold-bryter-manifest.json, skjold-bryter-devkit-manifest.json
     python3 esphome/lag_ferdig.py ir ut/       → skjold-ir.yaml, skjold-ir-d1mini.yaml, skjold-dokk.yaml,
                                                  skjold-ir-manifest.json, skjold-dokk-manifest.json
 Wi-Fi settes rett etter flashingen (Improv over USB i nettleseren) eller via tilgangspunktet. API-et er uten egen
@@ -26,9 +27,11 @@ PRODUKT = {
                             **{f"skjold-sensor-{v}-manifest.json": (f"Skjold Sensor {n}", [("ESP32", f"skjold-sensor-{v}-esp32-firmware.bin"),
                                                                                            ("ESP8266", f"skjold-sensor-{v}-d1mini-firmware.bin")])
                                for v, n in (("lys", "Lys"), ("klima", "Klima"), ("bevegelse", "Bevegelse"))}}},
-    "bryter": {"filer": ["skjold-bryter.yaml", "skjold-bryter-d1mini.yaml"], "kopier": [],
+    # ESP32 DevKit har andre pinner enn ESP32 D1 mini, men samme brikke: eget manifest (nettleseren velger etter brikken)
+    "bryter": {"filer": ["skjold-bryter.yaml", "skjold-bryter-d1mini.yaml", "skjold-bryter-devkit.yaml"], "kopier": [],
                "manifest": {"skjold-bryter-manifest.json": ("Skjold Bryter", [("ESP32", "skjold-bryter-esp32-firmware.bin"),
-                                                                             ("ESP8266", "skjold-bryter-d1mini-firmware.bin")])}},
+                                                                             ("ESP8266", "skjold-bryter-d1mini-firmware.bin")]),
+                            "skjold-bryter-devkit-manifest.json": ("Skjold Bryter (ESP32 DevKit)", [("ESP32", "skjold-bryter-devkit-firmware.bin")])}},
     # Skjold Jord sover mellom målingene: ingen «Fastvare»-sjekk mot nettsiden (den ville hentet manifestet ved hver
     # oppvåkning og brukt batteri). Oppdater med OTA fra ESPHome eller kommandolinjen (kabinett/jord/LES_MEG.md).
     "jord": {"filer": ["skjold-jord.yaml"], "kopier": [], "uten_oppdatering": True,
@@ -44,7 +47,7 @@ PRODUKT = {
 # fastvare du har bygget selv (med Wi-Fi i secrets.yaml) skal ikke byttes ut med en som mangler Wi-Fi-oppsettet.
 NETT = "https://skjold-lab.com/flasher"
 KILDE = {"skjold-sensor": f"{NETT}/sensor/manifest.json", "skjold-sensor-lys": f"{NETT}/sensor/lys/manifest.json",
-         "skjold-sensor-klima": f"{NETT}/sensor/klima/manifest.json", "skjold-sensor-bevegelse": f"{NETT}/sensor/bevegelse/manifest.json", "skjold-bryter": f"{NETT}/bryter/manifest.json",
+         "skjold-sensor-klima": f"{NETT}/sensor/klima/manifest.json", "skjold-sensor-bevegelse": f"{NETT}/sensor/bevegelse/manifest.json", "skjold-bryter": f"{NETT}/bryter/manifest.json", "skjold-bryter-devkit": f"{NETT}/bryter/devkit/manifest.json",
          "skjold-ir": f"{NETT}/ir/manifest.json", "skjold-kassett": f"{NETT}/kassett/manifest.json"}
 
 
