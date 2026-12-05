@@ -428,6 +428,9 @@ export default {
     // --- Skjold Post: avmelding fra delings-e-poster (lenken i e-posten, uten innlogging) ---
     if (p === "/api/post/avmeld") return bakVern(env, req, "post/avmeld", () => postAvmeld(req, env, url), { erFeil: (s) => s === 400 });
     if (p === "/koble" || p === "/koble/") return kobleSide(req, env, url, ctx);
+    // --- Skjold Nettleser: godkjenningssiden (innlogget) og synk-API-et (Bearer skn_…, CORS *) ---
+    if (p === "/nettleser/koble" || p === "/nettleser/koble/") return nettleserSide(req, env, url, ctx);
+    if (p.startsWith("/api/nettleser/")) return nettleserApi(req, env, url, ctx);
 
     // --- brukere (bak Access) ---
     if (p === "/api/hjem" || p.startsWith("/api/hjem/") || p === "/api/valhalla" || p.startsWith("/api/valhalla/")) {
@@ -457,10 +460,12 @@ export default {
         if (somSperret(p, req.method)) return feil(403, "ikke tillatt mens du er logget inn som en annen konto");
         if (req.method !== "GET") await logg(env, "som_handling", som.epost, { av: epost, tekst: req.method + " " + p });
         if (p === "/api/hjem/konto" || p.startsWith("/api/hjem/konto/")) return medOkt(await kontoApi(req, env, som.epost, url, okt));
+        if (p.startsWith("/api/hjem/nettleser/")) return medOkt(await nettleserKontoApi(req, env, som.epost, url));
         return medOkt(await api(req, env, som.epost, url));
       }
       if (p === "/api/hjem/konto" || p.startsWith("/api/hjem/konto/")) return medOkt(await kontoApi(req, env, epost, url, okt));
       if (p === "/api/hjem/post" || p.startsWith("/api/hjem/post/")) return medOkt(await postApi(req, env, epost, rolle, url));
+      if (p.startsWith("/api/hjem/nettleser/")) return medOkt(await nettleserKontoApi(req, env, epost, url));
       if (p.startsWith("/api/valhalla")) {
         if (!rolle.valhalla) return feil(403, "bare for Skjold Lab Valhalla-administratorer");
         return medOkt(await valhalla(req, env, epost, rolle, url));
@@ -1134,7 +1139,7 @@ async function lesSom(req, env, admin) {
   if (!mål || !(Number(exp) > Date.now() / 1000) || !likTid(sig || "", await oktSign(env, "som|" + admin + "|" + mål + "|" + exp))) return null;
   return { epost: mål, utloper: Number(exp) };
 }
-const somSperret = (p, m) => /^\/api\/hjem\/konto\/(2fa|passkey|godkjenn)\b/.test(p) || /^\/api\/hjem\/post\b/.test(p) || (/^\/api\/hjem\/konto\/personer\b/.test(p) && m !== "GET") || p === "/api/hjem/konto/logg-ut-overalt"
+const somSperret = (p, m) => /^\/api\/hjem\/konto\/(2fa|passkey|godkjenn)\b/.test(p) || /^\/api\/hjem\/post\b/.test(p) || (/^\/api\/hjem\/nettleser\b/.test(p) && m !== "GET") || (/^\/api\/hjem\/konto\/personer\b/.test(p) && m !== "GET") || p === "/api/hjem/konto/logg-ut-overalt"
   || (p.startsWith("/api/hjem/konto/okter/") && m === "DELETE") || (p === "/api/hjem/konto" && m === "DELETE");
 
 const gyldigEpost = (e) => /^[^@\s]{1,64}@[^@\s]{1,190}\.[a-z]{2,}$/i.test(String(e || ""));
@@ -1788,6 +1793,7 @@ export class Konto extends DurableObject {
     if (sti.startsWith("/i/sync/")) return this.sync(sti.slice(7), b);
     if (sti.startsWith("/i/konto/")) return this.konto(sti.slice(8), b);
     if (sti.startsWith("/i/okt/")) return this.okt(sti.slice(6), b);
+    if (sti.startsWith("/i/nettleser/")) return this.nettleser(sti.slice(12), b);
     // «Uten hjem»: kontoens eget, skjulte sted. Første forslag blir id-en; senere kall får den lagrede.
     if (sti === "/i/eget") {
       const har = await this.ctx.storage.get("egetSted");
@@ -3066,6 +3072,7 @@ export class Register extends DurableObject {
     const st = this.ctx.storage, naa = Math.floor(Date.now() / 1000);
     if (sti.startsWith("/oidc/")) { const r = await oidcRegister(st, sti, b); if (r) return r; }
     if (sti.startsWith("/cloud/")) { const r = await cloudRegister(st, sti, b); if (r) return r; }
+    if (sti.startsWith("/nettleser/")) { const r = await nettleserRegister(st, sti, b); if (r) return r; }
     if (sti === "/bruker") {
       const e = String(b.epost || "").toLowerCase();
       const k = (await st.get("k:" + e)) || { forst: naa, sist: 0, sperret: false, admin: false };
@@ -4933,3 +4940,292 @@ async function naboApi(req, env, iss, id, hva, url) {
   if (ny.ok) await logg(env, "cloud_tjenestetoken", fra.eier, { tekst: `${fra.name} → ${til.name} (${scope})` });
   return svar({ token, token_type: "Bearer", expires_in: TJENESTE_TOKEN_SEK, scope, aud: claims.aud, til: naboVisning(til) });
 }
+
+// ---------- Skjold Nettleser: synk av bokmerker, faner og historikk (kontrakt: nettleser/docs/KONTRAKT.md i skjold) ----------
+// Nettleseren kobles med kode (som innlogging på TV): start → brukeren godkjenner på /nettleser/koble → token én gang.
+// Tokenet (skn_…) lagres bare som SHA-256: i registeret (hash → konto og enhet) og hos enheten i kontoens Durable Object.
+// Blokkene er kryptert på enheten. Cloud ser dem aldri i klartekst, og lagrer dem delt i biter under 100 kB.
+const NL_HEMMELIG_TEGN = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";   // 64 tegn: ingen skjevhet
+const NL_START_PER_TIME = 30;      // nye koder per IP i timen
+const NL_DATA_MAKS = 400000;       // tegn per blokk
+const NL_BIT = 32000;              // tegn per bit: høyst 64 kB selv om teksten skulle lagres med to byte per tegn
+const NL_MAKS_ENHETER = 50;        // nettlesere per konto
+const NL_BLOKK = /^(bokmerker|historikk|faner-[a-z0-9]{1,40})$/;
+const NL_CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "authorization, content-type",
+  "access-control-allow-methods": "GET, PUT, DELETE, POST", "access-control-max-age": "86400" };
+const nlKode = (v) => String(v || "").toUpperCase().replace(/[^A-Z0-9]/g, "").replace(/^(.{4})(.{4})$/, "$1-$2");
+const nlNavn = (v) => String(v || "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+
+/** Offentlige kall for nettleseren (/api/nettleser/*). Ingen cookies: CORS * er trygt. */
+async function nettleserApi(req, env, url, ctx) {
+  const r = await nettleserApiIndre(req, env, url, ctx);
+  const ny = new Response(r.body, r);
+  for (const [k, v] of Object.entries(NL_CORS)) ny.headers.set(k, v);
+  return ny;
+}
+async function nettleserApiIndre(req, env, url) {
+  const p = url.pathname, m = req.method, reg = registerStub(env);
+  if (m === "OPTIONS") return new Response(null, { status: 204 });
+  if (p === "/api/nettleser/koble/start") {
+    if (m !== "POST") return feil(405, "bruk POST");
+    const ip = await sha256hex("skjold-ip:" + (req.headers.get("cf-connecting-ip") || "lokal"));
+    const rl = await (await intern(reg, "/cloud/tell", { nokkel: "ns|" + ip, maks: NL_START_PER_TIME })).json();
+    if (!rl.ok) return json({ feil: "for mange forsøk – prøv igjen om en time" }, 429, { "retry-after": "3600" });
+    const b = await lesJson(req);
+    const navn = nlNavn(b.navn) || "Skjold Nettleser";
+    const hemmelig = tilfeldig(48, NL_HEMMELIG_TEGN), utloper = Date.now() + KODE_TTL_MS;
+    for (let i = 0; i < 5; i++) {
+      const kode = tilfeldig(4, KODE_TEGN) + "-" + tilfeldig(4, KODE_TEGN);
+      const ok = (await (await intern(reg, "/nettleser/kode-ny", { kode, data: { hh: await sha256hex(hemmelig), navn, utloper, status: "venter",
+        ip: req.headers.get("cf-connecting-ip") || "", land: (req.cf && req.cf.country) || "", by: (req.cf && req.cf.city) || "" } })).json()).ok;
+      if (ok) return json({ kode, hemmelig, utloper, url: utsteder(env, url) + "/nettleser/koble?kode=" + kode });
+    }
+    return feil(503, "fant ingen ledig kode – prøv igjen");
+  }
+  if (p === "/api/nettleser/koble/token") {
+    if (m !== "POST") return feil(405, "bruk POST");
+    const laast = await vernSjekk(env, req);
+    if (laast) return laast;
+    const b = await lesJson(req);
+    const kode = nlKode(b.kode), hemmelig = String(b.hemmelig || "");
+    const token = "skn_" + tilfeldig(43, NL_HEMMELIG_TEGN), th = await sha256hex(token);
+    const r = await (await intern(reg, "/nettleser/token-ta", { kode, hh: await sha256hex(hemmelig), th })).json();
+    if (r.status === "venter") return json({ venter: true }, 202);
+    if (r.status !== "ok") {
+      if (r.status === "ukjent" || r.status === "feil") await vernFeil(env, req, "nettleser/koble");
+      return feil(410, r.status === "avvist" ? "koblingen ble avvist" : "koden er ukjent eller utløpt – start på nytt");
+    }
+    await intern(kontoStub(env, r.epost), "/nettleser/enhet-token", { enhet: r.enhet, th });
+    return json({ token, epost: r.epost, enhet: r.enhet });
+  }
+  // --- alt under krever tokenet ---
+  const t = /^Bearer\s+(skn_[A-Za-z0-9_-]{20,100})$/.exec(req.headers.get("authorization") || "");
+  const nekt = () => json({ feil: "mangler eller ugyldig token" }, 401, { "www-authenticate": 'Bearer realm="Skjold Nettleser"' });
+  if (!t) return nekt();
+  const th = await sha256hex(t[1]);
+  const tok = (await (await intern(reg, "/nettleser/token-hent", { th })).json()).token;
+  if (!tok) return nekt();
+  const k = kontoStub(env, tok.epost);
+  const sjekk = await (await intern(k, "/nettleser/sjekk", { enhet: tok.enhet, th })).json();
+  if (!sjekk.ok) { await intern(reg, "/nettleser/token-slett", { th }); return nekt(); }   // enheten er koblet fra
+  const rolle = await kontoRolle(env, tok.epost);
+  if (rolle.sperret) return feil(403, "kontoen er sperret – kontakt Skjold Lab");
+  const vh = await vedlikehold(env);
+  if (vh.aktiv && !rolle.valhalla) return json({ error: "vedlikehold", vedlikehold: vh }, 503);
+  if (p === "/api/nettleser/meg" && m === "GET") {
+    const { enheter } = await (await intern(k, "/nettleser/enheter", {})).json();
+    return json({ epost: tok.epost, enhet: tok.enhet, navn: sjekk.navn, enheter: enheter.map((x) => ({ id: x.id, navn: x.navn, sist: x.sist })) });
+  }
+  if (p === "/api/nettleser/data" && m === "GET") return intern(k, "/nettleser/data", { bare: url.searchParams.get("bare") === "meta" });
+  const d = /^\/api\/nettleser\/data\/([^/]+)$/.exec(p);
+  if (d && m === "PUT") {
+    let navn = "";
+    try { navn = decodeURIComponent(d[1]); } catch { /* ugyldig %-koding: avvises under */ }
+    if (!NL_BLOKK.test(navn)) return feil(400, "ukjent blokk – bruk bokmerker, historikk eller faner-<enhet>");
+    if (navn.startsWith("faner-") && navn !== "faner-" + tok.enhet) return feil(403, "en enhet kan bare lagre sine egne faner");
+    const b = await lesJson(req);
+    if (typeof b.data !== "string") return feil(400, "data mangler");
+    if (b.data.length > NL_DATA_MAKS) return feil(413, "for stor – høyst " + NL_DATA_MAKS + " tegn");
+    if (b.forrige != null && !Number.isFinite(b.forrige)) return feil(400, "forrige må være et tall");
+    const r = await (await intern(k, "/nettleser/lagre", { navn, data: b.data, forrige: b.forrige ?? null, enhet: tok.enhet })).json();
+    return r.konflikt ? json({ t: r.t }, 409) : json({ ok: true, t: r.t });
+  }
+  if (p === "/api/nettleser/token" && m === "DELETE") {
+    await intern(k, "/nettleser/enhet-slett", { enhet: tok.enhet });
+    await intern(reg, "/nettleser/token-slett", { th });
+    await logg(env, "nettleser_frakoblet", tok.epost, { ...kilde(req), tekst: sjekk.navn });
+    return json({ ok: true });
+  }
+  return feil(404, "finnes ikke");
+}
+
+/**
+ * Kontosiden (cookie-økt, inne i /api/hjem-blokken: CSRF, sperring, vedlikehold og totrinn er sjekket):
+ *   POST   /api/hjem/nettleser/godkjenn {kode, avvis?}
+ *   GET    /api/hjem/nettleser/enheter
+ *   DELETE /api/hjem/nettleser/enheter/<id>
+ */
+async function nettleserKontoApi(req, env, epost, url) {
+  const p = url.pathname, m = req.method, reg = registerStub(env), k = kontoStub(env, epost);
+  if (p === "/api/hjem/nettleser/godkjenn" && m === "POST") {
+    const laast = await vernSjekk(env, req, { konto: epost });
+    if (laast) return laast;
+    const b = await lesJson(req), kode = nlKode(b.kode);
+    const d = /^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(kode) ? (await (await intern(reg, "/nettleser/kode-hent", { kode })).json()).data : null;
+    if (!d) { await vernFeil(env, req, "nettleser/godkjenn", epost); return feil(404, "koden er ukjent eller utløpt"); }
+    if (d.status !== "venter") return feil(409, "koden er allerede brukt");
+    if (b.avvis === true) {
+      await intern(reg, "/nettleser/kode-sett", { kode, status: "avvist" });
+      await logg(env, "nettleser_avvist", epost, { ...kilde(req), tekst: d.navn });
+      return json({ ok: true, avvist: true });
+    }
+    const ny = await (await intern(k, "/nettleser/enhet-ny", { navn: d.navn })).json();
+    if (!ny.enhet) return feil(409, ny.feil || "kunne ikke koble til");
+    const r = await (await intern(reg, "/nettleser/kode-sett", { kode, status: "godkjent", epost, enhet: ny.enhet })).json();
+    if (!r.ok) { await intern(k, "/nettleser/enhet-slett", { enhet: ny.enhet }); return feil(409, "koden er utløpt eller allerede brukt"); }
+    await logg(env, "nettleser_koblet", epost, { ...kilde(req), tekst: d.navn });
+    return json({ ok: true, enhet: ny.enhet, navn: d.navn });
+  }
+  if (p === "/api/hjem/nettleser/enheter" && m === "GET") {
+    const { enheter } = await (await intern(k, "/nettleser/enheter", {})).json();
+    return json({ enheter: enheter.map((x) => ({ id: x.id, navn: x.navn, laget: x.laget, sist: x.sist })) });
+  }
+  const e = /^\/api\/hjem\/nettleser\/enheter\/([a-z0-9]{1,40})$/.exec(p);
+  if (e && m === "DELETE") {
+    const r = await (await intern(k, "/nettleser/enhet-slett", { enhet: e[1] })).json();
+    if (!r.funnet) return feil(404, "fant ikke enheten");
+    if (r.th) await intern(reg, "/nettleser/token-slett", { th: r.th });
+    await logg(env, "nettleser_frakoblet", epost, { ...kilde(req), tekst: r.navn });
+    return json({ ok: true });
+  }
+  return feil(404, "finnes ikke");
+}
+
+/** Godkjenningssiden /nettleser/koble?kode=…: vis navnet og koden, og la brukeren trykke «Koble til» eller «Avbryt». */
+async function nettleserSide(req, env, url, ctx) {
+  if (req.method !== "GET" && req.method !== "HEAD") return feil(405, "bruk GET");
+  const kode = nlKode(url.searchParams.get("kode"));
+  const herfra = "/nettleser/koble" + (kode ? "?kode=" + encodeURIComponent(kode) : "");
+  const epost = await bruker(req, env);
+  if (!epost) return html(innSide({ tittel: "Logg inn på Skjold", merke: "SKJOLD NETTLESER", neste: herfra, epostLenke: "/epost-inn?neste=" + encodeURIComponent(herfra),
+    tekst: "Logg inn for å koble Skjold Nettleser til kontoen din." }), 401);
+  const rolle = await kontoRolle(env, epost);
+  if (rolle.sperret) return feilside("Skjold-kontoen er sperret. Kontakt Skjold Lab.", 403);
+  const vh = await vedlikehold(env);
+  if (vh.aktiv && !rolle.valhalla) return html(side("Vedlikehold", `<span class="m">SKJOLD NETTLESER</span><h1>Skjold er under vedlikehold</h1><p>${esc(vh.melding || "Prøv igjen litt senere.")}</p>`), 503);
+  const okt = await hentOkt(req, env, epost, rolle, ctx);
+  const medOkt = (r) => { if (okt.cookie) r.headers.append("set-cookie", okt.cookie); return r; };
+  if (!okt.bekreftet) return medOkt(html(side("Bekreft at det er deg", `<span class="m">SKJOLD NETTLESER</span><h1>Bekreft at det er deg</h1><p>Kontoen din har totrinnsbekreftelse. Bekreft først, så kobler du til nettleseren.</p><a class="b" href="/konto/?neste=${esc(encodeURIComponent(herfra))}">Bekreft</a>`)));
+  const ugyldig = (tekst) => medOkt(html(side("Koble til Skjold Nettleser", `<span class="m">SKJOLD NETTLESER</span><h1>Det gikk ikke</h1><div class="feil" role="alert">ⓘ <span>${esc(tekst)}</span></div><p>Start koblingen på nytt i Skjold Nettleser under Innstillinger → Synk.</p>`)));
+  if (!/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(kode)) return ugyldig("Lenken mangler koden.");
+  const d = (await (await intern(registerStub(env), "/nettleser/kode-hent", { kode })).json()).data;
+  if (!d) return ugyldig("Koden er ukjent eller utløpt.");
+  if (d.status !== "venter") return ugyldig("Denne koden er allerede brukt.");
+  const info = await (await intern(kontoStub(env, epost), "/konto/info", { epost })).json();
+  const fra = [d.by, d.land].filter(Boolean).join(", ");
+  const js = `const K=${JSON.stringify(kode)},m=document.getElementById('f'),s=document.getElementById('s'),v=document.getElementById('v');
+async function svar(avvis){for(const b of v.querySelectorAll('button'))b.disabled=true;m.textContent='';try{
+const r=await fetch('/api/hjem/nettleser/godkjenn',{method:'POST',headers:{'content-type':'application/json'},credentials:'same-origin',body:JSON.stringify({kode:K,avvis})});
+const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.feil||j.melding||'Det gikk ikke');
+v.style.display='none';s.querySelector('h1').textContent=avvis?'Avbrutt':'Nettleseren er koblet til';
+s.querySelector('p').textContent=avvis?'Nettleseren ble ikke koblet til kontoen din.':'Gå tilbake til Skjold Nettleser. Den begynner å synke om et øyeblikk.';
+}catch(e){m.textContent=e.message;for(const b of v.querySelectorAll('button'))b.disabled=false;}}
+document.getElementById('nei').onclick=()=>svar(true);document.getElementById('ja').onclick=()=>svar(false);`;
+  return medOkt(html(side("Koble til Skjold Nettleser", `<span class="m">SKJOLD NETTLESER · ${esc(kode)}</span><div id="s" style="display:flex;flex-direction:column;gap:14px"><h1>Koble «${esc(d.navn)}» til kontoen din?</h1>
+<p>Som <b style="color:#f2f2ee">${esc(info.navn || epost)}</b> (${esc(epost)}). Sjekk at koden er den samme som nettleseren viser${fra ? ". Forespørselen kom fra " + esc(fra) : ""}.</p></div>
+<div id="v" style="display:flex;flex-direction:column;gap:14px"><small>Nettleseren synker bokmerker, åpne faner og historikk. Alt krypteres på enheten med synkfrasen din, så Skjold Cloud kan ikke lese det. Du kan koble den fra under Konto når som helst.</small>
+<div class="r"><button id="nei" type="button">Avbryt</button><button id="ja" class="g" type="button">Koble til</button></div></div>
+<small id="f" role="alert" style="color:#ff9a8a"></small><script>${js}</script>`)));
+}
+
+/** Registeret: koblingskoder («nk:KODE», 10 minutter) og token-hash → konto og enhet («nt:<sha256>»). */
+async function nettleserRegister(st, sti, b) {
+  const naa = Date.now();
+  const kode = String(b.kode || ""), nk = "nk:" + kode;
+  if (sti === "/nettleser/kode-ny") {
+    const har = await st.get(nk);
+    if (har && har.utloper > naa) return json({ ok: false });
+    await st.put(nk, b.data);
+    for (const [k, v] of await st.list({ prefix: "nk:", limit: 500 })) if (v.utloper < naa - 600000) await st.delete(k);
+    return json({ ok: true });
+  }
+  if (sti === "/nettleser/kode-hent") {
+    const d = await st.get(nk);
+    if (!d || d.utloper < naa) return json({ data: null });
+    const { hh, ...ut } = d;
+    return json({ data: ut });
+  }
+  if (sti === "/nettleser/kode-sett") {   // bare fra «venter», og bare før koden går ut
+    const d = await st.get(nk);
+    if (!d || d.utloper < naa || d.status !== "venter") return json({ ok: false });
+    await st.put(nk, { ...d, status: b.status, epost: b.epost || "", enhet: b.enhet || "" });
+    return json({ ok: true });
+  }
+  if (sti === "/nettleser/token-ta") {   // nettleseren spør: token én gang etter godkjenning
+    const d = await st.get(nk);
+    if (!d) return json({ status: "ukjent" });
+    if (!likTid(String(b.hh || ""), d.hh)) return json({ status: "feil" });
+    if (d.status === "godkjent") {
+      await st.put("nt:" + b.th, { epost: d.epost, enhet: d.enhet });
+      await st.delete(nk);
+      return json({ status: "ok", epost: d.epost, enhet: d.enhet });
+    }
+    if (d.status === "avvist" || d.utloper < naa) { await st.delete(nk); return json({ status: d.status === "avvist" ? "avvist" : "utlopt" }); }
+    return json({ status: "venter" });
+  }
+  if (sti === "/nettleser/token-hent") return json({ token: (await st.get("nt:" + String(b.th || ""))) || null });
+  if (sti === "/nettleser/token-slett") { await st.delete("nt:" + String(b.th || "")); return json({ ok: true }); }
+  return null;
+}
+
+/**
+ * Kontoens Durable Object: enhetene («nl:enheter» → {id: {id, navn, laget, sist, th}}) og blokkene. En blokk er
+ * «nb:<navn>» → {t, enhet, biter, lengde} og bitene «nbd:<navn>:<i>» (høyst NL_BIT tegn hver). Alt skrives i én
+ * put, så en blokk aldri blir halvveis lagret.
+ */
+Konto.prototype.nettleser = async function (sti, b) {
+  const st = this.ctx.storage, naa = Date.now();
+  const enheter = (await st.get("nl:enheter")) || {};
+  const slettBlokk = async (navn) => {
+    const m = await st.get("nb:" + navn);
+    if (!m) return;
+    await st.delete(["nb:" + navn, ...Array.from({ length: m.biter }, (_, i) => "nbd:" + navn + ":" + i)]);
+  };
+  if (sti === "/enhet-ny") {
+    if (Object.keys(enheter).length >= NL_MAKS_ENHETER) return json({ feil: "for mange nettlesere – koble fra en først (Konto → Skjold Nettleser)" });
+    let id;
+    do id = "n" + tilfeldig(11, "abcdefghijklmnopqrstuvwxyz234567"); while (enheter[id]);
+    enheter[id] = { id, navn: nlNavn(b.navn) || "Skjold Nettleser", laget: naa, sist: 0, th: "" };
+    await st.put("nl:enheter", enheter);
+    return json({ enhet: id });
+  }
+  const id = String(b.enhet || ""), e = Object.hasOwn(enheter, id) ? enheter[id] : null;
+  if (sti === "/enhet-token") {
+    if (!e || e.th) return json({ ok: false });
+    e.th = b.th; e.sist = naa;
+    await st.put("nl:enheter", enheter);
+    return json({ ok: true });
+  }
+  if (sti === "/sjekk") {
+    if (!e || !e.th || !likTid(String(b.th || ""), e.th)) return json({ ok: false });
+    if (naa - (e.sist || 0) > 60000) { e.sist = naa; await st.put("nl:enheter", enheter); }   // «sist sett», høyst hvert minutt
+    return json({ ok: true, navn: e.navn });
+  }
+  if (sti === "/enheter") return json({ enheter: Object.values(enheter).sort((a, x) => a.laget - x.laget) });
+  if (sti === "/enhet-slett") {
+    if (!e) return json({ funnet: false });
+    delete enheter[e.id];
+    await st.put("nl:enheter", enheter);
+    await slettBlokk("faner-" + e.id);   // fanene til en frakoblet enhet er ikke lenger åpne noe sted
+    return json({ funnet: true, th: e.th, navn: e.navn });
+  }
+  if (sti === "/data") {
+    const blokker = {};
+    for (const [k, m] of await st.list({ prefix: "nb:" })) {
+      const navn = k.slice(3);
+      if (b.bare) { blokker[navn] = { t: m.t, enhet: m.enhet }; continue; }
+      const biter = await st.get(Array.from({ length: m.biter }, (_, i) => "nbd:" + navn + ":" + i));
+      blokker[navn] = { data: Array.from({ length: m.biter }, (_, i) => biter.get("nbd:" + navn + ":" + i) || "").join(""), t: m.t, enhet: m.enhet };
+    }
+    return json({ blokker });
+  }
+  if (sti === "/storrelse") {   // bare internt (feilsøking og tester): hvor mange biter og hvor store
+    const ut = {};
+    for (const [k, m] of await st.list({ prefix: "nb:" })) {
+      const biter = [...(await st.list({ prefix: "nbd:" + k.slice(3) + ":" })).values()];
+      ut[k.slice(3)] = { biter: biter.length, storste: Math.max(0, ...biter.map((x) => x.length)), lengde: m.lengde };
+    }
+    return json({ blokker: ut });
+  }
+  if (sti === "/lagre") {
+    const navn = String(b.navn), data = String(b.data), m = await st.get("nb:" + navn);
+    if (m && b.forrige != null && Number(b.forrige) < m.t) return json({ konflikt: true, t: m.t });
+    const t = Math.max(naa, m ? m.t + 1 : 0), biter = Math.max(1, Math.ceil(data.length / NL_BIT));
+    const ut = { ["nb:" + navn]: { t, enhet: String(b.enhet || ""), biter, lengde: data.length } };
+    for (let i = 0; i < biter; i++) ut["nbd:" + navn + ":" + i] = data.slice(i * NL_BIT, (i + 1) * NL_BIT);
+    await st.put(ut);
+    if (m && m.biter > biter) await st.delete(Array.from({ length: m.biter - biter }, (_, i) => "nbd:" + navn + ":" + (biter + i)));
+    return json({ ok: true, t });
+  }
+  return feil(404, "finnes ikke");
+};
