@@ -5016,6 +5016,11 @@ async function nettleserApiIndre(req, env, url) {
     const { enheter } = await (await intern(k, "/nettleser/enheter", {})).json();
     return json({ epost: tok.epost, enhet: tok.enhet, navn: sjekk.navn, enheter: enheter.map((x) => ({ id: x.id, navn: x.navn, sist: x.sist })) });
   }
+  // Skjold-tjenestene i ny fane: serverne på kontoen med adresser (samme visning som naboene). Ingen hemmeligheter.
+  if (p === "/api/nettleser/tjenester" && m === "GET") {
+    const { servere } = await (await intern(reg, "/cloud/servere", { eier: tok.epost })).json();
+    return json({ cloud_url: utsteder(env, url), servers: (servere || []).map(naboVisning) }, 200, { "cache-control": "no-store" });
+  }
   if (p === "/api/nettleser/data" && m === "GET") return intern(k, "/nettleser/data", { bare: url.searchParams.get("bare") === "meta" });
   const d = /^\/api\/nettleser\/data\/([^/]+)$/.exec(p);
   if (d && m === "PUT") {
