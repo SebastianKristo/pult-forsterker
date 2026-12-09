@@ -386,6 +386,11 @@ calendar.events calendar.readonly`. Én Google-konto per Skjold-konto («Bytt Go
 Skjold» (samtykke for serverens OIDC-klient). Tilgangen gis med ett klikk i tjenesten («Bruk Google Kalender fra
 Skjold-kontoen», som sender til samtykkesiden) eller med «Gi tilgang» på kontosiden. «Fjern tilgang» stopper den med en gang.
 
+**Av seg selv:** tjenester brukeren eier, eller har logget inn på med «Logg inn med Skjold», får tilgang automatisk første
+gang de ber om token (`konto-token`), uten samtykkesiden. Tilgangen lagres med `auto: true` og står i aktivitetsloggen.
+Har brukeren trykket «Fjern tilgang» for en tjeneste, huskes det (`avslatt`), og tjenesten får ikke tilgang av seg selv
+igjen før brukeren gir den selv (kontosiden eller samtykkesiden). Medlemmer får ikke tilgang av seg selv.
+
 - Kontosiden (innlogget): `GET /api/hjem/konto/google` → `{klar, koblet:{email, scopes, laget, sist}|null, tjenester, forslag}`,
   `POST …/google/start {neste?}` → `{url}`, `DELETE …/google` (trekker tilbake hos Google), `POST …/google/tjenester {server}`,
   `DELETE …/google/tjenester/<srv_id>`.
@@ -394,7 +399,7 @@ Skjold-kontoen», som sender til samtykkesiden) eller med «Gi tilgang» på kon
   ligge på en adresse serveren har meldt (samme regel som `return_url` over).
 - Tjenesten: `POST /api/cloud/servers/<id>/google/konto-token {sub, return_url?}` med serverens Basic-nøkkel →
   `{access_token, expires_in, scope, token_type, email}`. `sub` er Skjold-kontoens OIDC-`sub` (den tjenesten fikk ved «Logg inn
-  med Skjold»). Uten kobling eller tilgang: 403 `consent_required` med `{connected, url}` (samtykkesiden, med `return_url`
+  med Skjold»). Uten kobling, eller uten tilgang som ikke kan gis av seg selv: 403 `consent_required` med `{connected, url}` (samtykkesiden, med `return_url`
   som `retur`). Trukket tilbake hos Google: 400 `invalid_grant`, og koblingen glemmes. Refresh-tokenet forlater aldri
   Skjold Cloud. Rate limit som `token` (600 i timen per server).
 

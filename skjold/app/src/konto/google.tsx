@@ -5,7 +5,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { kall, S, visMelding, tid } from './felles';
 import { Kort, Logo, Pille, Prikkmeny, Rad, Sidehode } from './ui';
 
-interface Tjeneste { id: string; navn: string; kind: string; gitt: number; sist: number | null; finnes: boolean }
+interface Tjeneste { id: string; navn: string; kind: string; gitt: number; sist: number | null; finnes: boolean; auto?: boolean }
 interface Forslag { id: string; navn: string; kind: string; grunn: 'eier' | 'innlogget' }
 interface Data { klar: boolean; koblet: { email: string; scopes: string[]; laget: number; sist: number | null } | null; tjenester: Tjeneste[]; forslag: Forslag[] }
 
@@ -64,10 +64,10 @@ export function GoogleKalender() {
           </Kort>
         </div>
         <div class="k-kol">
-          <Kort tittel="Tjenester med tilgang" antall={d.tjenester.length} hjelp="En tjeneste får tilgang når du trykker «Bruk Google Kalender fra Skjold-kontoen» i tjenesten, eller «Gi tilgang» her.">
+          <Kort tittel="Tjenester med tilgang" antall={d.tjenester.length} hjelp="Tjenester du eier eller har logget inn på med Skjold, får tilgang av seg selv. Andre får tilgang når du trykker «Bruk Google Kalender fra Skjold-kontoen» i tjenesten, eller «Gi tilgang» her. Fjerner du tilgangen, får tjenesten den ikke av seg selv igjen.">
             {d.tjenester.length ? d.tjenester.map((t) => (
               <Rad key={t.id} ikon={<Logo d={SRV} tone={t.finnes ? 'gull' : 'demp'} />} tittel={t.navn} dempet={!t.finnes}
-                linje={(t.finnes ? '' : 'Ikke koblet til Skjold Cloud lenger · ') + 'tilgang gitt ' + tid(t.gitt) + (t.sist ? ' · sist brukt ' + tid(t.sist) : ' · ikke brukt ennå')}>
+                linje={(t.finnes ? '' : 'Ikke koblet til Skjold Cloud lenger · ') + (t.auto ? 'tilgang gitt av seg selv ' : 'tilgang gitt ') + tid(t.gitt) + (t.sist ? ' · sist brukt ' + tid(t.sist) : ' · ikke brukt ennå')}>
                 <Prikkmeny valg={[{ tekst: 'Fjern tilgang', fare: true, gjor: () => void fjern(t) }]} />
               </Rad>))
               : <span class="k-tom">Ingen ennå.</span>}
