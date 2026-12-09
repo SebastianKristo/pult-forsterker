@@ -7,8 +7,16 @@ keep_vars = true
 
 # Egen adresse. custom_domain = true lager DNS-posten og sertifikatet automatisk (sonen skjold-lab.com ligger i samme
 # Cloudflare-konto). API-tokenet i GitHub trenger «Workers Routes: Edit» for sonen.
+#
+# App-lenker: iOS (applinks:*.skjold-lab.com) og Android (autoVerify for *.skjold-lab.com) henter
+# apple-app-site-association og assetlinks.json fra rotdomenet, ikke fra hver undervert. Rotdomenet er nettsiden (Pages-prosjektet
+# «skjold»), så Workeren tar bare akkurat disse to stiene der (en Worker-rute går foran Pages). Verdiene settes i
+# Valhalla › Tjenesten › App-lenker. Undervertene (tunnelene til eierens servere) røres ikke: de trengs ikke med jokertegn,
+# og en rute på *.skjold-lab.com ville overstyrt det serverne selv svarer i /.well-known/.
 routes = [
-  { pattern = "hjem.skjold-lab.com", custom_domain = true }
+  { pattern = "hjem.skjold-lab.com", custom_domain = true },
+  { pattern = "skjold-lab.com/.well-known/apple-app-site-association", zone_name = "skjold-lab.com" },
+  { pattern = "skjold-lab.com/.well-known/assetlinks.json", zone_name = "skjold-lab.com" }
 ]
 
 # Web-UI-et (skjold/app) bygges i CI før deploy og legges ut som statiske filer.

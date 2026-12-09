@@ -453,6 +453,43 @@ domene for medietunnelene om ønskelig). Uten `CF_API_TOKEN` og `CF_ACCOUNT_ID` 
 `media-*`-adressene skal ikke ligge bak Access. Merk at mye video gjennom Cloudflares proxy på gratisplanen er en
 gråsone i vilkårene.
 
+### App-lenker (universal links og App Links for `*.skjold-lab.com`)
+
+QR-koden for innlogging (`/l/<kode>`) og invitasjoner (`/join/<kode>`) på Cloud-adressene (f.eks. `lab-hjemme.skjold-lab.com`)
+skal åpne Skjoldlab-appen direkte. Appene bruker jokertegn: `applinks:*.skjold-lab.com` på iPhone og et `autoVerify`-filter
+for `*.skjold-lab.com` på Android. Med jokertegn henter **begge** filene fra **rotdomenet**:
+
+- iOS (Apples CDN): `https://skjold-lab.com/.well-known/apple-app-site-association`. Jokertegnet dekker undervertene, men
+  filen hentes ikke fra hver av dem.
+- Android: `https://skjold-lab.com/.well-known/assetlinks.json` (står i Androids dokumentasjon for jokertegn).
+
+Rotdomenet er nettsiden (Pages-prosjektet `skjold`). Workeren har derfor to egne ruter i `wrangler.toml` for akkurat disse
+to stiene på `skjold-lab.com` (en Worker-rute går foran Pages), og svarer på de samme stiene på hjem-verten. Ingen rute på
+`*.skjold-lab.com`: tunnelvertene går rett til eierens servere, og en slik rute ville overstyrt det de selv svarer i
+`/.well-known/` (Skjoldlab har f.eks. også `/app-auth` og egne verdier der). Med jokertegn trengs den ikke.
+
+**Verdiene** legges inn i **Valhalla › Tjenesten › App-lenker** (`PUT /api/valhalla/app-lenker`, `DELETE` tilbakestiller,
+bare tjenesteeieren). De er ikke hemmelige (filene er offentlige), men bestemmer hvilke apper som får åpne lenkene, og
+lagres i registeret (`app:lenker`), ikke i Cloudflare:
+
+| Felt | Standard | Brukes til |
+|---|---|---|
+| `teamId` | – | Apple Team ID (10 tegn A–Z/0–9). Uten den svarer AASA 404 |
+| `iosApper` | `no.kristo.finanshub` | `applinks` for `/l/*` og `/join/*` (bare de stiene) |
+| `iosPassord` | `no.kristo.finanshub`, `no.kristo.kalender`, `no.kristo.kalender.mac` | `webcredentials` (delt passordutfylling) |
+| `androidPakker` | `no.kristo.finanshub` | pakkene i `assetlinks.json` |
+| `androidSha256` | – | SHA-256 for signeringssertifikatet, `AA:BB:…` (64 hex uten kolon godtas). Uten den er `assetlinks.json` `[]` |
+
+Høyst ti av hver. Aktivitetsloggen får `admin_app_lenker`. Verdiene huskes i 30 sekunder per isolat, og filene caches i
+fem minutter.
+
+**For koblede servere:** `GET /api/cloud/servers/<id>/app-lenker` (Basic `server_id:server_secret`) gir
+`{apple_team_id, ios_apps, ios_webcredentials, android_packages, android_sha256_cert_fingerprints, paths}`. Skjoldlab
+bruker det for sine egne `/.well-known/`-filer på tunnelverten når `APPLE_TEAM_ID`/`ANDROID_CERT_SHA256` ikke står i env.
+
+**Det Cloud ikke kan gjøre:** Associated Domains må slås på for app-ID-en i Apple Developer, og appen må bygges med
+`applinks:*.skjold-lab.com` (i Skjoldlab: `IOS_ASSOCIATED_DOMAINS` i TestFlight).
+
 ## Skjold Nettleser (synk av bokmerker, faner og historikk)
 
 Kontrakten ligger i `nettleser/docs/KONTRAKT.md` i `skjold`-repoet. Alt krypteres i nettleseren. Cloud lagrer bare

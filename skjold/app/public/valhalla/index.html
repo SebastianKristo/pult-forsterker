@@ -391,7 +391,7 @@ const HT = {
   admin_profil: ["Endret navnet på kontoen", "gull", "person", "valhalla"], admin_konto_slettet: ["Slettet kontoen", "rod", "soppel", "valhalla"], admin_hjem_navn: ["Endret navnet på hjemmet", "gull", "hjem", "valhalla"],
   admin_hjem_slettet: ["Slettet hjemmet", "rod", "hjem", "valhalla"], admin_deling: ["Endret medlemmene", "gull", "personer", "valhalla"], admin_enhet_fjernet: ["Fjernet enheten", "rod", "enhet", "valhalla"],
   admin_server_fjernet: ["Koblet fra serveren", "rod", "server", "valhalla"], admin_autonokkel_slettet: ["Trakk tilbake koblingsnøkkel", "gull", "nokkel", "valhalla"], admin_vern_opphevet: ["Opphevet en lås", "gronn", "las", "valhalla"],
-  admin_app_slettet: ["Slettet appen", "gull", "apper", "valhalla"], admin_google_klient: ["Endret Google-klienten", "gull", "nokkel", "valhalla"], admin_kunngjoring: ["Endret kunngjøringen", "gull", "megafon", "valhalla"], admin_epost: ["Sendte e-post til kontoen", "gull", "post", "valhalla"],
+  admin_app_slettet: ["Slettet appen", "gull", "apper", "valhalla"], admin_google_klient: ["Endret Google-klienten", "gull", "nokkel", "valhalla"], admin_app_lenker: ["Endret app-lenkene", "gull", "apper", "valhalla"], admin_kunngjoring: ["Endret kunngjøringen", "gull", "megafon", "valhalla"], admin_epost: ["Sendte e-post til kontoen", "gull", "post", "valhalla"],
   admin_post_test: ["Testet Skjold Post", "gull", "post", "valhalla"],
 };
 const GRUPPER = [["inn", "Innlogging"], ["sikkerhet", "Sikkerhet"], ["konto", "Konto"], ["hjem", "Hjem og enheter"], ["server", "Servere"], ["apper", "Apper"], ["post", "E-post"], ["valhalla", "Valhalla"]];
@@ -947,6 +947,26 @@ const googleOppsett = (g) => {
     + (g.feil ? `<div class="varsel" style="margin:6px 0;color:var(--rod)">${esc(g.feil)}</div>` : "")
     + skjema;
 };
+// App-lenker: Apple Team ID og Android-fingeravtrykk for apple-app-site-association og assetlinks.json på skjold-lab.com.
+// Ikke hemmelige (filene er offentlige), men bare tjenesteeieren kan endre dem. Lagres i Skjold Cloud (Register), ikke i Cloudflare.
+const appLenkerOppsett = (a) => {
+  const eier = !!DATA.o?.eier, av = eier ? "" : "disabled";
+  const liste = (l) => esc((l || []).join("\n"));
+  const rader = (l) => Math.min(4, Math.max(2, (l || []).length + 1));
+  return `<p class="demp" style="margin:0 0 4px;font-size:13px">Lar QR-koden og invitasjoner på <span class="mono">*.skjold-lab.com</span> åpne Skjoldlab-appen direkte, uten nettleseren. Bare stiene <span class="mono">/l/</span> og <span class="mono">/join/</span>. iPhone og Android henter filene fra <span class="mono">skjold-lab.com</span>. Koblede servere får verdiene herfra, så de trenger dem ikke i env.</p>`
+    + felt("iPhone", a.ios ? status("gronn", "Klar") : status("", "Mangler Team ID"))
+    + felt("Android", a.android ? status("gronn", "Klar") : status("", "Mangler fingeravtrykk"))
+    + felt("Filene", `<a href="https://skjold-lab.com/.well-known/apple-app-site-association" target="_blank" rel="noopener" class="mono" style="font-size:12.5px;color:var(--gull)">apple-app-site-association ↗</a><br><a href="https://skjold-lab.com/.well-known/assetlinks.json" target="_blank" rel="noopener" class="mono" style="font-size:12.5px;color:var(--gull)">assetlinks.json ↗</a>`)
+    + (a.lagret && a.av ? felt("Sist endret", `${esc(a.av)} <span class="demp">· ${esc(siden(a.t))}</span>`) : "")
+    + `<div class="skjema" style="margin-top:6px">
+      <label class="etikett bred">Apple Team ID<input class="k-felt mono" id="alTeam" value="${esc(a.teamId || "")}" placeholder="ABCDE12345" maxlength="10" autocomplete="off" spellcheck="false" autocapitalize="characters" ${av}></label>
+      <label class="etikett bred">iOS-apper som åpner lenkene (bundle-ID, én per linje)<textarea class="k-felt mono" id="alIos" rows="${rader(a.iosApper)}" style="min-height:0" spellcheck="false" ${av}>${liste(a.iosApper)}</textarea></label>
+      <label class="etikett bred">iOS-apper med delt passordutfylling<textarea class="k-felt mono" id="alPass" rows="${rader(a.iosPassord)}" style="min-height:0" spellcheck="false" ${av}>${liste(a.iosPassord)}</textarea></label>
+      <label class="etikett bred">Android-pakker<textarea class="k-felt mono" id="alPakker" rows="${rader(a.androidPakker)}" style="min-height:0" spellcheck="false" ${av}>${liste(a.androidPakker)}</textarea></label>
+      <label class="etikett bred">SHA-256 for Android-signeringen (AA:BB:…, ett per linje)<textarea class="k-felt mono" id="alSha" rows="${rader(a.androidSha256)}" style="min-height:0" placeholder="AA:BB:CC:…" spellcheck="false" ${av}>${liste(a.androidSha256)}</textarea></label>
+      <div class="k-handl"><button class="k-knapp gull" data-a="appLenkerLagre" ${av}>Lagre</button>${a.lagret ? `<button class="k-knapp fare" data-a="appLenkerFjern" ${av}>Tilbakestill</button>` : ""}</div></div>`
+    + `<p class="demp" style="margin:6px 0 0;font-size:12px">${eier ? "Tom liste gir standardverdiene. Fingeravtrykket finner du i Play Console (Appintegritet) eller med keytool. iPhone trenger i tillegg Associated Domains på app-ID-en i Apple Developer (<span class=\"mono\">applinks:*.skjold-lab.com</span>)." : "Bare tjenesteeieren kan endre app-lenkene."}</p>`;
+};
 SIDE._tjenesten = (o, h, vh, kg, pk, apper, kgAktiv, vedlikehold, kunngjoring, post, appTabell) => {
   const innst = (h.innstillinger || []).map((x) => felt(x.navn, x.hemmelig ? (x.satt ? status("gronn", "Satt") + ' <span class="demp" style="font-size:12px">hemmelig</span>' : status("", "Ikke satt")) : x.satt ? `<span class="mono" style="font-size:12.5px">${esc(x.verdi)}</span>` : '<span class="demp">Ikke satt</span>')).join("");
   return `${sidehode("Tjenesten", "Drift av Skjold Cloud: vedlikehold, kunngjøringer, Skjold Post, apper, tilgang, innstillinger og grenser.")}
@@ -957,6 +977,7 @@ SIDE._tjenesten = (o, h, vh, kg, pk, apper, kgAktiv, vedlikehold, kunngjoring, p
       ${kort({ tittel: "Innstillinger", handl: `<a class="k-knapp liten" href="${CF_INNSTILLINGER}" target="_blank" rel="noopener">${ikon("server", 14)}Åpne i Cloudflare</a>`, innhold: innst })}
     </div><div class="kol s5">
       ${kort({ tittel: `Google Kalender ${h.google?.klar ? pille("KLAR", "gronn") : pille("IKKE SATT OPP", "demp")}`, innhold: googleOppsett(h.google || {}) })}
+      ${kort({ tittel: `App-lenker ${h.appLenker?.ios && h.appLenker?.android ? pille("KLAR", "gronn") : h.appLenker?.ios || h.appLenker?.android ? pille("DELVIS", "gull") : pille("IKKE SATT OPP", "demp")}`, innhold: appLenkerOppsett(h.appLenker || {}) })}
       ${kort({ tittel: "Skjold Post", handl: pk.aktiv ? `<button class="k-knapp liten" data-a="postTest">${ikon("post", 14)}Send test til meg</button>` : "", innhold: post })}
       ${kort({ tittel: "Tilgang", innhold: [felt("Du er", `${esc(o.meg)} ${pille(o.eier ? "TJENESTEEIER" : "ADMINISTRATOR", "gull")}`), felt("Tjenesteeiere", o.tjenesteeiere.map((e) => kontoLenke(e)).join("<br>") || "–"),
         felt("Administratorer", o.admins.map((e) => kontoLenke(e)).join("<br>") || '<span class="demp">Ingen</span>'), felt("Innlogging", o.access ? "Cloudflare Access + Skjold-økt" : "Skjold-økt (uten Access)")].join("") })}
@@ -1082,6 +1103,20 @@ H.googleFjern = async () => {
   if (!(await spor({ tittel: "Fjerne Google-klienten?", tekst: "Skjoldlab og Kalender kan ikke koble til eller hente fra Google Kalender før du legger inn en klient igjen.", ok: "Fjern", farlig: true }))) return false;
   DATA.helse = { ...(DATA.helse || {}), google: (await kall("DELETE", "/google-klient")).google };
   melding("Google-klienten er fjernet");
+};
+H.appLenkerLagre = async () => {
+  const linjer = (id) => $(id).value.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
+  const teamId = $("#alTeam").value.trim().toUpperCase();
+  if (teamId && !/^[A-Z0-9]{10}$/.test(teamId)) { melding("Team ID er 10 tegn, bare A–Z og 0–9", "rod"); return false; }
+  const androidSha256 = linjer("#alSha");
+  if (androidSha256.some((x) => !/^([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$/.test(x) && !/^[0-9A-Fa-f]{64}$/.test(x))) { melding("Fingeravtrykket må være SHA-256 som AA:BB:… (32 par)", "rod"); return false; }
+  DATA.helse = { ...(DATA.helse || {}), appLenker: (await kall("PUT", "/app-lenker", { teamId, iosApper: linjer("#alIos"), iosPassord: linjer("#alPass"), androidPakker: linjer("#alPakker"), androidSha256 })).appLenker };
+  melding("App-lenkene er lagret");
+};
+H.appLenkerFjern = async () => {
+  if (!(await spor({ tittel: "Tilbakestille app-lenkene?", tekst: "Team ID og fingeravtrykk fjernes. Lenkene på *.skjold-lab.com åpnes da i nettleseren, og siden på /l/ åpner appen med en knapp.", ok: "Tilbakestill", farlig: true }))) return false;
+  DATA.helse = { ...(DATA.helse || {}), appLenker: (await kall("DELETE", "/app-lenker")).appLenker };
+  melding("App-lenkene er tilbakestilt");
 };
 H.kunngjorAv = async () => { await kall("POST", "/kunngjoring", { aktiv: false }); melding("Kunngjøringen er fjernet"); };
 H.postTest = async () => { await kall("POST", "/post/test", {}); melding("Testen er sendt til " + (MEG.som ? MEG.som.admin : MEG.epost)); };
