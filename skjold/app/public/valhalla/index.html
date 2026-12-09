@@ -365,7 +365,9 @@ const tomt = (t) => `<div class="k-tom">${t}</div>`;
 const HT = {
   innlogging: ["Logget inn", "bla", "inn", "inn"], passord_inn: ["Logget inn med passord", "bla", "inn", "inn"], bekreftet: ["Bekreftet innloggingen", "gronn", "skjold", "inn"],
   utlogget: ["Logget ut", "demp", "ut", "inn"], logg_ut_overalt: ["Logget ut overalt", "gull", "ut", "inn"], godkjenning: ["Godkjente innlogging fra en annen enhet", "demp", "telefon", "inn"],
-  oidc_innlogging: ["Logget inn i en app", "bla", "apper", "inn"], invitasjon_brukt: ["Tok imot invitasjon", "gronn", "post", "inn"],
+  oidc_innlogging: ["Logget inn i en app", "bla", "apper", "inn"], google_konto_koblet: ["Koblet Google Kalender til kontoen", "gronn", "apper", "konto"], google_konto_fjernet: ["Koblet Google Kalender fra kontoen", "gull", "apper", "konto"],
+  google_konto_tilgang: ["Ga en tjeneste Google Kalender", "demp", "apper", "konto"], google_konto_tilgang_fjernet: ["Fjernet en tjenestes Google Kalender", "demp", "apper", "konto"],
+  google_konto_brukt: ["En tjeneste brukte Google Kalender", "demp", "apper", "konto"], google_konto_utlopt: ["Google Kalender-tilgangen utløp", "gull", "apper", "konto"], invitasjon_brukt: ["Tok imot invitasjon", "gronn", "post", "inn"],
   bekreft_feil: ["Feil kode ved bekreftelse", "rod", "advarsel", "sikkerhet"], sperret_forsok: ["Sperret konto prøvde å komme inn", "rod", "las", "sikkerhet"],
   vern_sperret: ["Låst etter mange feil", "rod", "las", "sikkerhet"], passord_feil: ["Feil passord", "rod", "las", "sikkerhet"], passkey_inn_feil: ["Passkey virket ikke", "rod", "nokkel", "sikkerhet"],
   passkey_avvist: ["Passkey avvist", "rod", "nokkel", "sikkerhet"], godkjenn_grense: ["For mange «Er det deg?»", "rod", "telefon", "sikkerhet"], oidc_token_gjenbrukt: ["Gammelt app-token brukt igjen", "rod", "advarsel", "sikkerhet"],

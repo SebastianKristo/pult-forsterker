@@ -158,5 +158,6 @@ export const IK = {
   bjelle: 'M6 16V11a6 6 0 1 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0', telefon: 'M8 3h8a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM11 18h2',
   skjerm: 'M3 5h18v11H3zM8 20h8M12 16v4', server: 'M4 5h16v5H4zM4 14h16v5H4zM7 7.5h.01M7 16.5h.01', last: 'M12 4v12M7 11l5 5 5-5M5 20h14',
   soppel: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13', eske: 'M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8',
+  kalender: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4',
   familie: 'M8 10a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM16 10a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM2 20a6 6 0 0 1 12 0M10 20a6 6 0 0 1 12 0', bilde: 'M4 5h16v14H4zM4 15l4-4 4 4 3-3 5 5M15 9.5h.01',
 };
