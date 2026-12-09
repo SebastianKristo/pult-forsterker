@@ -18,6 +18,13 @@ Innstillinger i `/etc/ki-amp.env` (navn, port, `RELAY_ACTIVE_LOW`). Tilstand (vo
 
 Utvikling uten GPIO: daemonen starter også på en vanlig PC («Kjører uten GPIO») slik at API-et og integrasjonene kan testes.
 
+**Skjold Musikk uten eget oppsett** (`skjold_musikk.py`): er enheten i et hjem i Skjold Cloud, finner den Musikk-serverne
+på samme konto og får et tjenestetoken derfra. Ellers bruker den innloggingen Skjold-appen ga den (`musikk.json`, delt
+med de andre enhetene). Enheten låner Podme-innloggingen fra Musikk (egen e-post og passord er reserve), og melder seg
+selv og Lyrion-serveren til Musikk. Skjold-appen henter adressen og en innlogging herfra.
+`GET /api/musikk` (status, aldri tokens), `POST /api/musikk {url, token}` / `{glem: true}`, `POST /api/musikk/app`
+(bare på hjemmenettet, gir appen adresse og innlogging).
+
 ## Teste programvaren på en Pi 4 uten forsterker
 
 Lyd ut på Pi 4 sin 3,5 mm-kontakt i stedet for DAC-en (alt annet – AirPlay, Bluetooth, USB-lyd, loudness, volum, API, HA/Homey – virker som normalt):

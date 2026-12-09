@@ -441,6 +441,8 @@ export default {
         erFeil: (s) => s === 401 || (p === "/api/cloud/pair/poll" && s === 400) });
     }
     // --- Skjold Post: avmelding fra delings-e-poster (lenken i e-posten, uten innlogging) ---
+    // --- Google-megleren: Google sender nettleseren hit (uten innlogging; tilstanden er engangs og bundet til serveren) ---
+    if (p === "/google/callback" && req.method === "GET") return googleCallback(req, env, url);
     if (p === "/api/post/avmeld") return bakVern(env, req, "post/avmeld", () => postAvmeld(req, env, url), { erFeil: (s) => s === 400 });
     if (p === "/koble" || p === "/koble/") return kobleSide(req, env, url, ctx);
     // --- Skjold Nettleser: godkjenningssiden (innlogget) og synk-API-et (Bearer skn_…, CORS *) ---
@@ -1411,7 +1413,7 @@ const klientUt = (k) => ({ id: k.id, navn: k.navn, eier: k.eier, redirects: k.re
 /** Miljøvariablene Valhalla viser. Hemmelige vises bare som satt / ikke satt. */
 const INNSTILLINGER = [["ACCESS_TEAM_DOMAIN"], ["ACCESS_AUD", 1], ["OWNER_EMAILS"], ["SESSION_SECRET", 1], ["PASSKEY_RP_ID"], ["PASSKEY_ORIGINS"], ["OIDC_ISSUER"],
   ["TILLATTE_OPPHAV"], ["CF_ACCOUNT_ID", 1], ["CF_API_TOKEN", 1], ["MEDIA_TUNNEL_ZONE"], ["SMTP_VERT"], ["SMTP_PORT"], ["SMTP_SIKKERHET"], ["SMTP_BRUKER"],
-  ["SMTP_TOKEN", 1], ["SMTP_TOKENS", 1], ["POST_NAVN"], ["MOD_TOKEN", 1], ["DEV_INSECURE"]];
+  ["SMTP_TOKEN", 1], ["SMTP_TOKENS", 1], ["POST_NAVN"], ["MOD_TOKEN", 1], ["DEV_INSECURE"], ["GOOGLE_CLIENT_ID"], ["GOOGLE_CLIENT_SECRET", 1], ["GOOGLE_TOKEN_KEY", 1]];
 const POST_TYPER = "post_brev,post_deling,post_innlogging,post_passord,invitasjon,admin_epost,admin_post_test";
 async function valhallaDrift(req, env, epost, rolle, url, deler) {
   const reg = registerStub(env), m = req.method;
@@ -1451,6 +1453,7 @@ async function valhallaDrift(req, env, epost, rolle, url, deler) {
       oidc: { ...noekkel, utsteder: utsteder(env, url) },
       tunnel: { pa: tunnelPa(env), sone: tunnelSone(env), konto: !!env.CF_ACCOUNT_ID, token: !!env.CF_API_TOKEN, cfApi,
         med: alle.servere.filter((x) => x.remote && x.remote.enabled).length, feil: alle.servere.filter((x) => x.remote && !x.remote.enabled && x.remote.feil).length },
+      google: { klar: googleKlar(env), callback: utsteder(env, url) + "/google/callback" },
       access: !!(env.ACCESS_TEAM_DOMAIN && env.ACCESS_AUD), utvikler: String(env.DEV_INSECURE || "") === "1",
       innstillinger: INNSTILLINGER.map(([navn, hemmelig]) => ({ navn, satt: !!env[navn], ...(hemmelig ? { hemmelig: true } : { verdi: env[navn] ? String(env[navn]).slice(0, 300) : "" }) })),
       grenser: [
@@ -3104,6 +3107,7 @@ export class Register extends DurableObject {
     const st = this.ctx.storage, naa = Math.floor(Date.now() / 1000);
     if (sti.startsWith("/oidc/")) { const r = await oidcRegister(st, sti, b); if (r) return r; }
     if (sti.startsWith("/cloud/")) { const r = await cloudRegister(st, sti, b); if (r) return r; }
+    if (sti.startsWith("/google/")) { const r = await googleRegister(st, sti, b); if (r) return r; }
     if (sti.startsWith("/nettleser/")) { const r = await nettleserRegister(st, sti, b); if (r) return r; }
     if (sti === "/bruker") {
       const e = String(b.epost || "").toLowerCase();
@@ -4024,6 +4028,7 @@ async function cloudApi(req, env, url) {
       }
       const fjern = tilbyTunnel(env, rolle, info);
       const { svar: s2 } = await kobleServer(env, reg, iss, nokkel.eier, info, { fjern, navn, provFlere: true });   // automatisk kobling skal ikke stoppe på et opptatt navn
+      if (tidligere) await intern(reg, "/google/server-flytt", { fra: tidligere.id, til: s2.server_id });   // Google-koblingene følger med
       ut.push(sl.flere ? { kind: info.kind, instance_id: info.instans || null, ...s2 } : s2);
       await logg(env, "cloud_server_koblet", nokkel.eier, { ...kilde(req), tekst: info.name + " (automatisk, nøkkel «" + nokkel.navn + "»)" });
     }
@@ -4038,6 +4043,9 @@ async function cloudApi(req, env, url) {
     return svar({ error: r.error }, status);
   }
   // Auto-kobling mellom serverne på samme konto (naboer og tjenestetoken): egen blokk nederst i fila.
+  // Google-megleren (Google Kalender med ett klikk): egen blokk lenger ned.
+  const gm = /^\/api\/cloud\/servers\/(srv_[a-z0-9]+)\/google\/(start|claim|token|gr_[a-z2-7]{16})$/.exec(p);
+  if (gm) return googleApi(req, env, url, gm[1], gm[2]);
   const nabo = /^\/api\/cloud\/servers\/(srv_[a-z0-9]+)\/(naboer|tjenestetoken)$/.exec(p);
   if (nabo) return naboApi(req, env, iss, nabo[1], nabo[2], url);
   if (p === "/api/cloud/epost/del") return postDel(req, env, url, reg, svar);
@@ -4100,6 +4108,7 @@ async function cloudApi(req, env, url) {
     if (req.method === "DELETE") {
       await fjerntilgangAv(env, reg, srv);
       await intern(reg, "/cloud/server-slett", { id: srv.id });
+      await intern(reg, "/google/server-slett", { server: srv.id });   // Google-koblingene til serveren
       if (srv.client_id) await intern(reg, "/oidc/klient-slett", { id: srv.client_id });
       await alleFliser(env, srv, true);
       await logg(env, "cloud_server_fjernet", srv.eier, { tekst: srv.name });
@@ -4997,6 +5006,209 @@ async function enhetMusikk(env, iss, enhetId, eier) {
     if (ny.ok) await logg(env, "cloud_tjenestetoken", eier, { tekst: `Skjold-enhet ${enhetId} → ${til.name} (musikk.enhet)` });
   }
   return svar({ servers: ut });
+}
+
+// ---------- Skjold Cloud: Google-megler (Google Kalender med ett klikk) ----------
+// En koblet server (f.eks. Skjoldlab) kan koble brukerne sine til Google Kalender uten å lage sin egen OAuth-klient i Google Cloud.
+// Skjold Cloud har ÉN Google-klient (hemmelighetene GOOGLE_CLIENT_ID og GOOGLE_CLIENT_SECRET, aldri i koden) med omdirigering til
+// <Cloud>/google/callback. Klienthemmeligheten og refresh-tokenet forlater aldri Skjold Cloud; serveren får et håndtak og korte
+// tilgangstokens.
+//   POST   /api/cloud/servers/<id>/google/start   {return_url, scopes:[…], login_hint?} → {url, expires_in}
+//          return_url må ligge på en av adressene serveren har meldt (urls.remote, urls.local eller Skjold-adressen): ingen åpen omdirigering.
+//   GET    /google/callback                        Google sender nettleseren hit. Koden byttes (PKCE), refresh-tokenet krypteres og
+//          nettleseren sendes til return_url?google_code=<engangskode> (5 min). Feil: return_url?google_error=<kode>.
+//   POST   /api/cloud/servers/<id>/google/claim   {code} → {refresh_handle, email, sub, scopes} (én gang, bare for samme server)
+//   POST   /api/cloud/servers/<id>/google/token   {refresh_handle} → {access_token, expires_in, scope, token_type}
+//          Sier Google invalid_grant (tilgangen er trukket tilbake), slettes håndtaket og svaret er 400 invalid_grant.
+//   DELETE /api/cloud/servers/<id>/google/<håndtak-id>  [{refresh_handle}] → trekker tilbake hos Google (når håndtaket følger med) og glemmer det.
+// Alle krever serverens nøkkel (Basic server_id:server_secret), som de andre /api/cloud/servers/<id>/…-rutene.
+// Lagring i registeret: refresh-tokenet krypteres med AES-GCM. Nøkkelen avledes (HKDF) av Cloud-hemmeligheten OG den hemmelige delen av
+// håndtaket (som bare serveren har), med Google-sub som tilleggsdata (serveren sjekkes mot posten). En kopi av registeret alene kan ikke åpne tokenene.
+const G_AUTH = "https://accounts.google.com/o/oauth2/v2/auth";
+const G_TOKEN = "https://oauth2.googleapis.com/token";
+const G_REVOKE = "https://oauth2.googleapis.com/revoke";
+const G_SCOPES = new Set(["openid", "email", "profile", "https://www.googleapis.com/auth/calendar", "https://www.googleapis.com/auth/calendar.events",
+  "https://www.googleapis.com/auth/calendar.readonly", "https://www.googleapis.com/auth/calendar.events.readonly"]);
+const G_STATE_SEK = 600, G_KODE_SEK = 300;
+const G_START_PER_TIME = 60, G_TOKEN_PER_TIME = 600, G_MAKS_PER_SERVER = 200;
+const G_HANDTAK = /^gr_([a-z2-7]{16})\.([A-Za-z0-9]{40})$/;
+const G_IKKE_OPPSATT = "Google Kalender er ikke satt opp i Skjold Cloud ennå. Eieren av Skjold Cloud må legge inn GOOGLE_CLIENT_ID og GOOGLE_CLIENT_SECRET (Valhalla › Tjenesten › Google Kalender viser hvordan).";
+const googleKlar = (env) => !!(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
+const b64u = (bytes) => tilB64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+async function googleNokkel(env, salt, info) {
+  const h = env.GOOGLE_TOKEN_KEY || env.SESSION_SECRET || (await (await intern(registerStub(env), "/hemmelighet", {})).json()).h;
+  const ikm = await crypto.subtle.importKey("raw", new TextEncoder().encode(h), "HKDF", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: new TextEncoder().encode(salt), info: new TextEncoder().encode(info) },
+    ikm, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+}
+async function googleLaas(env, salt, info, aad, tekst) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: new TextEncoder().encode(aad) }, await googleNokkel(env, salt, info), new TextEncoder().encode(tekst));
+  return { iv: tilB64(iv), ct: tilB64(ct) };
+}
+async function googleApne(env, salt, info, aad, boks) {
+  try {
+    const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fraB64(boks.iv), additionalData: new TextEncoder().encode(aad) }, await googleNokkel(env, salt, info), fraB64(boks.ct));
+    return new TextDecoder().decode(pt);
+  } catch { return null; }
+}
+/** return_url må ligge på et opphav serveren har meldt (serverOpphav, som Skjold Post bruker). */
+function googleRetur(srv, v) {
+  let x;
+  try { x = new URL(String(v || "")); } catch { return null; }
+  if (!/^https?:$/.test(x.protocol) || x.username || x.password || x.hash || String(v).length > 500) return null;
+  return serverOpphav(srv).has(x.origin) ? x.toString() : null;
+}
+const medParam = (u, k, v) => { const x = new URL(u); x.searchParams.set(k, v); return x.toString(); };
+async function googleTokenKall(env, params) {
+  let r;
+  try {
+    r = await fetch(G_TOKEN, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+      body: new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET, ...params }).toString() });
+  } catch { return { status: 0, data: { error: "network" } }; }
+  let data = {};
+  try { data = (await r.json()) || {}; } catch { /* tomt */ }
+  return { status: r.status, data };
+}
+/** Innholdet i id_token. Det kommer rett fra Googles token-endepunkt over TLS, så signaturen trengs ikke (OIDC Core 3.1.3.7). */
+function idTokenInnhold(t) {
+  try { return JSON.parse(new TextDecoder().decode(b64urlTilBytes(String(t || "").split(".")[1] || ""))); } catch { return {}; }
+}
+/** Serveren fra Basic server_id:server_secret, eller null. */
+async function serverFraBasic(req, reg, id) {
+  const basic = /^Basic\s+(.+)$/i.exec(req.headers.get("authorization") || "");
+  let bid = "", hemmelighet = "";
+  try { [bid, hemmelighet] = basic ? atob(basic[1].trim()).split(":") : []; } catch { /* ugyldig */ }
+  const srv = (await (await intern(reg, "/cloud/server-hent", { id })).json()).server;
+  return srv && bid === id && hemmelighet && likTid(await sha256hex(hemmelighet), srv.hemmelighet) ? srv : null;
+}
+
+async function googleApi(req, env, url, id, hva) {
+  const reg = registerStub(env), iss = utsteder(env, url);
+  const svar = (data, status = 200) => json(data, status, { "cache-control": "no-store" });
+  const srv = await serverFraBasic(req, reg, id);
+  if (!srv) return new Response(JSON.stringify({ error: "invalid_client" }), { status: 401, headers: { "content-type": "application/json", "www-authenticate": 'Basic realm="Skjold Cloud"' } });
+  if ((await kontoRolle(env, srv.eier)).sperret) return svar({ error: "access_denied", error_description: "kontoen er sperret" }, 403);
+  const metode = hva === "start" || hva === "claim" || hva === "token" ? "POST" : "DELETE";
+  if (req.method !== metode) return svar({ error: "method_not_allowed" }, 405);
+  if ((hva === "start" || hva === "token") && !googleKlar(env)) return svar({ error: "unavailable", error_description: G_IKKE_OPPSATT }, 503);
+  const b = await lesJson(req);
+
+  if (hva === "start") {
+    const rl = await (await intern(reg, "/cloud/tell", { nokkel: "gs|" + srv.id, maks: G_START_PER_TIME })).json();
+    if (!rl.ok) return svar({ error: "slow_down", error_description: "for mange forsøk – prøv igjen om en time" }, 429);
+    const retur = googleRetur(srv, b.return_url);
+    if (!retur) return svar({ error: "invalid_request", error_description: "return_url må ligge på en av adressene serveren har meldt til Skjold Cloud" }, 400);
+    const scopes = Array.isArray(b.scopes) ? [...new Set(b.scopes.map(String))] : [];
+    if (!scopes.length || scopes.length > 8 || scopes.some((s) => !G_SCOPES.has(s)) || !scopes.some((s) => s.includes("/auth/calendar"))) {
+      return svar({ error: "invalid_scope", error_description: "scopes må være Google Kalender-tilganger (og eventuelt openid, email og profile)" }, 400);
+    }
+    if (!scopes.includes("openid")) scopes.unshift("openid");   // sub trengs for å vite hvilken Google-konto tokenet hører til
+    const hint = String(b.login_hint || "").trim();
+    if (hint && (hint.length > 200 || /[\s<>"']/.test(hint))) return svar({ error: "invalid_request", error_description: "ugyldig login_hint" }, 400);
+    const state = tilfeldig(32, ALFANUM), verifier = tilfeldig(64, ALFANUM);
+    const naa = Math.floor(Date.now() / 1000);
+    await intern(reg, "/google/sett", { nokkel: "gs:" + state, verdi: { server: srv.id, retur, verifier, scopes, exp: naa + G_STATE_SEK } });
+    const challenge = b64u(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
+    const qs = new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, redirect_uri: iss + "/google/callback", response_type: "code", scope: scopes.join(" "),
+      access_type: "offline", prompt: "consent", include_granted_scopes: "true", code_challenge: challenge, code_challenge_method: "S256", state, ...(hint ? { login_hint: hint } : {}) });
+    return svar({ url: G_AUTH + "?" + qs, expires_in: G_STATE_SEK });
+  }
+
+  if (hva === "claim") {
+    const kode = String(b.code || "");
+    const d = /^[A-Za-z0-9]{40}$/.test(kode) ? (await (await intern(reg, "/google/ta", { nokkel: "gk:" + (await sha256hex(kode)) })).json()).verdi : null;
+    if (!d || d.server !== srv.id || d.exp < Math.floor(Date.now() / 1000)) return svar({ error: "invalid_grant", error_description: "koden er ukjent, brukt eller utløpt" }, 400);
+    const handtak = await googleApne(env, kode, "skjold-google-kode", srv.id, d.handtak);
+    if (!handtak) return svar({ error: "invalid_grant", error_description: "koden kunne ikke åpnes" }, 400);
+    return svar({ refresh_handle: handtak, email: d.email, sub: d.sub, scopes: d.scopes });
+  }
+
+  // token og DELETE: håndtaket må høre til denne serveren
+  const hm = G_HANDTAK.exec(String(b.refresh_handle || ""));
+  if (hva === "token") {
+    const rl = await (await intern(reg, "/cloud/tell", { nokkel: "gt|" + srv.id, maks: G_TOKEN_PER_TIME })).json();
+    if (!rl.ok) return svar({ error: "slow_down", error_description: "for mange tokens – prøv igjen om en time" }, 429);
+    const rec = hm ? (await (await intern(reg, "/google/hent", { nokkel: "gg:" + hm[1] })).json()).verdi : null;
+    if (!rec || rec.server !== srv.id || !likTid(await sha256hex(hm[2]), rec.hash)) return svar({ error: "invalid_grant", error_description: "ukjent håndtak" }, 400);
+    const refresh = await googleApne(env, hm[2], "skjold-google-rt", "google|" + rec.sub, rec.boks);
+    if (!refresh) return svar({ error: "invalid_grant", error_description: "håndtaket kunne ikke åpnes" }, 400);
+    const r = await googleTokenKall(env, { grant_type: "refresh_token", refresh_token: refresh });
+    if (r.data.error === "invalid_grant") {
+      await intern(reg, "/google/slett", { nokkel: "gg:" + hm[1] });
+      await logg(env, "cloud_google_utlopt", srv.eier, { tekst: srv.name + ": Google-tilgangen er trukket tilbake eller utløpt" });
+      return svar({ error: "invalid_grant", error_description: "Google-tilgangen er trukket tilbake eller utløpt. Koble til på nytt." }, 400);
+    }
+    if (r.status !== 200 || !r.data.access_token) return svar({ error: "google_error", error_description: "Google svarte " + (r.status || "ikke") }, 502);
+    const naa = Math.floor(Date.now() / 1000);
+    if (!rec.sist || naa - rec.sist > 3600) await intern(reg, "/google/sett", { nokkel: "gg:" + hm[1], verdi: { ...rec, sist: naa } });
+    return svar({ access_token: r.data.access_token, expires_in: Number(r.data.expires_in) || 3600, scope: String(r.data.scope || rec.scopes.join(" ")), token_type: "Bearer" });
+  }
+
+  // DELETE /google/gr_<id>
+  const hid = /^gr_([a-z2-7]{16})$/.exec(hva);
+  const rec = hid ? (await (await intern(reg, "/google/hent", { nokkel: "gg:" + hid[1] })).json()).verdi : null;
+  if (!rec || rec.server !== srv.id) return svar({ ok: true });   // finnes ikke (lenger): ingenting å gjøre
+  if (hm && hm[1] === hid[1] && likTid(await sha256hex(hm[2]), rec.hash)) {
+    const refresh = await googleApne(env, hm[2], "skjold-google-rt", "google|" + rec.sub, rec.boks);
+    if (refresh) { try { await fetch(G_REVOKE, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ token: refresh }).toString() }); } catch { /* glemmes uansett */ } }
+  }
+  await intern(reg, "/google/slett", { nokkel: "gg:" + hid[1] });
+  await logg(env, "cloud_google_fjernet", srv.eier, { tekst: srv.name + ": en Google Kalender-kobling er fjernet" });
+  return svar({ ok: true });
+}
+
+/** GET /google/callback: Google sender nettleseren hit etter samtykket. */
+async function googleCallback(req, env, url) {
+  const reg = registerStub(env), iss = utsteder(env, url);
+  const state = String(url.searchParams.get("state") || "");
+  const st = /^[A-Za-z0-9]{32}$/.test(state) ? (await (await intern(reg, "/google/ta", { nokkel: "gs:" + state })).json()).verdi : null;
+  const naa = Math.floor(Date.now() / 1000);
+  if (!st || st.exp < naa) return html(side("Google Kalender", `<span class="m">SKJOLD CLOUD</span><h1>Koblingen gikk ut</h1><p>Gå tilbake og trykk «Koble til Google Kalender» på nytt.</p>`), 400);
+  const tilbake = (k, v) => new Response(null, { status: 302, headers: { location: medParam(st.retur, k, v), "cache-control": "no-store", "referrer-policy": "no-referrer" } });
+  const srv = (await (await intern(reg, "/cloud/server-hent", { id: st.server })).json()).server;
+  if (!srv) return tilbake("google_error", "server_gone");
+  if (url.searchParams.get("error")) return tilbake("google_error", String(url.searchParams.get("error")).replace(/[^a-z_]/gi, "").slice(0, 40) || "access_denied");
+  if (!googleKlar(env)) return tilbake("google_error", "unavailable");
+  const r = await googleTokenKall(env, { grant_type: "authorization_code", code: String(url.searchParams.get("code") || ""), redirect_uri: iss + "/google/callback", code_verifier: st.verifier });
+  if (r.status !== 200 || !r.data.access_token) return tilbake("google_error", "token_exchange");
+  if (!r.data.refresh_token) return tilbake("google_error", "no_refresh_token");
+  const id = idTokenInnhold(r.data.id_token);
+  const sub = String(id.sub || "");
+  if (!sub) return tilbake("google_error", "no_sub");
+  const antall = (await (await intern(reg, "/google/antall", { server: srv.id })).json()).antall;
+  if (antall >= G_MAKS_PER_SERVER) return tilbake("google_error", "too_many");
+  const hid = tilfeldig(16, "abcdefghijklmnopqrstuvwxyz234567"), hemmelig = tilfeldig(40, ALFANUM);
+  const handtak = "gr_" + hid + "." + hemmelig, email = String(id.email || "");
+  const scopes = String(r.data.scope || st.scopes.join(" ")).split(/\s+/).filter(Boolean);
+  await intern(reg, "/google/sett", { nokkel: "gg:" + hid, verdi: { server: srv.id, sub, email, scopes, hash: await sha256hex(hemmelig),
+    boks: await googleLaas(env, hemmelig, "skjold-google-rt", "google|" + sub, r.data.refresh_token), laget: naa, sist: naa } });
+  const kode = tilfeldig(40, ALFANUM);
+  await intern(reg, "/google/sett", { nokkel: "gk:" + (await sha256hex(kode)), verdi: { server: srv.id, sub, email, scopes,
+    handtak: await googleLaas(env, kode, "skjold-google-kode", srv.id, handtak), exp: naa + G_KODE_SEK } });
+  await logg(env, "cloud_google_koblet", srv.eier, { ...kilde(req), tekst: srv.name + ": Google Kalender er koblet til" });
+  return tilbake("google_code", kode);
+}
+
+/** Registeret: tilstand (gs:), engangskoder (gk:) og krypterte refresh-tokens (gg:). */
+async function googleRegister(st, sti, b) {
+  const naa = Math.floor(Date.now() / 1000);
+  if (sti === "/google/antall") return json({ antall: [...(await st.list({ prefix: "gg:" })).values()].filter((v) => v.server === b.server).length });
+  // Samme server koblet på nytt (ny server-id, samme instans): koblingene følger med, så brukerne slipper å koble Google igjen.
+  if (sti === "/google/server-flytt") { for (const [k, v] of await st.list({ prefix: "gg:" })) if (v.server === b.fra) await st.put(k, { ...v, server: b.til }); return json({ ok: true }); }
+  if (sti === "/google/server-slett") { for (const [k, v] of await st.list({ prefix: "gg:" })) if (v.server === b.server) await st.delete(k); return json({ ok: true }); }
+  const nokkel = String(b.nokkel || "");
+  if (!/^g[sgk]:[A-Za-z0-9]{8,80}$/.test(nokkel)) return json({ feil: "ugyldig nøkkel" }, 400);
+  if (sti === "/google/sett") {
+    await st.put(nokkel, b.verdi);
+    if (!nokkel.startsWith("gg:") && Math.random() < 0.1) for (const p of ["gs:", "gk:"]) for (const [k, v] of await st.list({ prefix: p, limit: 200 })) if (v.exp < naa) await st.delete(k);
+    return json({ ok: true });
+  }
+  if (sti === "/google/hent") return json({ verdi: (await st.get(nokkel)) || null });
+  if (sti === "/google/ta") { const v = (await st.get(nokkel)) || null; if (v) await st.delete(nokkel); return json({ verdi: v }); }   // én gang
+  if (sti === "/google/slett") { await st.delete(nokkel); return json({ ok: true }); }
+  return null;
 }
 
 // ---------- Skjold Nettleser: synk av bokmerker, faner og historikk (kontrakt: nettleser/docs/KONTRAKT.md i skjold) ----------

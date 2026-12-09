@@ -46,7 +46,7 @@ struct V4KlangPage: View {
     let wide: Bool
     @State var mode: KlangMode
 
-    @AppStorage(KlangAPI.tokenKey) private var token = ""
+    @AppStorage(KlangAPI.signedInKey) private var token = ""   // bare et flagg; tokenet ligger i Nøkkelringen
     @AppStorage(KlangAPI.userKey) private var user = ""
     @State private var routes: [KlangRoute] = []
     @State private var home: KlangHome? = nil
@@ -136,6 +136,7 @@ struct V4KlangPage: View {
     private var accountMenu: some View {
         Menu {
             Text("Logget inn på " + KlangAPI.base)
+            if !KlangAPI.kilde.isEmpty { Text(KlangAPI.kilde) }
             Button("Logg ut av Skjold Musikk", role: .destructive) { KlangAPI.logout(); token = ""; home = nil; shows = nil }
         } label: {
             HStack(spacing: 8) {
@@ -717,7 +718,7 @@ struct V4KlangEpisodeRow: View {
 
 struct V4KlangLogin: View {
     @AppStorage(KlangAPI.urlKey) private var savedUrl = ""
-    @AppStorage(KlangAPI.tokenKey) private var token = ""
+    @AppStorage(KlangAPI.signedInKey) private var token = ""   // bare et flagg; tokenet ligger i Nøkkelringen
     @AppStorage(KlangAPI.userKey) private var savedUser = ""
     @State private var url = ""
     @State private var user = ""
@@ -732,6 +733,8 @@ struct V4KlangLogin: View {
             Text("Logg inn på Skjold Musikk").sora(18, .semibold)
             Text("Samme bibliotek, spillelister og podkaster som i Skjold Musikk-appen. Musikken spilles på Skjold-enhetene og Lyrion-spillerne dine. Bruk samme adresse, brukernavn og passord som i Skjold Musikk.")
                 .sora(13, .regular, V4.body)
+            Text("Er Skjold-enheten din i et hjem i Skjold Cloud, settes dette opp av seg selv når appen finner enheten på hjemmenettet. Logger du inn her, får Skjold-enhetene innloggingen også.")
+                .sora(12, .regular, V4.muted)
             field("Serveradresse (f.eks. 192.168.1.20 eller klang.eksempel.no)", text: $url, keyboard: .URL)
             field("Brukernavn (tomt = admin)", text: $user)
             SecureField("", text: $pass, prompt: Text("Passord").foregroundStyle(V4.muted))
@@ -775,7 +778,7 @@ struct V4KlangLogin: View {
             Haptics.success()
             pass = ""; code = ""
             savedUrl = KlangAPI.base; savedUser = name
-            token = KlangAPI.token
+            token = KlangAPI.ready ? "1" : ""
         case .failure(let e):
             Haptics.warning(); err = e.msg
         }
