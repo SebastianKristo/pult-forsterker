@@ -302,6 +302,60 @@ nøkkel (Basic `server_id:server_secret`):
 
 Mottakeren sjekker tokenet med modulen `skjold-tjenestetoken` (beskrevet i `docs/tjenestetoken.md` i skjold-repoet).
 
+### Google Kalender med ett klikk (Google-megler)
+
+En koblet server (Skjoldlab og Skjold Kalender) kan koble brukerne sine til Google Kalender uten at eieren av serveren
+lager sin egen OAuth-klient i Google Cloud. Skjold Cloud har **én** Google-klient og står for innloggingen hos Google.
+Klienthemmeligheten og refresh-tokenene forlater aldri Skjold Cloud. Serveren får et håndtak (`gr_…`) per Google-konto og
+henter korte tilgangstokens med det. Alle kallene bruker serverens nøkkel (Basic `server_id:server_secret`):
+
+- `POST /api/cloud/servers/<id>/google/start {return_url, scopes:[…], login_hint?}` → `{url, expires_in: 600}`. `url` er
+  samtykkesiden hos Google (PKCE S256, `access_type=offline`, `prompt=consent`, `include_granted_scopes=true`) med
+  omdirigering til `<Cloud>/google/callback`. `return_url` må ligge på en av adressene serveren har meldt (`urls.remote`,
+  `urls.local` eller Skjold-adressen), så Cloud kan ikke brukes til å sende noen videre til en annen side. `scopes` må
+  være Google Kalender-tilganger (`calendar`, `calendar.events`, `calendar.readonly`, `calendar.events.readonly`), pluss
+  eventuelt `openid`, `email` og `profile` (`openid` legges alltid til). Høyst 60 per server i timen.
+- `GET /google/callback` (Google sender nettleseren hit): koden byttes, refresh-tokenet krypteres, og nettleseren sendes til
+  `return_url` med `google_code=<engangskode>` (gyldig i 5 minutter). Ved avslag eller feil: `google_error=<kode>`
+  (`access_denied`, `token_exchange`, `no_refresh_token`, `unavailable` …). Tilstanden kan brukes én gang (10 minutter).
+- `POST /api/cloud/servers/<id>/google/claim {code}` → `{refresh_handle, email, sub, scopes}`. Én gang, og bare for serveren
+  som startet. Uten serverens nøkkel er en lekket `google_code` verdiløs.
+- `POST /api/cloud/servers/<id>/google/token {refresh_handle}` → `{access_token, expires_in, scope, token_type}`. Sier Google
+  `invalid_grant` (tilgangen er trukket tilbake i Google-kontoen), glemmes håndtaket og svaret er 400 `invalid_grant`, så
+  serveren kan be brukeren koble til på nytt. Høyst 600 per server i timen.
+- `DELETE /api/cloud/servers/<id>/google/<gr_id> [{refresh_handle}]` trekker tilbake tokenet hos Google (når hele
+  håndtaket følger med) og glemmer det.
+
+Lagring: refresh-tokenet krypteres med AES-GCM. Nøkkelen avledes (HKDF) av Cloud-hemmeligheten (`GOOGLE_TOKEN_KEY`, ellers
+`SESSION_SECRET`, ellers registerets egen) **og** den hemmelige delen av håndtaket, som bare serveren har. En kopi av
+registeret alene kan derfor ikke åpne tokenene. Kobles samme server på nytt med nøkkel (samme `instance_id`), følger
+Google-koblingene med. Kobles serveren fra (`DELETE /api/cloud/servers/<id>`), glemmes de. Aktivitetsloggen får
+`cloud_google_koblet`, `cloud_google_fjernet` og `cloud_google_utlopt` (uten e-postadresse og tokens).
+
+Uten `GOOGLE_CLIENT_ID` og `GOOGLE_CLIENT_SECRET` svarer `start` og `token` 503 med en norsk melding, og serverne
+bruker sin egen Google-klient som før.
+
+**Oppsett (én gang, av eieren av Skjold Cloud):**
+
+1. Google Cloud Console → velg eller lag et prosjekt → **API-er og tjenester → Bibliotek** → slå på **Google Calendar API**.
+2. **OAuth-samtykkeskjerm**: type «Ekstern», appnavn «Skjold», støtte-e-post, og scopes `openid`, `email`,
+   `…/auth/calendar.events` og `…/auth/calendar.readonly`. Publiser appen (ellers utløper tokenene etter 7 dager, og
+   bare testbrukere kan logge inn). Kalender-scopene er «sensitive», så Google kan be om verifisering før appen er
+   åpen for alle; inntil da ser brukerne en advarsel og kan gå videre.
+3. **Legitimasjon → Opprett legitimasjon → OAuth-klient-ID**, type «Nettapplikasjon». Autorisert omdirigerings-URI:
+   `https://hjem.skjold-lab.com/google/callback` (adressen til Skjold Cloud + `/google/callback`).
+4. Legg inn hemmelighetene i Workeren:
+
+```bash
+npx wrangler secret put GOOGLE_CLIENT_ID       # …apps.googleusercontent.com
+npx wrangler secret put GOOGLE_CLIENT_SECRET
+# valgfri, egen nøkkel for krypteringen av refresh-tokenene (ellers SESSION_SECRET):
+npx wrangler secret put GOOGLE_TOKEN_KEY
+```
+
+`GOOGLE_TOKEN_KEY` (eller `SESSION_SECRET`) må ikke byttes etterpå: da kan ikke de lagrede tokenene åpnes, og brukerne må
+koble til Google på nytt.
+
 ### Automatisk fjerntilgang (bare administratorer)
 
 Er eieren av kontoen tjenesteeier eller Valhalla-administrator, viser `/koble` for Skjold-tjenestene valget **Slå på
