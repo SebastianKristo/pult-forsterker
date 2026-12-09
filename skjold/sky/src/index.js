@@ -1414,6 +1414,14 @@ const klientUt = (k) => ({ id: k.id, navn: k.navn, eier: k.eier, redirects: k.re
 const INNSTILLINGER = [["ACCESS_TEAM_DOMAIN"], ["ACCESS_AUD", 1], ["OWNER_EMAILS"], ["SESSION_SECRET", 1], ["PASSKEY_RP_ID"], ["PASSKEY_ORIGINS"], ["OIDC_ISSUER"],
   ["TILLATTE_OPPHAV"], ["CF_ACCOUNT_ID", 1], ["CF_API_TOKEN", 1], ["MEDIA_TUNNEL_ZONE"], ["SMTP_VERT"], ["SMTP_PORT"], ["SMTP_SIKKERHET"], ["SMTP_BRUKER"],
   ["SMTP_TOKEN", 1], ["SMTP_TOKENS", 1], ["POST_NAVN"], ["MOD_TOKEN", 1], ["DEV_INSECURE"], ["GOOGLE_CLIENT_ID"], ["GOOGLE_CLIENT_SECRET", 1], ["GOOGLE_TOKEN_KEY", 1]];
+/** Google-klienten til helse og Valhalla: aldri hemmeligheten, bare om den er satt. */
+async function googleStatus(env, url) {
+  const k = await googleKlient(env);
+  const lagret = k ? null : (await (await intern(registerStub(env), "/google/klient-hent", {})).json()).verdi;
+  return { klar: !!k, kilde: k ? k.kilde : null, id: k ? k.id : (lagret && lagret.id) || "", secret: !!k || !!(lagret && lagret.boks),
+    ...(lagret && !k ? { feil: "den lagrede hemmeligheten kan ikke åpnes (er GOOGLE_TOKEN_KEY eller SESSION_SECRET endret?) – legg den inn på nytt" } : {}),
+    callback: utsteder(env, url) + "/google/callback" };
+}
 const POST_TYPER = "post_brev,post_deling,post_innlogging,post_passord,invitasjon,admin_epost,admin_post_test";
 async function valhallaDrift(req, env, epost, rolle, url, deler) {
   const reg = registerStub(env), m = req.method;
@@ -1453,7 +1461,7 @@ async function valhallaDrift(req, env, epost, rolle, url, deler) {
       oidc: { ...noekkel, utsteder: utsteder(env, url) },
       tunnel: { pa: tunnelPa(env), sone: tunnelSone(env), konto: !!env.CF_ACCOUNT_ID, token: !!env.CF_API_TOKEN, cfApi,
         med: alle.servere.filter((x) => x.remote && x.remote.enabled).length, feil: alle.servere.filter((x) => x.remote && !x.remote.enabled && x.remote.feil).length },
-      google: { klar: googleKlar(env), callback: utsteder(env, url) + "/google/callback" },
+      google: await googleStatus(env, url),
       access: !!(env.ACCESS_TEAM_DOMAIN && env.ACCESS_AUD), utvikler: String(env.DEV_INSECURE || "") === "1",
       innstillinger: INNSTILLINGER.map(([navn, hemmelig]) => ({ navn, satt: !!env[navn], ...(hemmelig ? { hemmelig: true } : { verdi: env[navn] ? String(env[navn]).slice(0, 300) : "" }) })),
       grenser: [
@@ -1466,6 +1474,27 @@ async function valhallaDrift(req, env, epost, rolle, url, deler) {
         ["Send e-post", POST_BREV_PER_TIME + " per tjenesteeier i timen"], ["Delings-e-post", POST_DEL_PER_SERVER + " per server, " + POST_DEL_PER_MOTTAKER + " per mottaker i timen"],
         ["«Ny innlogging»", POST_INNLOGGING_PER_TIME + " per konto i timen"]].map(([navn, verdi]) => ({ navn, verdi })),
     });
+  }
+  // --- Google-klienten (Google Kalender med ett klikk): bare tjenesteeieren. Hemmeligheten sendes aldri tilbake.
+  if (deler[0] === "google-klient" && deler.length === 1 && (m === "PUT" || m === "DELETE")) {
+    if (!rolle.eier) return feil(403, "bare tjenesteeieren kan endre Google-klienten");
+    if (env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET) return feil(409, "Google-klienten styres fra Cloudflare (GOOGLE_CLIENT_ID og GOOGLE_CLIENT_SECRET) – fjern dem der først");
+    if (m === "DELETE") {
+      await intern(reg, "/google/klient-slett", {});
+      GK = { t: 0, v: null };
+      await logg(env, "admin_google_klient", "", { av: epost, tekst: "fjernet" });
+      return json({ ok: true, google: await googleStatus(env, url) });
+    }
+    const b = await lesJson(req);
+    const id = String(b.id || "").trim(), secret = String(b.secret || "").trim();
+    if (!G_KLIENT_ID.test(id)) return feil(400, "Client ID må slutte på .apps.googleusercontent.com");
+    if (!secret) return feil(400, "Client Secret mangler");
+    if (secret.length < 8 || secret.length > 200 || /\s/.test(secret)) return feil(400, "Client Secret ser ikke riktig ut (8–200 tegn uten mellomrom)");
+    await intern(reg, "/google/klient-sett", { verdi: { id, boks: await googleLaas(env, "skjold-google-klient", "skjold-google-klient", "google-klient|" + id, secret),
+      av: epost, t: Math.floor(Date.now() / 1000) } });
+    GK = { t: 0, v: null };
+    await logg(env, "admin_google_klient", "", { av: epost, tekst: "lagret" });
+    return json({ ok: true, google: await googleStatus(env, url) });
   }
   // --- alle koblede servere og koblingsnøkler
   if (deler[0] === "servere" && deler.length === 1 && m === "GET") {
@@ -5010,8 +5039,9 @@ async function enhetMusikk(env, iss, enhetId, eier) {
 
 // ---------- Skjold Cloud: Google-megler (Google Kalender med ett klikk) ----------
 // En koblet server (f.eks. Skjoldlab) kan koble brukerne sine til Google Kalender uten å lage sin egen OAuth-klient i Google Cloud.
-// Skjold Cloud har ÉN Google-klient (hemmelighetene GOOGLE_CLIENT_ID og GOOGLE_CLIENT_SECRET, aldri i koden) med omdirigering til
-// <Cloud>/google/callback. Klienthemmeligheten og refresh-tokenet forlater aldri Skjold Cloud; serveren får et håndtak og korte
+// Skjold Cloud har ÉN Google-klient (aldri i koden) med omdirigering til <Cloud>/google/callback. Eieren legger den inn i Valhalla
+// (PUT/DELETE /api/valhalla/google-klient; Client Secret lagres kryptert i registeret) eller som GOOGLE_CLIENT_ID og
+// GOOGLE_CLIENT_SECRET i Cloudflare, som da vinner. Se googleKlient. Klienthemmeligheten og refresh-tokenet forlater aldri Skjold Cloud; serveren får et håndtak og korte
 // tilgangstokens.
 //   POST   /api/cloud/servers/<id>/google/start   {return_url, scopes:[…], login_hint?} → {url, expires_in}
 //          return_url må ligge på en av adressene serveren har meldt (urls.remote, urls.local eller Skjold-adressen): ingen åpen omdirigering.
@@ -5032,8 +5062,24 @@ const G_SCOPES = new Set(["openid", "email", "profile", "https://www.googleapis.
 const G_STATE_SEK = 600, G_KODE_SEK = 300;
 const G_START_PER_TIME = 60, G_TOKEN_PER_TIME = 600, G_MAKS_PER_SERVER = 200;
 const G_HANDTAK = /^gr_([a-z2-7]{16})\.([A-Za-z0-9]{40})$/;
-const G_IKKE_OPPSATT = "Google Kalender er ikke satt opp i Skjold Cloud ennå. Eieren av Skjold Cloud må legge inn GOOGLE_CLIENT_ID og GOOGLE_CLIENT_SECRET (Valhalla › Tjenesten › Google Kalender viser hvordan).";
-const googleKlar = (env) => !!(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
+const G_IKKE_OPPSATT = "Google Kalender er ikke satt opp i Skjold Cloud ennå. Eieren av Skjold Cloud må legge inn Google-klienten (Client ID og Client Secret) i Valhalla › Tjenesten › Google Kalender.";
+const G_KLIENT_SEK = 30;   // hvor lenge et isolat husker klienten fra registeret
+const G_KLIENT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,190}\.apps\.googleusercontent\.com$/;
+let GK = { t: 0, v: null };
+/** Google-klienten: miljøvariablene (Cloudflare) vinner; ellers den eieren har lagt inn i Valhalla. {id, secret, kilde} eller null. */
+async function googleKlient(env) {
+  if (env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET) return { id: env.GOOGLE_CLIENT_ID, secret: env.GOOGLE_CLIENT_SECRET, kilde: "cloudflare" };
+  if (Date.now() - GK.t < G_KLIENT_SEK * 1000) return GK.v;
+  let v = null;
+  try {
+    const k = (await (await intern(registerStub(env), "/google/klient-hent", {})).json()).verdi;
+    const secret = k && k.id && k.boks ? await googleApne(env, "skjold-google-klient", "skjold-google-klient", "google-klient|" + k.id, k.boks) : null;
+    if (secret) v = { id: k.id, secret, kilde: "valhalla" };
+  } catch { v = null; }
+  GK = { t: Date.now(), v };
+  return v;
+}
+const googleKlar = async (env) => !!(await googleKlient(env));
 const b64u = (bytes) => tilB64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
 async function googleNokkel(env, salt, info) {
@@ -5062,10 +5108,12 @@ function googleRetur(srv, v) {
 }
 const medParam = (u, k, v) => { const x = new URL(u); x.searchParams.set(k, v); return x.toString(); };
 async function googleTokenKall(env, params) {
+  const k = await googleKlient(env);
+  if (!k) return { status: 0, data: { error: "unavailable" } };
   let r;
   try {
     r = await fetch(G_TOKEN, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
-      body: new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET, ...params }).toString() });
+      body: new URLSearchParams({ client_id: k.id, client_secret: k.secret, ...params }).toString() });
   } catch { return { status: 0, data: { error: "network" } }; }
   let data = {};
   try { data = (await r.json()) || {}; } catch { /* tomt */ }
@@ -5092,7 +5140,7 @@ async function googleApi(req, env, url, id, hva) {
   if ((await kontoRolle(env, srv.eier)).sperret) return svar({ error: "access_denied", error_description: "kontoen er sperret" }, 403);
   const metode = hva === "start" || hva === "claim" || hva === "token" ? "POST" : "DELETE";
   if (req.method !== metode) return svar({ error: "method_not_allowed" }, 405);
-  if ((hva === "start" || hva === "token") && !googleKlar(env)) return svar({ error: "unavailable", error_description: G_IKKE_OPPSATT }, 503);
+  if ((hva === "start" || hva === "token") && !(await googleKlar(env))) return svar({ error: "unavailable", error_description: G_IKKE_OPPSATT }, 503);
   const b = await lesJson(req);
 
   if (hva === "start") {
@@ -5111,7 +5159,7 @@ async function googleApi(req, env, url, id, hva) {
     const naa = Math.floor(Date.now() / 1000);
     await intern(reg, "/google/sett", { nokkel: "gs:" + state, verdi: { server: srv.id, retur, verifier, scopes, exp: naa + G_STATE_SEK } });
     const challenge = b64u(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
-    const qs = new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, redirect_uri: iss + "/google/callback", response_type: "code", scope: scopes.join(" "),
+    const qs = new URLSearchParams({ client_id: (await googleKlient(env)).id, redirect_uri: iss + "/google/callback", response_type: "code", scope: scopes.join(" "),
       access_type: "offline", prompt: "consent", include_granted_scopes: "true", code_challenge: challenge, code_challenge_method: "S256", state, ...(hint ? { login_hint: hint } : {}) });
     return svar({ url: G_AUTH + "?" + qs, expires_in: G_STATE_SEK });
   }
@@ -5170,7 +5218,7 @@ async function googleCallback(req, env, url) {
   const srv = (await (await intern(reg, "/cloud/server-hent", { id: st.server })).json()).server;
   if (!srv) return tilbake("google_error", "server_gone");
   if (url.searchParams.get("error")) return tilbake("google_error", String(url.searchParams.get("error")).replace(/[^a-z_]/gi, "").slice(0, 40) || "access_denied");
-  if (!googleKlar(env)) return tilbake("google_error", "unavailable");
+  if (!(await googleKlar(env))) return tilbake("google_error", "unavailable");
   const r = await googleTokenKall(env, { grant_type: "authorization_code", code: String(url.searchParams.get("code") || ""), redirect_uri: iss + "/google/callback", code_verifier: st.verifier });
   if (r.status !== 200 || !r.data.access_token) return tilbake("google_error", "token_exchange");
   if (!r.data.refresh_token) return tilbake("google_error", "no_refresh_token");
@@ -5198,6 +5246,10 @@ async function googleRegister(st, sti, b) {
   // Samme server koblet på nytt (ny server-id, samme instans): koblingene følger med, så brukerne slipper å koble Google igjen.
   if (sti === "/google/server-flytt") { for (const [k, v] of await st.list({ prefix: "gg:" })) if (v.server === b.fra) await st.put(k, { ...v, server: b.til }); return json({ ok: true }); }
   if (sti === "/google/server-slett") { for (const [k, v] of await st.list({ prefix: "gg:" })) if (v.server === b.server) await st.delete(k); return json({ ok: true }); }
+  // Google-klienten fra Valhalla: Client ID i klartekst, Client Secret kryptert (boks).
+  if (sti === "/google/klient-hent") return json({ verdi: (await st.get("google:klient")) || null });
+  if (sti === "/google/klient-sett") { await st.put("google:klient", b.verdi); return json({ ok: true }); }
+  if (sti === "/google/klient-slett") { await st.delete("google:klient"); return json({ ok: true }); }
   const nokkel = String(b.nokkel || "");
   if (!/^g[sgk]:[A-Za-z0-9]{8,80}$/.test(nokkel)) return json({ feil: "ugyldig nøkkel" }, 400);
   if (sti === "/google/sett") {

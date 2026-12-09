@@ -339,8 +339,19 @@ registeret alene kan derfor ikke åpne tokenene. Kobles samme server på nytt me
 Google-koblingene med. Kobles serveren fra (`DELETE /api/cloud/servers/<id>`), glemmes de. Aktivitetsloggen får
 `cloud_google_koblet`, `cloud_google_fjernet` og `cloud_google_utlopt` (uten e-postadresse og tokens).
 
-Uten `GOOGLE_CLIENT_ID` og `GOOGLE_CLIENT_SECRET` svarer `start` og `token` 503 med en norsk melding, og serverne
-bruker sin egen Google-klient som før.
+Uten Google-klient svarer `start` og `token` 503 med en norsk melding, og serverne bruker sin egen Google-klient som før.
+
+**Hvor klienten ligger:** eieren legger inn Client ID og Client Secret i **Valhalla › Tjenesten › Google Kalender**
+(`PUT /api/valhalla/google-klient {id, secret}`, `DELETE` fjerner, bare tjenesteeieren). Client ID må slutte på
+`.apps.googleusercontent.com`. Den lagres i klartekst i registeret (`google:klient`); Client Secret krypteres med
+AES-GCM, med en nøkkel avledet (HKDF) av `GOOGLE_TOKEN_KEY`, ellers `SESSION_SECRET`, ellers registerets egen.
+Hemmeligheten sendes aldri tilbake: helse viser bare `klar`, `kilde`, `id` og om secret er satt. Aktivitetsloggen får
+`admin_google_klient` uten verdiene. Er `GOOGLE_CLIENT_ID` og `GOOGLE_CLIENT_SECRET` satt i Cloudflare, vinner de, og
+skjemaet i Valhalla er låst («Fra Cloudflare»). Klienten huskes i 30 sekunder per isolat.
+
+Én klient dekker alle brukerne. Hver bruker kobler sin egen Google-konto i Skjoldlab eller Kalender med «Koble til Google
+Kalender». Mens appen er i «Testing» hos Google, må brukerne legges inn som testbrukere
+(<https://console.cloud.google.com/auth/audience>). Publiser appen, så slipper du det.
 
 **Oppsett (én gang, av eieren av Skjold Cloud):**
 
@@ -351,17 +362,18 @@ bruker sin egen Google-klient som før.
    åpen for alle; inntil da ser brukerne en advarsel og kan gå videre.
 3. **Legitimasjon → Opprett legitimasjon → OAuth-klient-ID**, type «Nettapplikasjon». Autorisert omdirigerings-URI:
    `https://hjem.skjold-lab.com/google/callback` (adressen til Skjold Cloud + `/google/callback`).
-4. Legg inn hemmelighetene i Workeren:
+4. Lim inn Client ID og Client Secret i **Valhalla › Tjenesten › Google Kalender** og trykk «Lagre». Det trengs ingen
+   deploy. Vil du heller styre det fra Cloudflare, går det fortsatt:
 
 ```bash
-npx wrangler secret put GOOGLE_CLIENT_ID       # …apps.googleusercontent.com
+npx wrangler secret put GOOGLE_CLIENT_ID       # …apps.googleusercontent.com (vinner over Valhalla)
 npx wrangler secret put GOOGLE_CLIENT_SECRET
-# valgfri, egen nøkkel for krypteringen av refresh-tokenene (ellers SESSION_SECRET):
+# valgfri, egen nøkkel for krypteringen av refresh-tokenene og Client Secret (ellers SESSION_SECRET):
 npx wrangler secret put GOOGLE_TOKEN_KEY
 ```
 
 `GOOGLE_TOKEN_KEY` (eller `SESSION_SECRET`) må ikke byttes etterpå: da kan ikke de lagrede tokenene åpnes, og brukerne må
-koble til Google på nytt.
+koble til Google på nytt. Client Secret fra Valhalla må da også legges inn på nytt (Valhalla sier fra).
 
 ### Automatisk fjerntilgang (bare administratorer)
 
