@@ -389,7 +389,7 @@ const HT = {
   admin_profil: ["Endret navnet på kontoen", "gull", "person", "valhalla"], admin_konto_slettet: ["Slettet kontoen", "rod", "soppel", "valhalla"], admin_hjem_navn: ["Endret navnet på hjemmet", "gull", "hjem", "valhalla"],
   admin_hjem_slettet: ["Slettet hjemmet", "rod", "hjem", "valhalla"], admin_deling: ["Endret medlemmene", "gull", "personer", "valhalla"], admin_enhet_fjernet: ["Fjernet enheten", "rod", "enhet", "valhalla"],
   admin_server_fjernet: ["Koblet fra serveren", "rod", "server", "valhalla"], admin_autonokkel_slettet: ["Trakk tilbake koblingsnøkkel", "gull", "nokkel", "valhalla"], admin_vern_opphevet: ["Opphevet en lås", "gronn", "las", "valhalla"],
-  admin_app_slettet: ["Slettet appen", "gull", "apper", "valhalla"], admin_kunngjoring: ["Endret kunngjøringen", "gull", "megafon", "valhalla"], admin_epost: ["Sendte e-post til kontoen", "gull", "post", "valhalla"],
+  admin_app_slettet: ["Slettet appen", "gull", "apper", "valhalla"], admin_google_klient: ["Endret Google-klienten", "gull", "nokkel", "valhalla"], admin_kunngjoring: ["Endret kunngjøringen", "gull", "megafon", "valhalla"], admin_epost: ["Sendte e-post til kontoen", "gull", "post", "valhalla"],
   admin_post_test: ["Testet Skjold Post", "gull", "post", "valhalla"],
 };
 const GRUPPER = [["inn", "Innlogging"], ["sikkerhet", "Sikkerhet"], ["konto", "Konto"], ["hjem", "Hjem og enheter"], ["server", "Servere"], ["apper", "Apper"], ["post", "E-post"], ["valhalla", "Valhalla"]];
@@ -918,22 +918,32 @@ LISTE.tjenesten = () => {
     td(`<span class="kutt">${esc(a.redirects.map((x) => { try { return new URL(x).host; } catch { return x; } })[0] || "–")}</span>`, "Adresse", "mono"), td(tall(a.brukere), "Brukere"), td(esc(dag(a.opprettet)), "Laget", "demp"),
     td(meny([{ t: "Åpne eieren", gaa: "konto=" + enc(a.eier), ik: "person" }, a.server ? { t: "Koble fra serveren", a: "kobleFra", data: { id: a.server, n: a.navn }, ik: "server", fare: true } : { t: "Slett appen", a: "slettApp", data: { id: a.id, n: a.navn }, ik: "soppel", fare: true }]), "", "slutt")])), "Ingen apper bruker «Logg inn med Skjold» ennå.");
 };
-// Google Kalender med ett klikk: Skjold Cloud er megler, med én OAuth-klient. Lenkene går rett til riktig side hos Google og Cloudflare.
+// Google Kalender med ett klikk: Skjold Cloud er megler, med én OAuth-klient. Lenkene går rett til riktig side hos Google.
+// Klienten legges inn her (lagres kryptert i Skjold Cloud) eller som GOOGLE_CLIENT_ID/GOOGLE_CLIENT_SECRET i Cloudflare, som da vinner.
 const CF_INNSTILLINGER = "https://dash.cloudflare.com/?to=/:account/workers/services/view/skjold-hjem/production/settings";
 const GOOGLE_LENKER = [
   ["Slå på Google Calendar API", "https://console.cloud.google.com/apis/library/calendar-json.googleapis.com", "Velg eller lag et prosjekt først."],
   ["Merkevare (samtykkeskjermen)", "https://console.cloud.google.com/auth/branding", "Appnavn «Skjold», støtte-e-post og logo."],
-  ["Målgruppe: «Ekstern» og publiser", "https://console.cloud.google.com/auth/audience", "Uten publisering utløper innloggingen etter 7 dager."],
+  ["Målgruppe: «Ekstern» og publiser", "https://console.cloud.google.com/auth/audience", "Mens appen er i «Testing» må hver bruker legges inn som testbruker her, og innloggingen utløper etter 7 dager. Publiser appen."],
   ["Datatilgang (scopes)", "https://console.cloud.google.com/auth/scopes", "openid, email, calendar.events og calendar.readonly."],
   ["Lag OAuth-klient", "https://console.cloud.google.com/auth/clients/create", "Type «Nettapplikasjon», med omdirigeringsadressen under."],
 ];
 const googleOppsett = (g) => {
   const lenke = (t, u) => `<a href="${esc(u)}" target="_blank" rel="noopener" style="color:var(--gull)">${esc(t)} ↗</a>`;
   const steg = GOOGLE_LENKER.map(([t, u, hint], i) => felt(String(i + 1), `${lenke(t, u)}<br><span class="demp" style="font-size:12px">${esc(hint)}</span>`)).join("");
-  return `<p class="demp" style="margin:0 0 4px;font-size:13px">Lar Skjoldlab og Skjold Kalender koble brukerne til Google Kalender med ett klikk. ${g.klar ? "Klienten er lagt inn og i bruk." : "Gjør dette én gang. Uten nøklene får brukerne beskjed om at det ikke er satt opp."}</p>`
+  const cf = g.kilde === "cloudflare", eier = !!DATA.o?.eier, av = cf || !eier ? "disabled" : "";
+  const kilde = cf ? pille("FRA CLOUDFLARE", "demp") : g.kilde === "valhalla" ? pille("LAGRET I VALHALLA", "gronn") : "";
+  const skjema = `<div class="skjema" style="margin-top:6px">
+      <label class="etikett bred">Client ID<input class="k-felt mono" id="gKlientId" value="${esc(g.id || "")}" placeholder="123456789-abc.apps.googleusercontent.com" maxlength="220" autocomplete="off" spellcheck="false" ${av}></label>
+      <label class="etikett bred">Client Secret<input class="k-felt mono" id="gKlientSecret" type="password" value="" placeholder="${g.secret ? "Lagret – skriv inn på nytt for å bytte" : "GOCSPX-…"}" maxlength="200" autocomplete="new-password" spellcheck="false" ${av}></label>
+      <div class="k-handl"><button class="k-knapp gull" data-a="googleLagre" ${av}>Lagre</button>${g.kilde === "valhalla" || (!cf && g.id) ? `<button class="k-knapp fare" data-a="googleFjern" ${av}>Fjern</button>` : ""}</div></div>`;
+  return `<p class="demp" style="margin:0 0 4px;font-size:13px">Lar Skjoldlab og Skjold Kalender koble brukerne til Google Kalender med ett klikk. ${g.klar ? "Klienten er lagt inn og i bruk." : "Gjør dette én gang. Uten klienten får brukerne beskjed om at det ikke er satt opp."}</p>`
+    + `<p class="demp" style="margin:0 0 4px;font-size:13px">Én klient dekker alle brukerne. Hver bruker kobler sin egen Google-konto i Skjoldlab eller Kalender med «Koble til Google Kalender». Mens appen er i «Testing» hos Google, må brukerne legges inn som ${lenke("testbrukere", "https://console.cloud.google.com/auth/audience")}. Publiser appen, så slipper du det.</p>`
     + steg
     + felt("Omdirigering", `<span class="mono" style="font-size:12.5px">${esc(g.callback || "")}</span>`, g.callback ? `<button class="k-knapp liten" data-a="kopier" data-v="${esc(g.callback)}">Kopier</button>` : "")
-    + felt("6", `${lenke("Legg inn nøklene i Cloudflare", CF_INNSTILLINGER)}<br><span class="demp" style="font-size:12px">Variables and Secrets › Add › type <b>Secret</b>: <span class="mono">GOOGLE_CLIENT_ID</span> og <span class="mono">GOOGLE_CLIENT_SECRET</span>. Trykk Deploy.</span>`);
+    + felt("6", `Lim inn Client ID og Client Secret ${kilde}<br><span class="demp" style="font-size:12px">${cf ? `Styres av <span class="mono">GOOGLE_CLIENT_ID</span> og <span class="mono">GOOGLE_CLIENT_SECRET</span> i ${lenke("Cloudflare", CF_INNSTILLINGER)}. Fjern dem der for å bruke skjemaet.` : !eier ? "Bare tjenesteeieren kan endre klienten." : "Hemmeligheten lagres kryptert i Skjold Cloud og vises aldri igjen."}</span>`)
+    + (g.feil ? `<div class="varsel" style="margin:6px 0;color:var(--rod)">${esc(g.feil)}</div>` : "")
+    + skjema;
 };
 SIDE._tjenesten = (o, h, vh, kg, pk, apper, kgAktiv, vedlikehold, kunngjoring, post, appTabell) => {
   const innst = (h.innstillinger || []).map((x) => felt(x.navn, x.hemmelig ? (x.satt ? status("gronn", "Satt") + ' <span class="demp" style="font-size:12px">hemmelig</span>' : status("", "Ikke satt")) : x.satt ? `<span class="mono" style="font-size:12.5px">${esc(x.verdi)}</span>` : '<span class="demp">Ikke satt</span>')).join("");
@@ -1058,6 +1068,18 @@ H.kunngjor = async () => {
   const tekst = $("#kgTekst").value.trim(), sek = Number($("#kgTid").value);
   if (!tekst) { melding("Skriv en tekst først", "rod"); return false; }
   await kall("POST", "/kunngjoring", { aktiv: true, tekst, tone: $("#kgTone").value, til: sek ? NAA() + sek : 0 }); melding("Kunngjøringen vises nå for alle");
+};
+H.googleLagre = async () => {
+  const id = $("#gKlientId").value.trim(), secret = $("#gKlientSecret").value.trim();
+  if (!/\.apps\.googleusercontent\.com$/.test(id)) { melding("Client ID må slutte på .apps.googleusercontent.com", "rod"); return false; }
+  if (!secret) { melding("Lim inn Client Secret", "rod"); return false; }
+  DATA.helse = { ...(DATA.helse || {}), google: (await kall("PUT", "/google-klient", { id, secret })).google };
+  melding("Google-klienten er lagret");
+};
+H.googleFjern = async () => {
+  if (!(await spor({ tittel: "Fjerne Google-klienten?", tekst: "Skjoldlab og Kalender kan ikke koble til eller hente fra Google Kalender før du legger inn en klient igjen.", ok: "Fjern", farlig: true }))) return false;
+  DATA.helse = { ...(DATA.helse || {}), google: (await kall("DELETE", "/google-klient")).google };
+  melding("Google-klienten er fjernet");
 };
 H.kunngjorAv = async () => { await kall("POST", "/kunngjoring", { aktiv: false }); melding("Kunngjøringen er fjernet"); };
 H.postTest = async () => { await kall("POST", "/post/test", {}); melding("Testen er sendt til " + (MEG.som ? MEG.som.admin : MEG.epost)); };

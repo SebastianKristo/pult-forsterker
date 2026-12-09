@@ -56,6 +56,8 @@ Workeren, ikke bare i Access.
 | `SMTP_TOKEN`, `SMTP_TOKENS` | Worker-secret | Proton SMTP; logges aldri |
 | `ACCESS_AUD`, `ACCESS_TEAM_DOMAIN`, `MOD_TOKEN` | Worker-variabler | – |
 | klient-, server-, koblingsnøkler, refresh_token, reservekoder | Register/Konto | bare SHA-256 |
+| Google-klienten (Client ID og Client Secret) | `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` som Worker-secret (vinner), ellers Register-DO (`google:klient`) fra Valhalla | Client ID i klartekst (ikke hemmelig); Client Secret med AES-GCM, nøkkel avledet (HKDF) av `GOOGLE_TOKEN_KEY`, `SESSION_SECRET` eller registerets egen. Bare tjenesteeieren kan lagre eller fjerne den (`PUT`/`DELETE /api/valhalla/google-klient`); hemmeligheten sendes aldri tilbake, og loggen (`admin_google_klient`) har ingen av verdiene |
+| Googles refresh-tokens | Register-DO (`gg:`) | AES-GCM, nøkkel avledet av Cloud-hemmeligheten og den hemmelige delen av håndtaket (bare serveren har den) |
 | enhetsnøkler | Sted-DO | bare SHA-256 |
 | TOTP-hemmeligheten | Konto-DO | klartekst (må for å regne ut koden) |
 
