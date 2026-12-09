@@ -359,6 +359,21 @@ export default {
       }
       return feil(405, "metode ikke støttet");
     }
+    if (p === "/enhet/musikk") {
+      // Skjold Musikk for en Skjold-enhet: Musikk-serverne på kontoen til stedets eier, hver med et kortlevd
+      // tjenestetoken (scope musikk.enhet). Så slipper enheten og Skjold-appen adresse, token og Podme-innlogging.
+      if (req.method !== "GET") return feil(405, "metode ikke støttet");
+      const m = /^Bearer\s+(.+)$/i.exec(req.headers.get("authorization") || "");
+      const t = m ? /^(.+)\.(st_[a-z2-7]+)\.([0-9a-f]{64})$/.exec(m[1].trim()) : null;
+      if (!t) return feil(401, "ugyldig enhetsnøkkel");
+      const v = await stedStub(env, t[2]).fetch(new Request("https://do/i/eier", {
+        method: "POST",
+        headers: { "x-skjold-enhet": t[1], "x-skjold-noekkel": t[2] + "." + t[3] },
+      }));
+      if (!v.ok) return v;
+      const { eier } = await v.json();
+      return enhetMusikk(env, utsteder(env, url), t[1], eier);
+    }
     if (p === "/enhet/ws") {
       if ((req.headers.get("upgrade") || "").toLowerCase() !== "websocket") return feil(426, "krever WebSocket");
       const auth = req.headers.get("authorization") || "";
@@ -1398,7 +1413,7 @@ const klientUt = (k) => ({ id: k.id, navn: k.navn, eier: k.eier, redirects: k.re
 /** Miljøvariablene Valhalla viser. Hemmelige vises bare som satt / ikke satt. */
 const INNSTILLINGER = [["ACCESS_TEAM_DOMAIN"], ["ACCESS_AUD", 1], ["OWNER_EMAILS"], ["SESSION_SECRET", 1], ["PASSKEY_RP_ID"], ["PASSKEY_ORIGINS"], ["OIDC_ISSUER"],
   ["TILLATTE_OPPHAV"], ["CF_ACCOUNT_ID", 1], ["CF_API_TOKEN", 1], ["MEDIA_TUNNEL_ZONE"], ["SMTP_VERT"], ["SMTP_PORT"], ["SMTP_SIKKERHET"], ["SMTP_BRUKER"],
-  ["SMTP_TOKEN", 1], ["SMTP_TOKENS", 1], ["POST_NAVN"], ["MOD_TOKEN", 1], ["DEV_INSECURE"]];
+  ["SMTP_TOKEN", 1], ["SMTP_TOKENS", 1], ["POST_NAVN"], ["MOD_TOKEN", 1], ["DEV_INSECURE"], ["GOOGLE_CLIENT_ID"], ["GOOGLE_CLIENT_SECRET", 1], ["GOOGLE_TOKEN_KEY", 1]];
 const POST_TYPER = "post_brev,post_deling,post_innlogging,post_passord,invitasjon,admin_epost,admin_post_test";
 async function valhallaDrift(req, env, epost, rolle, url, deler) {
   const reg = registerStub(env), m = req.method;
@@ -1438,6 +1453,7 @@ async function valhallaDrift(req, env, epost, rolle, url, deler) {
       oidc: { ...noekkel, utsteder: utsteder(env, url) },
       tunnel: { pa: tunnelPa(env), sone: tunnelSone(env), konto: !!env.CF_ACCOUNT_ID, token: !!env.CF_API_TOKEN, cfApi,
         med: alle.servere.filter((x) => x.remote && x.remote.enabled).length, feil: alle.servere.filter((x) => x.remote && !x.remote.enabled && x.remote.feil).length },
+      google: { klar: googleKlar(env), callback: utsteder(env, url) + "/google/callback" },
       access: !!(env.ACCESS_TEAM_DOMAIN && env.ACCESS_AUD), utvikler: String(env.DEV_INSECURE || "") === "1",
       innstillinger: INNSTILLINGER.map(([navn, hemmelig]) => ({ navn, satt: !!env[navn], ...(hemmelig ? { hemmelig: true } : { verdi: env[navn] ? String(env[navn]).slice(0, 300) : "" }) })),
       grenser: [
@@ -3876,6 +3892,7 @@ const gyldigUrl = (u) => { try { const x = new URL(String(u)); return /^https?:$
 function serverInfo(b) {
   const kind = String(b.kind || "").toLowerCase();
   if (!/^[a-z0-9-]{2,30}$/.test(kind)) return { feil: "kind mangler eller er ugyldig" };
+  if (kind === "skjold-enhet") return { feil: "kind er reservert for Skjold-enhetene" };   // scope musikk.enhet
   const name = String(b.name || SERVERTYPER[kind]?.navn || kind).trim().slice(0, 60);
   const version = String(b.version || "").slice(0, 30);
   const urls = b.urls || {};
@@ -4904,6 +4921,8 @@ const TJENESTE_SCOPES = {
   "musikk.klynge": { fra: ["skjold-musikk"], til: ["skjold-musikk"], tekst: "klyngen i Skjold Musikk" },
   "drive.snarvei": { fra: ["skjold-notat", "skjold-skriv"], til: ["skjold-drive"], tekst: "snarveier i Skjold Drive" },
   "glimt.chat": { fra: ["skjold-notat", "skjold-skriv", "skjold-drive", "skjold-kontor"], til: ["skjold-glimt"], tekst: "KI fra Skjold Glimt" },
+  // Skjold-enhetene (S1, Node, Touch …) i et hjem på kontoen: GET /enhet/musikk. Ikke en servertype, så ingen server kan be om det.
+  "musikk.enhet": { fra: ["skjold-enhet"], til: ["skjold-musikk"], tekst: "Skjold-enhetene bruker Skjold Musikk" },
 };
 const tjenesteScopeOk = (scope, fra, til) => {
   const s = TJENESTE_SCOPES[scope];
@@ -4966,6 +4985,29 @@ async function naboApi(req, env, iss, id, hva, url) {
   return svar({ token, token_type: "Bearer", expires_in: TJENESTE_TOKEN_SEK, scope, aud: claims.aud, til: naboVisning(til) });
 }
 
+/** GET /enhet/musikk: Musikk-serverne på eierens konto, med et tjenestetoken (5 min) til hver. */
+async function enhetMusikk(env, iss, enhetId, eier) {
+  const reg = registerStub(env);
+  const svar = (data, status = 200) => json(data, status, { "cache-control": "no-store" });
+  if ((await kontoRolle(env, eier)).sperret) return svar({ error: "access_denied", error_description: "kontoen er sperret" }, 403);
+  const servere = (await (await intern(reg, "/cloud/servere", { eier })).json()).servere
+    .filter((x) => tjenesteScopeOk("musikk.enhet", "skjold-enhet", x.kind)).slice(0, 5);
+  if (!servere.length) return svar({ servers: [] });
+  const rl = await (await intern(reg, "/cloud/tell", { nokkel: "tte|" + enhetId, maks: TJENESTE_TOKEN_PER_TIME })).json();
+  if (!rl.ok) return svar({ error: "slow_down", error_description: "for mange tokens – prøv igjen om en time" }, 429);
+  const naa = Math.floor(Date.now() / 1000);
+  const konto = await oidcSub(env, eier);
+  const ut = [];
+  for (const til of servere) {
+    const claims = { iss, aud: "skjold-server:" + til.id, sub: "skjold-enhet:" + enhetId, typ: TJENESTE_TYP, kind_fra: "skjold-enhet", kind_til: til.kind,
+      konto, scope: "musikk.enhet", iat: naa, nbf: naa - 30, exp: naa + TJENESTE_TOKEN_SEK, jti: tilfeldig(16, ALFANUM) };
+    ut.push({ ...naboVisning(til), token: await jwtLag(env, claims), token_type: "Bearer", expires_in: TJENESTE_TOKEN_SEK, scope: "musikk.enhet" });
+    const ny = await (await intern(reg, "/cloud/tell", { nokkel: "ttl|" + enhetId + "|" + til.id + "|musikk.enhet", maks: 1 })).json();
+    if (ny.ok) await logg(env, "cloud_tjenestetoken", eier, { tekst: `Skjold-enhet ${enhetId} → ${til.name} (musikk.enhet)` });
+  }
+  return svar({ servers: ut });
+}
+
 // ---------- Skjold Cloud: Google-megler (Google Kalender med ett klikk) ----------
 // En koblet server (f.eks. Skjoldlab) kan koble brukerne sine til Google Kalender uten å lage sin egen OAuth-klient i Google Cloud.
 // Skjold Cloud har ÉN Google-klient (hemmelighetene GOOGLE_CLIENT_ID og GOOGLE_CLIENT_SECRET, aldri i koden) med omdirigering til
@@ -4990,7 +5032,7 @@ const G_SCOPES = new Set(["openid", "email", "profile", "https://www.googleapis.
 const G_STATE_SEK = 600, G_KODE_SEK = 300;
 const G_START_PER_TIME = 60, G_TOKEN_PER_TIME = 600, G_MAKS_PER_SERVER = 200;
 const G_HANDTAK = /^gr_([a-z2-7]{16})\.([A-Za-z0-9]{40})$/;
-const G_IKKE_OPPSATT = "Google Kalender er ikke satt opp i Skjold Cloud ennå. Eieren av Skjold Cloud må legge inn GOOGLE_CLIENT_ID og GOOGLE_CLIENT_SECRET (se README).";
+const G_IKKE_OPPSATT = "Google Kalender er ikke satt opp i Skjold Cloud ennå. Eieren av Skjold Cloud må legge inn GOOGLE_CLIENT_ID og GOOGLE_CLIENT_SECRET (Valhalla › Tjenesten › Google Kalender viser hvordan).";
 const googleKlar = (env) => !!(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
 const b64u = (bytes) => tilB64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 

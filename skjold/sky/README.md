@@ -302,6 +302,13 @@ nøkkel (Basic `server_id:server_secret`):
 
 Mottakeren sjekker tokenet med modulen `skjold-tjenestetoken` (beskrevet i `docs/tjenestetoken.md` i skjold-repoet).
 
+**Skjold-enhetene og Skjold Musikk.** `GET /enhet/musikk` (enhetens nøkkel, `Bearer <id>.<sted>.<hex>`, som
+`/enhet/sync`) → `{servers: [{…som naboer, token, token_type, expires_in: 300, scope: "musikk.enhet"}]}`: Musikk-serverne
+til eieren av stedet, høyst 5, hver med et tjenestetoken der `sub` = `skjold-enhet:<enhet-id>` og `kind_fra` =
+`skjold-enhet`. Da finner enheten Musikk og bruker Podme-innloggingen der uten adresse eller token å skrive inn.
+Scopet `musikk.enhet` kan ingen server be om, og ingen server kan registrere seg med typen `skjold-enhet`.
+Høyst 240 tokens per enhet i timen.
+
 ### Google Kalender med ett klikk (Google-megler)
 
 En koblet server (Skjoldlab og Skjold Kalender) kan koble brukerne sine til Google Kalender uten at eieren av serveren

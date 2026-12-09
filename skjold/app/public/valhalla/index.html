@@ -918,6 +918,23 @@ LISTE.tjenesten = () => {
     td(`<span class="kutt">${esc(a.redirects.map((x) => { try { return new URL(x).host; } catch { return x; } })[0] || "–")}</span>`, "Adresse", "mono"), td(tall(a.brukere), "Brukere"), td(esc(dag(a.opprettet)), "Laget", "demp"),
     td(meny([{ t: "Åpne eieren", gaa: "konto=" + enc(a.eier), ik: "person" }, a.server ? { t: "Koble fra serveren", a: "kobleFra", data: { id: a.server, n: a.navn }, ik: "server", fare: true } : { t: "Slett appen", a: "slettApp", data: { id: a.id, n: a.navn }, ik: "soppel", fare: true }]), "", "slutt")])), "Ingen apper bruker «Logg inn med Skjold» ennå.");
 };
+// Google Kalender med ett klikk: Skjold Cloud er megler, med én OAuth-klient. Lenkene går rett til riktig side hos Google og Cloudflare.
+const CF_INNSTILLINGER = "https://dash.cloudflare.com/?to=/:account/workers/services/view/skjold-hjem/production/settings";
+const GOOGLE_LENKER = [
+  ["Slå på Google Calendar API", "https://console.cloud.google.com/apis/library/calendar-json.googleapis.com", "Velg eller lag et prosjekt først."],
+  ["Merkevare (samtykkeskjermen)", "https://console.cloud.google.com/auth/branding", "Appnavn «Skjold», støtte-e-post og logo."],
+  ["Målgruppe: «Ekstern» og publiser", "https://console.cloud.google.com/auth/audience", "Uten publisering utløper innloggingen etter 7 dager."],
+  ["Datatilgang (scopes)", "https://console.cloud.google.com/auth/scopes", "openid, email, calendar.events og calendar.readonly."],
+  ["Lag OAuth-klient", "https://console.cloud.google.com/auth/clients/create", "Type «Nettapplikasjon», med omdirigeringsadressen under."],
+];
+const googleOppsett = (g) => {
+  const lenke = (t, u) => `<a href="${esc(u)}" target="_blank" rel="noopener" style="color:var(--gull)">${esc(t)} ↗</a>`;
+  const steg = GOOGLE_LENKER.map(([t, u, hint], i) => felt(String(i + 1), `${lenke(t, u)}<br><span class="demp" style="font-size:12px">${esc(hint)}</span>`)).join("");
+  return `<p class="demp" style="margin:0 0 4px;font-size:13px">Lar Skjoldlab og Skjold Kalender koble brukerne til Google Kalender med ett klikk. ${g.klar ? "Klienten er lagt inn og i bruk." : "Gjør dette én gang. Uten nøklene får brukerne beskjed om at det ikke er satt opp."}</p>`
+    + steg
+    + felt("Omdirigering", `<span class="mono" style="font-size:12.5px">${esc(g.callback || "")}</span>`, g.callback ? `<button class="k-knapp liten" data-a="kopier" data-v="${esc(g.callback)}">Kopier</button>` : "")
+    + felt("6", `${lenke("Legg inn nøklene i Cloudflare", CF_INNSTILLINGER)}<br><span class="demp" style="font-size:12px">Variables and Secrets › Add › type <b>Secret</b>: <span class="mono">GOOGLE_CLIENT_ID</span> og <span class="mono">GOOGLE_CLIENT_SECRET</span>. Trykk Deploy.</span>`);
+};
 SIDE._tjenesten = (o, h, vh, kg, pk, apper, kgAktiv, vedlikehold, kunngjoring, post, appTabell) => {
   const innst = (h.innstillinger || []).map((x) => felt(x.navn, x.hemmelig ? (x.satt ? status("gronn", "Satt") + ' <span class="demp" style="font-size:12px">hemmelig</span>' : status("", "Ikke satt")) : x.satt ? `<span class="mono" style="font-size:12.5px">${esc(x.verdi)}</span>` : '<span class="demp">Ikke satt</span>')).join("");
   return `${sidehode("Tjenesten", "Drift av Skjold Cloud: vedlikehold, kunngjøringer, Skjold Post, apper, tilgang, innstillinger og grenser.")}
@@ -925,8 +942,9 @@ SIDE._tjenesten = (o, h, vh, kg, pk, apper, kgAktiv, vedlikehold, kunngjoring, p
       ${kort({ tittel: `Vedlikehold ${vh.aktiv ? pille("PÅGÅR", "gull") : pille("I DRIFT", "gronn")}`, klasse: vh.aktiv ? "gullkant" : "", handl: vh.aktiv ? `<span class="mono" style="color:var(--gull)" data-ned></span>` : "",
         innhold: `<p class="demp" style="margin:0 0 4px;font-size:13px">Alle unntatt eiere og administratorer får en nedtelling og beskjed om at Skjold fortsatt virker lokalt hjemme. Enhetene holder koblingen.${vh.aktiv ? ` Startet ${esc(siden(vh.fra))} av ${esc(vh.av || "–")}.` : ""}</p>${vedlikehold}` })}
       ${kort({ tittel: `Kunngjøring ${kgAktiv ? pille("VISES", "gull") : ""}`, innhold: `<p class="demp" style="margin:0 0 4px;font-size:13px">Et banner øverst på konto-siden for alle brukere. Bruk det til planlagte endringer og nyheter.</p>${kgAktiv ? `<div class="varsel ${kg.tone === "viktig" ? "gull" : "gronn"}" style="margin:6px 0">${flis("megafon", kg.tone === "viktig" ? "gull" : "bla", true)}<span><b>Skjold Lab:</b> ${esc(kg.tekst)}${kg.til ? ` <span class="demp">· til ${esc(dato(kg.til))}</span>` : ""}</span></div>` : ""}${kunngjoring}` })}
-      ${kort({ tittel: "Innstillinger", handl: `<span class="demp" style="font-size:12px">Endres i Cloudflare (Workers › skjold-hjem › Settings)</span>`, innhold: innst })}
+      ${kort({ tittel: "Innstillinger", handl: `<a class="k-knapp liten" href="${CF_INNSTILLINGER}" target="_blank" rel="noopener">${ikon("server", 14)}Åpne i Cloudflare</a>`, innhold: innst })}
     </div><div class="kol s5">
+      ${kort({ tittel: `Google Kalender ${h.google?.klar ? pille("KLAR", "gronn") : pille("IKKE SATT OPP", "demp")}`, innhold: googleOppsett(h.google || {}) })}
       ${kort({ tittel: "Skjold Post", handl: pk.aktiv ? `<button class="k-knapp liten" data-a="postTest">${ikon("post", 14)}Send test til meg</button>` : "", innhold: post })}
       ${kort({ tittel: "Tilgang", innhold: [felt("Du er", `${esc(o.meg)} ${pille(o.eier ? "TJENESTEEIER" : "ADMINISTRATOR", "gull")}`), felt("Tjenesteeiere", o.tjenesteeiere.map((e) => kontoLenke(e)).join("<br>") || "–"),
         felt("Administratorer", o.admins.map((e) => kontoLenke(e)).join("<br>") || '<span class="demp">Ingen</span>'), felt("Innlogging", o.access ? "Cloudflare Access + Skjold-økt" : "Skjold-økt (uten Access)")].join("") })}
