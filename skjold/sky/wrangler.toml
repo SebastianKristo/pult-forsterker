@@ -17,7 +17,7 @@ routes = [
 directory = "../app/dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-run_worker_first = ["/", "/api/*", "/enhet/*", "/oauth/*", "/.well-known/*", "/cloud", "/cloud/", "/koble", "/koble/", "/inn", "/inn/", "/epost-inn", "/nettleser/koble", "/nettleser/koble/"]
+run_worker_first = ["/", "/api/*", "/enhet/*", "/oauth/*", "/.well-known/*", "/cloud", "/cloud/", "/koble", "/koble/", "/inn", "/inn/", "/epost-inn", "/nettleser/koble", "/nettleser/koble/", "/google/callback"]
 
 [[durable_objects.bindings]]
 name = "STED"
@@ -85,6 +85,9 @@ PASSKEY_RP_ID = "skjold-lab.com"
 #   CF_ACCOUNT_ID      – (valgfri) Cloudflare-kontoen tunnelene lages i
 #   MEDIA_TUNNEL_ZONE  – (valgfri) domenet for media-<navn>-adressene, standard skjold-lab.com
 #   SESSION_SECRET     – (anbefalt, hemmelig) nøkkelen som signerer øktene; uten den lager registeret en selv
+#   GOOGLE_CLIENT_ID   – (valgfri) OAuth-klienten i Google Cloud for Google Kalender med ett klikk (README «Google-megler»)
+#   GOOGLE_CLIENT_SECRET – (valgfri, hemmelig) hemmeligheten til den klienten. Omdirigering: https://<Cloud>/google/callback
+#   GOOGLE_TOKEN_KEY   – (valgfri, hemmelig) egen nøkkel for krypteringen av Google-tokenene (ellers SESSION_SECRET)
 #   TILLATTE_OPPHAV    – (valgfri) andre opphav (https://…) som får sende endrende kall med cookies til /api/hjem
 #                        (CSRF-vern, se SIKKERHET.md). Cloud selv, lokale adresser og appene er alltid tillatt.
 # DEV_INSECURE skal aldri settes i produksjon (den virker uansett bare over http).
