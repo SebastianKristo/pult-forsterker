@@ -4077,17 +4077,9 @@ async function cloudApi(req, env, url) {
     const ut = [];
     for (const info of sl.liste) {
       const tidligere = info.instans ? (await (await intern(reg, "/cloud/server-instans", { eier: nokkel.eier, instans: info.instans, kind: info.kind })).json()).server : null;
-      let navn = info.fjernValg.navn;
-      if (tidligere) {   // samme server igjen (f.eks. ny container): fjern den gamle og behold navnet på fjerntilgangen
-        if (!navn && tidligere.remote && tidligere.remote.enabled) navn = tidligere.remote.navn;
-        await fjerntilgangAv(env, reg, tidligere);
-        await intern(reg, "/cloud/server-slett", { id: tidligere.id });
-        if (tidligere.client_id) await intern(reg, "/oidc/klient-slett", { id: tidligere.client_id });
-        await alleFliser(env, tidligere, true);
-      }
+      // Samme server igjen (f.eks. ny container eller ny innlogging): kobleServer flytter tunnelen og fjerner den gamle.
       const fjern = tilbyTunnel(env, rolle, info);
-      const { svar: s2 } = await kobleServer(env, reg, iss, nokkel.eier, info, { fjern, navn, provFlere: true });   // automatisk kobling skal ikke stoppe på et opptatt navn
-      if (tidligere) await intern(reg, "/google/server-flytt", { fra: tidligere.id, til: s2.server_id });   // Google-koblingene følger med
+      const { svar: s2 } = await kobleServer(env, reg, iss, nokkel.eier, info, { fjern, navn: info.fjernValg.navn, provFlere: true }, tidligere);   // automatisk kobling skal ikke stoppe på et opptatt navn
       ut.push(sl.flere ? { kind: info.kind, instance_id: info.instans || null, ...s2 } : s2);
       await logg(env, "cloud_server_koblet", nokkel.eier, { ...kilde(req), tekst: info.name + " (automatisk, nøkkel «" + nokkel.navn + "»)" });
     }
@@ -4238,11 +4230,14 @@ async function kobleSide(req, env, url, ctx) {
   const fra = [d.by, d.land].filter(Boolean).join(", ") || d.ip;
   // Typen er det serveren sier om seg selv. Gir typen tjenestetoken til andre servere (f.eks. Backup), sies det tydelig.
   const andre = [...new Set(Object.values(TJENESTE_SCOPES).filter((s) => liste.some((x) => s.fra.includes(x.kind))).map((s) => s.tekst))];
+  // Er serveren koblet før (samme instans), foreslås navnet tunnelen har nå, så adressen blir den samme.
+  const forrige = await Promise.all(liste.map((x) => forrigeServer(reg, epost, x)));
+  const navnNa = (x, i) => { const r = forrige[i] && forrige[i].remote; return r && r.enabled && r.navn ? (r.navn === KORT ? tunnelPrefiks(x.kind) : r.navn) : ""; };
   const tunnelValg = (x, i) => {
     const sfx = flere ? String(i) : "";
     return `<label style="display:flex;flex-direction:column;gap:8px;padding:14px;border-radius:14px;background:#101011;border:1px solid #2e2e30"><span style="display:flex;gap:10px;align-items:center"><input type="checkbox" name="${felt("fjern", i)}" value="1" checked form="koble" style="width:18px;height:18px;accent-color:#f0c46a"><b>Slå på fjerntilgang${flere ? " for " + esc(x.name) : ""}</b></span>
 <small>Skjold Cloud lager en sikker tunnel, så serveren nås utenfor hjemmet uten å åpne porter.${rolle.eier ? ` Skriv «${esc(tunnelPrefiks(x.kind))}» for den korte adressen ${esc(tunnelPrefiks(x.kind))}.${esc(tunnelSone(env))}.` : ""}</small>
-<span style="display:flex;align-items:center;gap:4px;font:13px 'IBM Plex Mono',monospace;color:#a9a9a3">Navn: <input id="tnavn${sfx}" name="${felt("navn", i)}" form="koble" value="${esc(x.fjernValg?.navn || (rolle.eier ? tunnelPrefiks(x.kind) : tunnelnavnForslag(x.kind, x.name)))}" maxlength="30" pattern="[a-z0-9-]{3,30}" style="width:9.5em;height:32px;border-radius:8px;border:1px solid #2e2e30;background:#0b0b0c;color:#f2f2ee;font:inherit;padding:0 8px"></span>
+<span style="display:flex;align-items:center;gap:4px;font:13px 'IBM Plex Mono',monospace;color:#a9a9a3">Navn: <input id="tnavn${sfx}" name="${felt("navn", i)}" form="koble" value="${esc(x.fjernValg?.navn || navnNa(x, i) || (rolle.eier ? tunnelPrefiks(x.kind) : tunnelnavnForslag(x.kind, x.name)))}" maxlength="30" pattern="[a-z0-9-]{3,30}" style="width:9.5em;height:32px;border-radius:8px;border:1px solid #2e2e30;background:#0b0b0c;color:#f2f2ee;font:inherit;padding:0 8px"></span>
 <span style="font:13px 'IBM Plex Mono',monospace;color:#f2f2ee">Adresse: <b id="tadr${sfx}"></b></span>
 <script>(()=>{const p=${JSON.stringify(tunnelPrefiks(x.kind))},z=${JSON.stringify(tunnelSone(env))},s=${JSON.stringify(x.fjernValg?.sti || "")},i=document.getElementById("tnavn${sfx}"),a=document.getElementById("tadr${sfx}");
 const v=()=>{const n=(i.value||"").toLowerCase().trim();a.textContent="https://"+(n===p||n==="@"?p:p+"-"+n)+"."+z+s};i.addEventListener("input",v);v()})()</script></label>`;
@@ -4272,7 +4267,9 @@ async function kobleBeslutt(env, req, reg, iss, epost, device_code, d, ja, valg 
   // Én godkjenning kobler alle serverne i koden. valg.fjern og valg.navn er lister (én per server).
   const ut = [];
   for (const [i, x] of koblingServere(d).entries()) {
-    ut.push({ ...(await kobleServer(env, reg, iss, epost, x, { fjern: !!(valg.fjern && valg.fjern[i]), navn: valg.navn && valg.navn[i] })), info: x });
+    // Samme instans koblet før (med kode eller nøkkel): den gamle byttes ut, og tunnelen flyttes over.
+    const tidligere = await forrigeServer(reg, epost, x);
+    ut.push({ ...(await kobleServer(env, reg, iss, epost, x, { fjern: !!(valg.fjern && valg.fjern[i]), navn: valg.navn && valg.navn[i] }, tidligere)), info: x });
     await logg(env, "cloud_server_koblet", epost, { ...kilde(req), tekst: x.name + fra });
   }
   // Svaret serveren henter med poll: som før for én server, og {servers: [...]} når den ba om flere med `servers`.
@@ -4289,8 +4286,24 @@ async function kobleServer(env, reg, iss, epost, d, valg = {}, tidligere = null)
   const srv = { id: "srv_" + tilfeldig(16, "abcdefghijklmnopqrstuvwxyz0123456789"), eier: epost, kind: d.kind, name: d.name, version: d.version, urls: d.urls,
     hemmelighet: await sha256hex(server_secret), laget: naa, sist: naa, client_id: "", port: d.port || 7979, upstream: d.upstream || "127.0.0.1", remote: { enabled: false },
     ...(d.instans ? { instans: d.instans } : {}), ...(d.fjernValg && d.fjernValg.sti ? { sti: d.fjernValg.sti } : {}) };
+  // Kobles samme server på nytt, flyttes tunnelen over (samme adresse, DNS og tunnel), så adressen virker hele tiden.
+  // Bare hvis det feiler, slettes den gamle tunnelen og en ny lages under (med samme navn).
+  let tunnelToken = null, flyttet = false;
+  const gmlRemote = tidligere && tidligere.remote && tidligere.remote.enabled ? tidligere.remote : null;
+  if (gmlRemote) {
+    if (valg.fjern) {
+      try { tunnelToken = await fjerntilgangFlytt(env, reg, tidligere, srv); flyttet = true; }
+      catch (e) { console.log("tunnel-flytt", String(e.message || e)); }
+    }
+    if (!flyttet) {
+      if (!valg.navn) valg = { ...valg, navn: gmlRemote.navn };
+      await fjerntilgangAv(env, reg, tidligere);
+    }
+  }
   let oidcSvar = null;
   if (d.redirect_uris.length) {
+    // Adressen til den flyttede tunnelen må stå blant redirect-URI-ene, ellers virker ikke «Logg inn med Skjold» der.
+    if (flyttet && !d.redirect_uris.includes(callback(srv.remote.url))) d = { ...d, redirect_uris: [callback(srv.remote.url), ...d.redirect_uris].slice(0, 10) };
     const client_secret = "skh_" + tilfeldig(40, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
     const klient = { id: "skjold_" + tilfeldig(16, "abcdefghijklmnopqrstuvwxyz0123456789"), navn: d.name, eier: epost, redirects: d.redirect_uris,
       hemmelighet: await sha256hex(client_secret), opprettet: naa, server: srv.id };
@@ -4300,8 +4313,13 @@ async function kobleServer(env, reg, iss, epost, d, valg = {}, tidligere = null)
     oidcSvar = { issuer: iss, client_id: klient.id, client_secret };
   }
   // Fjerntilgang (administratorer): tunnel og <prefiks>-<navn>.<sone> (media-, skriv-, notat- …). Feiler den, kobles serveren likevel – uten tunnel.
-  let tunnelToken = null;
-  if (valg.fjern) {
+  if (flyttet) {
+    // Ba serveren om et annet navn enn det tunnelen har, byttes navnet (samme tunnel og token).
+    const onsket = valg.navn ? tunnelNavnInn(d.kind, valg.navn) : "";
+    if (onsket && onsket !== srv.remote.navn) {
+      try { await fjerntilgangNyttNavn(env, reg, srv, onsket); } catch (e) { console.log("tunnel-navn", String(e.message || e)); }
+    }
+  } else if (valg.fjern) {
     // Automatisk kobling: prøv navnet, og så navn-2, navn-3 … hvis det er opptatt.
     const grunn = String(valg.navn || tunnelnavnForslag(d.kind, d.name)).toLowerCase().trim();
     // Tjenesteeieren får det korte navnet (musikk.skjold-lab.com) når hen ikke har bedt om noe annet.
@@ -4319,10 +4337,22 @@ async function kobleServer(env, reg, iss, epost, d, valg = {}, tidligere = null)
   }
   await intern(reg, "/cloud/server-lagre", { server: srv });
   await cloudFlis(env, epost, srv);
+  if (tidligere) {   // den gamle koblingen fjernes (tunnelen er flyttet eller slettet over)
+    await intern(reg, "/cloud/server-slett", { id: tidligere.id });
+    if (tidligere.client_id) await intern(reg, "/oidc/klient-slett", { id: tidligere.client_id });
+    await alleFliser(env, tidligere, true);
+    await intern(reg, "/google/server-flytt", { fra: tidligere.id, til: srv.id });   // Google-koblingene følger med
+  }
   const sub = await oidcSub(env, epost);
   await intern(reg, "/oidc/sub-sett", { sub, epost });
   const konto = await oidcClaims(env, epost, sub, iss, ["profile", "email"]);
   return { srv, oidcSvar, svar: { server_id: srv.id, server_secret, oidc: oidcSvar, account: { sub, email: konto.email, name: konto.name, picture: konto.picture || null }, remote: remoteSvar(srv.remote, tunnelToken) } };
+}
+
+/** Serveren med samme instans (samme eier og type) som er koblet fra før, eller null. */
+async function forrigeServer(reg, epost, x) {
+  if (!x.instans) return null;
+  return (await (await intern(reg, "/cloud/server-instans", { eier: epost, instans: x.instans, kind: x.kind })).json()).server || null;
 }
 
 /** Registeret: koblingene (kode ↔ device_code), serverne og tellere. */
@@ -4358,6 +4388,12 @@ async function cloudRegister(st, sti, b) {
     const k = "tn:" + b.navn, hvem = await st.get(k);
     if (hvem && hvem !== b.server) return json({ ok: false });
     await st.put(k, b.server);
+    return json({ ok: true });
+  }
+  if (sti === "/cloud/tunnelnavn-flytt") {   // navnet følger serveren når den kobles på nytt (samme instans)
+    const k = "tn:" + b.navn, hvem = await st.get(k);
+    if (hvem && hvem !== b.fra && hvem !== b.til) return json({ ok: false });
+    await st.put(k, b.til);
     return json({ ok: true });
   }
   if (sti === "/cloud/tunnelnavn-fri") { if ((await st.get("tn:" + b.navn)) === b.server) await st.delete("tn:" + b.navn); return json({ ok: true }); }
@@ -4513,6 +4549,27 @@ async function fjerntilgangPa(env, reg, srv, navn) {
     }
   }
   return ny.token;
+}
+/** Flytt tunnelen fra en server som kobles på nytt (samme instans) til den nye koblingen: samme tunnel, vertsnavn,
+ * navn og DNS. Ingress oppdateres hvis porten eller upstream er endret. Gir tunnel-tokenet, som serveren lagrer.
+ * Kaster ved feil uten å ha endret noe som ikke kan rettes opp (kalleren faller da tilbake til ny tunnel). */
+async function fjerntilgangFlytt(env, reg, tidligere, srv) {
+  const r = tidligere.remote;
+  if (!tunnelPa(env)) throw new Error("fjerntilgang er ikke satt opp");
+  if (!r || !r.enabled || !r.tunnel_id || !r.hostname) throw new Error("ingen tunnel å flytte");
+  const acct = "/accounts/" + env.CF_ACCOUNT_ID;
+  const token = await cf(env, "GET", acct + "/cfd_tunnel/" + r.tunnel_id + "/token");
+  if (!token) throw new Error("fikk ikke tunnel-tokenet");
+  const port = srv.port || 7979, upstream = srv.upstream || "127.0.0.1";
+  if (Number(r.port || tidligere.port || 7979) !== Number(port) || (tidligere.upstream || "127.0.0.1") !== upstream) {
+    await cf(env, "PUT", acct + "/cfd_tunnel/" + r.tunnel_id + "/configurations", { config: { ingress: [{ hostname: r.hostname, service: "http://" + upstream + ":" + port }, { service: "http_status:404" }] } });
+  }
+  const flytt = await (await intern(reg, "/cloud/tunnelnavn-flytt", { navn: tunnelNokkel(srv.kind, r.navn), fra: tidligere.id, til: srv.id })).json();
+  if (!flytt.ok) throw new Error("navnet «" + r.navn + "» er tatt av en annen server");
+  srv.remote = { ...r, port, url: tunnelUrl(r.hostname, srv) };
+  srv.urls = { ...srv.urls, remote: srv.remote.url };
+  tidligere.remote = { enabled: false };   // den gamle koblingen eier ikke tunnelen lenger
+  return token;
 }
 async function fjerntilgangAv(env, reg, srv) {
   const r = srv.remote;
