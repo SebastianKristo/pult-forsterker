@@ -359,6 +359,21 @@ export default {
       }
       return feil(405, "metode ikke støttet");
     }
+    if (p === "/enhet/musikk") {
+      // Skjold Musikk for en Skjold-enhet: Musikk-serverne på kontoen til stedets eier, hver med et kortlevd
+      // tjenestetoken (scope musikk.enhet). Så slipper enheten og Skjold-appen adresse, token og Podme-innlogging.
+      if (req.method !== "GET") return feil(405, "metode ikke støttet");
+      const m = /^Bearer\s+(.+)$/i.exec(req.headers.get("authorization") || "");
+      const t = m ? /^(.+)\.(st_[a-z2-7]+)\.([0-9a-f]{64})$/.exec(m[1].trim()) : null;
+      if (!t) return feil(401, "ugyldig enhetsnøkkel");
+      const v = await stedStub(env, t[2]).fetch(new Request("https://do/i/eier", {
+        method: "POST",
+        headers: { "x-skjold-enhet": t[1], "x-skjold-noekkel": t[2] + "." + t[3] },
+      }));
+      if (!v.ok) return v;
+      const { eier } = await v.json();
+      return enhetMusikk(env, utsteder(env, url), t[1], eier);
+    }
     if (p === "/enhet/ws") {
       if ((req.headers.get("upgrade") || "").toLowerCase() !== "websocket") return feil(426, "krever WebSocket");
       const auth = req.headers.get("authorization") || "";
@@ -3873,6 +3888,7 @@ const gyldigUrl = (u) => { try { const x = new URL(String(u)); return /^https?:$
 function serverInfo(b) {
   const kind = String(b.kind || "").toLowerCase();
   if (!/^[a-z0-9-]{2,30}$/.test(kind)) return { feil: "kind mangler eller er ugyldig" };
+  if (kind === "skjold-enhet") return { feil: "kind er reservert for Skjold-enhetene" };   // scope musikk.enhet
   const name = String(b.name || SERVERTYPER[kind]?.navn || kind).trim().slice(0, 60);
   const version = String(b.version || "").slice(0, 30);
   const urls = b.urls || {};
@@ -4896,6 +4912,8 @@ const TJENESTE_SCOPES = {
   "musikk.klynge": { fra: ["skjold-musikk"], til: ["skjold-musikk"], tekst: "klyngen i Skjold Musikk" },
   "drive.snarvei": { fra: ["skjold-notat", "skjold-skriv"], til: ["skjold-drive"], tekst: "snarveier i Skjold Drive" },
   "glimt.chat": { fra: ["skjold-notat", "skjold-skriv", "skjold-drive", "skjold-kontor"], til: ["skjold-glimt"], tekst: "KI fra Skjold Glimt" },
+  // Skjold-enhetene (S1, Node, Touch …) i et hjem på kontoen: GET /enhet/musikk. Ikke en servertype, så ingen server kan be om det.
+  "musikk.enhet": { fra: ["skjold-enhet"], til: ["skjold-musikk"], tekst: "Skjold-enhetene bruker Skjold Musikk" },
 };
 const tjenesteScopeOk = (scope, fra, til) => {
   const s = TJENESTE_SCOPES[scope];
@@ -4956,6 +4974,29 @@ async function naboApi(req, env, iss, id, hva, url) {
   const ny = await (await intern(reg, "/cloud/tell", { nokkel: "ttl|" + fra.id + "|" + til.id + "|" + scope, maks: 1 })).json();
   if (ny.ok) await logg(env, "cloud_tjenestetoken", fra.eier, { tekst: `${fra.name} → ${til.name} (${scope})` });
   return svar({ token, token_type: "Bearer", expires_in: TJENESTE_TOKEN_SEK, scope, aud: claims.aud, til: naboVisning(til) });
+}
+
+/** GET /enhet/musikk: Musikk-serverne på eierens konto, med et tjenestetoken (5 min) til hver. */
+async function enhetMusikk(env, iss, enhetId, eier) {
+  const reg = registerStub(env);
+  const svar = (data, status = 200) => json(data, status, { "cache-control": "no-store" });
+  if ((await kontoRolle(env, eier)).sperret) return svar({ error: "access_denied", error_description: "kontoen er sperret" }, 403);
+  const servere = (await (await intern(reg, "/cloud/servere", { eier })).json()).servere
+    .filter((x) => tjenesteScopeOk("musikk.enhet", "skjold-enhet", x.kind)).slice(0, 5);
+  if (!servere.length) return svar({ servers: [] });
+  const rl = await (await intern(reg, "/cloud/tell", { nokkel: "tte|" + enhetId, maks: TJENESTE_TOKEN_PER_TIME })).json();
+  if (!rl.ok) return svar({ error: "slow_down", error_description: "for mange tokens – prøv igjen om en time" }, 429);
+  const naa = Math.floor(Date.now() / 1000);
+  const konto = await oidcSub(env, eier);
+  const ut = [];
+  for (const til of servere) {
+    const claims = { iss, aud: "skjold-server:" + til.id, sub: "skjold-enhet:" + enhetId, typ: TJENESTE_TYP, kind_fra: "skjold-enhet", kind_til: til.kind,
+      konto, scope: "musikk.enhet", iat: naa, nbf: naa - 30, exp: naa + TJENESTE_TOKEN_SEK, jti: tilfeldig(16, ALFANUM) };
+    ut.push({ ...naboVisning(til), token: await jwtLag(env, claims), token_type: "Bearer", expires_in: TJENESTE_TOKEN_SEK, scope: "musikk.enhet" });
+    const ny = await (await intern(reg, "/cloud/tell", { nokkel: "ttl|" + enhetId + "|" + til.id + "|musikk.enhet", maks: 1 })).json();
+    if (ny.ok) await logg(env, "cloud_tjenestetoken", eier, { tekst: `Skjold-enhet ${enhetId} → ${til.name} (musikk.enhet)` });
+  }
+  return svar({ servers: ut });
 }
 
 // ---------- Skjold Nettleser: synk av bokmerker, faner og historikk (kontrakt: nettleser/docs/KONTRAKT.md i skjold) ----------

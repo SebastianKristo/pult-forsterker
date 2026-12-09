@@ -36,6 +36,8 @@ Workeren, ikke bare i Access.
 3. **Skjold-enheter ↔ Cloud.** En enhet er bare klarert for sitt eget hjem. Svar fra en enhet gjennom reléet vises på
    Cloud sin adresse, så de får `Content-Security-Policy: sandbox` og `nosniff` (ingen skript fra enheter).
    Medlemmer kan koble enheter, og enheter på samme LAN kan meldes inn automatisk (`autoLegg`).
+   En enhet får tjenestetoken (`musikk.enhet`, 5 min) bare til Skjold Musikk-serverne til eieren av hjemmet
+   (`/enhet/musikk`). Det tokenet gjelder bare Musikk-endepunktene for enheter, ikke resten av Musikk.
 4. **Servere ↔ Cloud.** En koblet server er klarert for sin egen OIDC-klient (redirect-URI-ene), sin flis, sine
    delings-e-poster (lenker bare til egne adresser) og tjenestetoken til de andre serverne på kontoen. Typen (`kind`)
    melder serveren selv: derfor sier `/koble` tydelig fra når typen gir tilgang til andre servere (Backup).
