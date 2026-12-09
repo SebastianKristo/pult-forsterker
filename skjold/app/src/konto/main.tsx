@@ -11,6 +11,7 @@ import { Felt, IK, Ik, Kort, Logo as Flis, Pille, Prikkmeny, Rad, Sidehode, Stat
 import { KunngjoringBanner, VedlikeholdBanner, type Kunngjoring, type Vedlikehold } from '../lib/vedlikehold';
 import { Apper, CloudDashbord } from './cloud';
 import { SendEpost } from './post';
+import { GoogleKalender } from './google';
 import { Personer } from './personer';
 import { PassordKort } from './passord';
 import { FamilieKort, FamilieSide, hentFamilie, type Familie } from './familie';
@@ -192,6 +193,7 @@ function Oversikt({ k, meg, steder, gaa, velgBilde, last }: { k: Konto; meg: Meg
     ['familie', 'Familie', 'Del alle hjemmene automatisk', IK.familie],
     ['cloud', 'Skjold Cloud', 'Alle tjenestene dine på ett sted', IK.sky],
     ['apper', 'Tilkoblede apper', '«Logg inn med Skjold»', IK.apper],
+    ['google', 'Google Kalender', 'Koble én gang, bruk i alle tjenestene', IK.kalender],
     ['data', 'Data og personvern', 'Eksport og sletting', IK.data],
   ];
   return (
@@ -244,7 +246,7 @@ function App() {
       if (m.tofa && !m.tofaOk) return;
       // «Logg inn med Skjold»: tilbake til appen som ba om innlogging når økten er bekreftet
       const neste = qs.get('neste');
-      if (neste && (neste.startsWith('/oauth/authorize?') || neste.startsWith('/koble'))) { location.href = neste; return; }
+      if (neste && (neste.startsWith('/oauth/authorize?') || neste.startsWith('/koble') || neste.startsWith('/google/konto?'))) { location.href = neste; return; }
       const [kk, ss] = await Promise.all([kall<Konto>('GET', '/api/hjem/konto'), kall<Sted[]>('GET', '/api/hjem/steder')]);
       setK(kk); setSteder(Array.isArray(ss) ? ss : []); setNavn(kk.navn);
       void hentFamilie().then(setFamilie).catch(() => setFamilie(null));
@@ -267,7 +269,7 @@ function App() {
   const MENY: [string, [string, string, string][]][] = [
     ['Konto', [['hjem', 'Oversikt', 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z'], ['info', 'Personlig info', IK.person], ['sikkerhet', 'Sikkerhet', IK.skjold]]],
     ['Deling', [['personer', 'Personer', IK.personer], ['familie', 'Familie', IK.familie], ['deling', 'Hjem', IK.hjem]]],
-    ['Tjenester', [['cloud', 'Skjold Cloud', IK.sky], ['apper', 'Tilkoblede apper', IK.apper]]],
+    ['Tjenester', [['cloud', 'Skjold Cloud', IK.sky], ['apper', 'Tilkoblede apper', IK.apper], ['google', 'Google Kalender', IK.kalender]]],
     ['', [['data', 'Data og personvern', IK.data], ...(meg.eier && !meg.som ? [['post', 'Send e-post', IK.post] as [string, string, string]] : [])]],
   ];
   const aktiv = side === 'inviter' ? 'personer' : side;
@@ -322,6 +324,7 @@ function App() {
     </div>);
   else if (side === 'sikkerhet') innhold = <Sikkerhet k={k} last={() => void last()} />;
   else if (side === 'apper') innhold = <Apper />;
+  else if (side === 'google') innhold = <GoogleKalender />;
   else if (side === 'personer' || side === 'inviter') innhold = <Personer start={side === 'inviter'} />;
   else if (side === 'post' && meg.eier) innhold = <SendEpost />;
   else if (side === 'familie') innhold = <FamilieSide meg={k.epost} gaa={setSide} endret={() => { void last(); }} />;

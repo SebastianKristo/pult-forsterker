@@ -375,6 +375,37 @@ npx wrangler secret put GOOGLE_TOKEN_KEY
 `GOOGLE_TOKEN_KEY` (eller `SESSION_SECRET`) må ikke byttes etterpå: da kan ikke de lagrede tokenene åpnes, og brukerne må
 koble til Google på nytt. Client Secret fra Valhalla må da også legges inn på nytt (Valhalla sier fra).
 
+### Google Kalender på Skjold-kontoen (koble én gang, bruk overalt)
+
+Brukeren kobler Google Kalender til **Skjold-kontoen** én gang (`/konto/?side=google`, «Koble til Google Kalender»), og
+velger hvilke tjenester (Skjoldlab, Skjold Kalender, senere Skjold Notat …) som får bruke koblingen. Da slipper hver tjeneste
+å koble Google på nytt. Samme Google-klient, PKCE og `/google/callback` som megleren over; scopes `openid email
+calendar.events calendar.readonly`. Én Google-konto per Skjold-konto («Bytt Google-konto» erstatter den).
+
+**Hvem kan få tilgang:** tjenester (koblede servere) brukeren eier, er medlem av, eller har logget inn på med «Logg inn med
+Skjold» (samtykke for serverens OIDC-klient). Tilgangen gis med ett klikk i tjenesten («Bruk Google Kalender fra
+Skjold-kontoen», som sender til samtykkesiden) eller med «Gi tilgang» på kontosiden. «Fjern tilgang» stopper den med en gang.
+
+- Kontosiden (innlogget): `GET /api/hjem/konto/google` → `{klar, koblet:{email, scopes, laget, sist}|null, tjenester, forslag}`,
+  `POST …/google/start {neste?}` → `{url}`, `DELETE …/google` (trekker tilbake hos Google), `POST …/google/tjenester {server}`,
+  `DELETE …/google/tjenester/<srv_id>`.
+- Samtykkesiden: `GET /google/konto?server=<srv_id>&retur=<url>` (innlogget, totrinn som ellers). Uten kobling viser den
+  «Koble til Google Kalender» først og kommer tilbake til seg selv. Svaret går til `retur?google_konto=ok|avvist`; `retur` må
+  ligge på en adresse serveren har meldt (samme regel som `return_url` over).
+- Tjenesten: `POST /api/cloud/servers/<id>/google/konto-token {sub, return_url?}` med serverens Basic-nøkkel →
+  `{access_token, expires_in, scope, token_type, email}`. `sub` er Skjold-kontoens OIDC-`sub` (den tjenesten fikk ved «Logg inn
+  med Skjold»). Uten kobling eller tilgang: 403 `consent_required` med `{connected, url}` (samtykkesiden, med `return_url`
+  som `retur`). Trukket tilbake hos Google: 400 `invalid_grant`, og koblingen glemmes. Refresh-tokenet forlater aldri
+  Skjold Cloud. Rate limit som `token` (600 i timen per server).
+
+Lagring: `ga:<sub>` i registeret med Google-e-posten, tjenestene og refresh-tokenet kryptert med AES-GCM. Nøkkelen avledes
+(HKDF) av Cloud-hemmeligheten og kontoens `sub`; e-posten og Google-kontoen er tilleggsdata. Tilgangene følger med når en
+server kobles på nytt, og forsvinner når serveren kobles fra. Slettes Skjold-kontoen, trekkes koblingen tilbake.
+Google trekker tilbake hele tilgangen for klienten og Google-kontoen, så «Koble fra» (og `DELETE` i megleren) trekker ikke
+tilbake hos Google når samme Google-konto fortsatt er koblet et annet sted; da glemmes tokenet bare. Aktivitetsloggen får
+`google_konto_koblet`, `google_konto_fjernet`, `google_konto_tilgang`, `google_konto_tilgang_fjernet`, `google_konto_brukt`
+og `google_konto_utlopt` (uten tokens).
+
 ### Automatisk fjerntilgang (bare administratorer)
 
 Er eieren av kontoen tjenesteeier eller Valhalla-administrator, viser `/koble` for Skjold-tjenestene valget **Slå på
