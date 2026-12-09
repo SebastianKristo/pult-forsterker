@@ -4132,6 +4132,15 @@ async function cloudApi(req, env, url) {
       const urls = srv.remote && srv.remote.enabled ? { ...info.urls, remote: srv.remote.url } : info.urls;
       if (srv.remote && srv.remote.enabled && info.redirect_uris.length && !info.redirect_uris.includes(callback(srv.remote.url))) info.redirect_uris.unshift(callback(srv.remote.url));
       const ny = { ...srv, name: info.name, version: info.version, urls, port: info.port, upstream: info.upstream, sist: Math.floor(Date.now() / 1000) };
+      // Flyttet serveren (ny port eller upstream, f.eks. fra Proxmox til Unraid), må tunnelen sende trafikken dit.
+      // Ingress settes ellers bare når adressen lages, og da svarer adressen ikke etter flyttingen.
+      const r = srv.remote;
+      if (r && r.enabled && r.tunnel_id && tunnelPa(env) && (Number(r.port || srv.port || 7979) !== info.port || (srv.upstream || "127.0.0.1") !== info.upstream)) {
+        try {
+          await cf(env, "PUT", "/accounts/" + env.CF_ACCOUNT_ID + "/cfd_tunnel/" + r.tunnel_id + "/configurations", { config: { ingress: [{ hostname: r.hostname, service: "http://" + info.upstream + ":" + info.port }, { service: "http_status:404" }] } });
+          ny.remote = { ...r, port: info.port };
+        } catch (e) { console.log("ingress", String(e)); }
+      }
       await intern(reg, "/cloud/server-lagre", { server: ny });
       const k = (await (await intern(reg, "/oidc/klient-hent", { id: srv.client_id })).json()).klient;
       if (k && info.redirect_uris.length) await intern(reg, "/oidc/klient-lagre", { klient: { ...k, navn: info.name, redirects: info.redirect_uris } });
