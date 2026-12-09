@@ -1860,6 +1860,8 @@ import skjold_innlogging as _innmod   # noqa: E402
 
 
 def _delt_les(t):
+    if t in _innmod.EGNE:   # Skjold Musikk (pi/skjold_musikk.py)
+        return musikk_link.delt_les() if musikk_link else {}
     if t in _innmod.INNSTILLINGER:
         s = settings()
         return {k: s.get(k) for k in _innmod.INNSTILLINGER[t][0]}
@@ -1868,6 +1870,10 @@ def _delt_les(t):
 
 
 def _delt_skriv(t, data):
+    if t in _innmod.EGNE:
+        if musikk_link:
+            musikk_link.delt_skriv(data)
+        return
     if t in _innmod.INNSTILLINGER:
         update_settings({k: v for k, v in (data or {}).items() if k in _innmod.INNSTILLINGER[t][0]})
         return
@@ -8012,6 +8018,8 @@ SKY_AUTO = os.environ.get("KI_AMP_SKY_AUTO", "1") != "0"   # la en enhet på sam
 SKY_PING_S = 20          # ping hvert 20. s (skyen kobler fra etter 45 s uten livstegn)
 SKY_STILLE_S = 60        # ingen melding fra skyen på så lenge ⇒ ny tilkobling
 SKY_MAX_BODY = 700_000   # Cloudflare tillater 1 MiB per WebSocket-melding; base64 gir +33 %
+# Svar med innlogginger (tokens) gis bare på hjemmenettet, aldri gjennom reléet
+SKY_BARE_LOKALT = {"/api/musikk/app", "/api/delt"}
 SKY_HOP = {"host", "connection", "content-length", "transfer-encoding", "keep-alive", "upgrade", "te", "trailer",
            "proxy-authorization", "proxy-connection"}
 
@@ -8400,6 +8408,8 @@ class Sky:
             return "bare /api/* kan nås via skyen"
         if p.split("?")[0].rstrip("/") == "/api/sky" and m != "GET":
             return "skykobling kan bare endres lokalt"
+        if p.split("?")[0].rstrip("/") in SKY_BARE_LOKALT:
+            return "innlogginger kan bare hentes på hjemmenettet"
         return None
 
     async def _req(self, m):
@@ -8465,6 +8475,69 @@ class Sky:
 
 
 sky = Sky(lan=False)   # LAN-søket startes i on_startup (ikke ved import / i tester)
+
+
+# ---------- Skjold Musikk: delt oppsett med enhetene og Skjold-appen (pi/skjold_musikk.py) ----------
+# Enheten finner Musikk via Skjold Cloud (tjenestetoken) eller innloggingen Skjold-appen ga den, låner Podme-innloggingen
+# derfra og melder seg selv og Lyrion til Musikk. Skjold-appen henter adressen og en innlogging herfra.
+def _musikk_info():
+    try:
+        base = f"http://{_local_ip()}:{PORT}"
+    except Exception:
+        base = ""
+    return {"navn": effective_name(), "base": base, "lyrion": f"{lyr.host}:{lyr.port}" if getattr(lyr, "host", None) else ""}
+
+
+try:
+    import skjold_musikk as _musikkmod
+    musikk_link = _musikkmod.Musikk(os.path.join(os.path.dirname(STATE_FILE), "musikk.json"), sky=lambda: sky.cfg, info=_musikk_info,
+                                    endret=lambda: deling.endret(["musikk"]))
+except Exception as e:   # gammel installasjon uten modulen
+    print("Skjold Musikk-koblingen er ikke tilgjengelig:", e, flush=True)
+    _musikkmod, musikk_link = None, None
+
+
+async def h_musikk(r):
+    """GET /api/musikk → status (aldri tokens). POST {url, token} → bruk denne innloggingen (fra Skjold-appen eller
+    web-UI-et; deles med de andre enhetene). POST {glem: true} → glem den (Skjold Cloud brukes da, hvis enheten er i et hjem).
+    POST {hei: true} → let etter Musikk nå."""
+    if musikk_link is None:
+        return web.json_response({"available": False, "error": "skjold_musikk mangler (kjør pi/update.sh)"})
+    loop = asyncio.get_running_loop()
+    if r.method == "POST":
+        try:
+            b = await r.json()
+        except Exception:
+            b = {}
+        if not isinstance(b, dict):
+            return web.json_response({"error": "forventer et objekt"}, status=400)
+        try:
+            if b.get("glem"):
+                await loop.run_in_executor(None, lambda: musikk_link.sett("", ""))
+            elif "url" in b:
+                fra = str(b.get("fra") or "app")[:20]
+                await loop.run_in_executor(None, lambda: musikk_link.sett(str(b.get("url") or ""), str(b.get("token") or ""), fra))
+        except _musikkmod.MusikkFeil as e:
+            return web.json_response({"error": str(e)}, status=e.status)
+        await loop.run_in_executor(None, musikk_link.hei)
+    return web.json_response({"available": True, **musikk_link.status()})
+
+
+async def h_musikk_app(r):
+    """POST /api/musikk/app {navn} → {url, token, kilde, navn}: Skjold-appen setter opp Skjold Musikk av seg selv.
+    Bare på hjemmenettet (reléet stenger stien). Svaret lagres ikke i mellomlager."""
+    if musikk_link is None:
+        return web.json_response({"error": "skjold_musikk mangler"}, status=404)
+    try:
+        b = await r.json()
+    except Exception:
+        b = {}
+    navn = str((b or {}).get("navn") or "Skjold-appen")[:40] if isinstance(b, dict) else "Skjold-appen"
+    try:
+        out = await asyncio.get_running_loop().run_in_executor(None, lambda: musikk_link.app_innlogging(navn))
+    except _musikkmod.MusikkFeil as e:
+        return web.json_response({"error": str(e)}, status=e.status if 400 <= e.status < 600 else 502)
+    return web.json_response({**out, "enhet": effective_name()}, headers={"Cache-Control": "no-store"})
 
 
 async def h_rom(_r):
@@ -10996,7 +11069,7 @@ def main():
                     web.put("/api/presets/order", h_presets_order), web.post("/api/presets/order", h_presets_order),
                     web.delete("/api/presets/{n}", h_preset_delete), web.post("/api/presets/{n}/play", h_preset_play),
                     web.get("/api/radio/search", h_radio_search), web.get("/api/radio/browse", h_radio_browse), web.post("/api/radio/play", h_radio_play), web.post("/api/lyrion/play", h_lyrion_play), web.post("/api/lms/rpc", h_lms_rpc), web.get("/api/lms/img", h_lms_img), web.post("/api/menu", h_menu), web.post("/api/auto_input", h_auto_input), web.post("/api/mix", h_mix), web.post("/api/usbsw", h_usbsw), web.post("/api/headphones", h_headphones), web.post("/api/level", h_level), web.post("/api/hp_automute", h_hp_automute), web.post("/api/speaker_relay", h_speaker_relay),
-                    web.get("/api/settings", h_settings_get), web.post("/api/settings", h_settings_post), web.get("/api/s1f/pins", h_s1f_pins), web.post("/api/s1f/pins", h_s1f_pins), web.post("/api/s1f/pins/reset", h_s1f_pins_reset), web.get("/api/delt", h_delt), web.post("/api/delt", h_delt),
+                    web.get("/api/settings", h_settings_get), web.post("/api/settings", h_settings_post), web.get("/api/s1f/pins", h_s1f_pins), web.post("/api/s1f/pins", h_s1f_pins), web.post("/api/s1f/pins/reset", h_s1f_pins_reset), web.get("/api/delt", h_delt), web.post("/api/delt", h_delt), web.get("/api/musikk", h_musikk), web.post("/api/musikk", h_musikk), web.post("/api/musikk/app", h_musikk_app),
                     web.post("/api/spotify", h_spotify), web.get("/api/spotify", h_spotify_get), web.get("/api/plex", h_plex_get), web.post("/api/reboot", h_reboot),
                     web.get("/api/wifi", h_wifi_get), web.post("/api/wifi", h_wifi_post), web.post("/api/test", h_test),
                     web.get("/api/sky", h_sky_get), web.get("/api/rom", h_rom), web.post("/api/sky", h_sky_post)])
@@ -11015,7 +11088,7 @@ def main():
     try:
         import skjold_pod as _pod
         app.add_routes(_pod.routes({"play_url": play_url, "lyr_cmd": lyr.cmd, "lyr_info": lambda: lyr.info, "nrk": _nrk_ctx.get("nrk"), "settings": settings, "play_on": play_on,
-                                    "data_dir": os.path.dirname(STATE_FILE) or "/var/lib/ki-amp"}))
+                                    "data_dir": os.path.dirname(STATE_FILE) or "/var/lib/ki-amp", "musikk": musikk_link}))
     except Exception as e:
         print("Podkaster ikke tilgjengelig:", e, flush=True)
     # YouTube Music innebygd (pi/skjold_ytm.py) – ytmusicapi + yt-dlp, ingen Music Assistant
@@ -11030,6 +11103,8 @@ def main():
     if SHARE_SETTINGS:   # innlogginger delt med de andre Skjold-enhetene i hjemmet
         threading.Thread(target=lambda: _safe(_pull_shared), daemon=True).start()
         threading.Thread(target=deling.lokke, daemon=True, name="delte-innlogginger").start()
+    if musikk_link is not None:   # finn Skjold Musikk (Cloud eller delt innlogging) og hold Podme-statusen fersk
+        threading.Thread(target=musikk_link.lokke, daemon=True, name="skjold-musikk").start()
     # Smart radio, Oppdag-liste, hjem-ekstra, plugin-butikk og helsesjekk (egne moduler, minimale kroker her)
     _hx_ctx = {"settings": settings, "subsonic": _nd, "play_url": play_url, "lyr_info": lambda: lyr.info, "lyr_cmd": lyr.cmd,
                "data_dir": os.path.dirname(STATE_FILE) or "/var/lib/ki-amp", "history": lambda: list(_hist_load()),
