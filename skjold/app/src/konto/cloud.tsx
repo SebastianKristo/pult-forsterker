@@ -341,6 +341,8 @@ function Serverliste({ servere, delMed, byttAdresse, fjern }: { servere: Server[
         const linje = [!like && eget ? eget : '', sv.version ? 'v' + sv.version.replace(/^v/, '') : ''].filter(Boolean).join(' · ');
         const andre = sv.medlemmer.filter((m) => m.rolle !== 'owner');
         const url = sv.remote?.url || sv.urls?.remote || sv.urls?.local?.[0] || '';
+        // Uten Skjold-tunnel kan serveren ha sin egen offentlige adresse (f.eks. KLANG_PUBLIC_URL). Den vises i stedet for «Bare hjemmenettet».
+        const egen = !sv.remote ? egenAdresse(sv.urls?.remote) : null;
         const nyss = !!sv.sist && Date.now() / 1000 - sv.sist < 900;
         const st: [Tone, string, string] = sky[sv.id] === 'oppe' || (!sky[sv.id] && nyss) ? ['gronn', 'PÅ NETT', 'Sist sett ' + tid(sv.sist)]
           : sky[sv.id] === 'nede' ? ['rod', 'SVARER IKKE', 'Sist sett ' + tid(sv.sist)]
@@ -349,7 +351,8 @@ function Serverliste({ servere, delMed, byttAdresse, fjern }: { servere: Server[
           <Tr key={sv.id}>
             <Td kl="hoved">{p ? <img class="k-logo cs-logo" src={'/logo/tjenester/' + p.logo + '.png?v=6'} alt="" /> : <Logo d={IKS.server} tone="demp" />}
               <span class="k-navn"><b title={sv.name}>{tittel}</b>{linje && <span>{linje}</span>}</span></Td>
-            <Td e="Adresse">{sv.remote ? <a href={sv.remote.url} target="_blank" rel="noopener noreferrer" class="cs-adr">{sv.remote.hostname}</a> : <span class="cs-adr demp">Bare hjemmenettet</span>}</Td>
+            <Td e="Adresse">{sv.remote ? <a href={sv.remote.url} target="_blank" rel="noopener noreferrer" class="cs-adr">{sv.remote.hostname}</a> : egen ? <span title="Serverens egen adresse, ikke en Skjold-tunnel"><a href={egen.url} target="_blank" rel="noopener noreferrer" class="cs-adr">{egen.vert}</a> <span class="cs-adr demp">· egen adresse</span></span>
+              : <span class="cs-adr demp">Bare hjemmenettet</span>}</Td>
             <Td e="Delt med">{andre.length ? <span class="cs-av" title={andre.map((m) => m.navn || m.epost).join(', ')}>
               {andre.slice(0, 4).map((m) => <span key={m.epost} class="cs-av-i"><Avatar navn={m.navn || m.epost} px={24} ring={false} /></span>)}
               {andre.length > 4 && <span class="cs-av-i cs-pluss">+{andre.length - 4}</span>}</span>
@@ -363,6 +366,11 @@ function Serverliste({ servere, delMed, byttAdresse, fjern }: { servere: Server[
           </Tr>);
       })}
     </Tabell></div>);
+}
+/** Serverens egen offentlige https-adresse (vertsnavn og lenke), eller null. */
+function egenAdresse(u?: string): { url: string; vert: string } | null {
+  if (!u) return null;
+  try { const x = new URL(u); return x.protocol === 'https:' ? { url: x.href, vert: x.host } : null; } catch { return null; }
 }
 const IKS = { server: 'M4 5h16v5H4zM4 14h16v5H4zM7 7.5h.01M7 16.5h.01' };
 /** Ikonene i ⋯-menyen for serverne. */
