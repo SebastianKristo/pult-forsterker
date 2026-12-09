@@ -64,6 +64,11 @@ class TestSkyLokalt(unittest.TestCase):
         self.assertIsNotNone(Sky_sjekk("GET", "/etc/passwd"))
         self.assertIsNotNone(Sky_sjekk("POST", "/api/sky"))
         self.assertIsNone(Sky_sjekk("GET", "/api/sky"))
+        # innlogginger (Musikk-token, delte innlogginger) bare på hjemmenettet
+        self.assertIsNotNone(Sky_sjekk("POST", "/api/musikk/app"))
+        self.assertIsNotNone(Sky_sjekk("GET", "/api/delt"))
+        self.assertIsNotNone(Sky_sjekk("GET", "/api/delt/"))
+        self.assertIsNone(Sky_sjekk("GET", "/api/musikk"))
 
 
 def Sky_sjekk(m, p):
