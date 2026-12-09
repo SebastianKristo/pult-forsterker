@@ -97,11 +97,6 @@ test("koble én gang på kontosiden, gi Skjoldlab tilgang og hent tokens", async
   assert.equal(k.data.koblet.email, "ola@gmail.com");
   assert.ok(!JSON.stringify(k.data).includes("rt-konto"), "refresh-tokenet sendes aldri til nettleseren");
 
-  // Koblet, men tjenesten har ikke fått tilgang ennå
-  t = await kontoToken(srv, { sub });
-  assert.equal(t.status, 403);
-  assert.equal(t.data.connected, true);
-
   // Samtykkesiden viser tjenesten, og «Gi tilgang» (samme kall som knappen gjør)
   const side = await hent(`/google/konto?server=${srv.id}&retur=${encodeURIComponent("https://lab.eksempel.no/x?state=1")}`, "ola@test.no");
   assert.equal(side.status, 200);
@@ -135,11 +130,71 @@ test("koble én gang på kontosiden, gi Skjoldlab tilgang og hent tokens", async
   assert.ok(k.data.tjenester[0].sist);
   assert.equal(k.data.forslag.length, 0);
 
-  // «Fjern tilgang»
+  // «Fjern tilgang»: tjenesten får ikke tilgang av seg selv igjen, selv om Ola eier den
   assert.equal((await api(mf, "DELETE", "/api/hjem/konto/google/tjenester/" + srv.id, "ola@test.no")).status, 200);
   t = await kontoToken(srv, { sub });
   assert.equal(t.status, 403);
   assert.equal(t.data.connected, true);
+  assert.equal((await kontoToken(srv, { sub })).status, 403, "avslått huskes");
+});
+
+/** «Logg inn med Skjold» mot serveren (OIDC-samtykket lagres i Skjold Cloud). */
+async function loggInnMedSkjold(epost, srv) {
+  const VERIFIER = "dette-er-en-lang-og-tilfeldig-pkce-verifier-1234567890";
+  const qs = new URLSearchParams({ response_type: "code", client_id: srv.client_id, redirect_uri: CB, scope: "openid profile email", state: "s",
+    code_challenge: Buffer.from(createHash("sha256").update(VERIFIER).digest()).toString("base64url"), code_challenge_method: "S256" });
+  const s1 = await hent("/oauth/authorize?" + qs, epost);
+  assert.equal(s1.status, 200);
+  const felt = Object.fromEntries([...(await s1.text()).matchAll(/name="([^"]+)" value="([^"]*)"/g)].map((m) => [m[1], m[2].replace(/&amp;/g, "&")]));
+  const ja = await mf.dispatchFetch(B + "/oauth/authorize", { method: "POST", redirect: "manual", headers: { "x-skjold-user": epost, cookie: (s1.headers.get("set-cookie") || "").split(";")[0],
+    "content-type": "application/x-www-form-urlencoded", origin: B }, body: new URLSearchParams({ ...felt, svar: "ja" }).toString() });
+  assert.equal(ja.status, 302);
+}
+
+test("eier: tjenesten får tilgang av seg selv, og «Fjern tilgang» huskes til brukeren gir den igjen", async () => {
+  const srv = await kobleLab("eva@test.no", "eva-lab");
+  const sub = subFor("eva@test.no");
+  await kobleGoogle("eva@test.no");
+  let t = await kontoToken(srv, { sub });
+  assert.equal(t.status, 200, JSON.stringify(t.data));
+  assert.equal(t.data.access_token, "at-fra-rt-konto-g-sub-1");
+  let k = await api(mf, "GET", "/api/hjem/konto/google", "eva@test.no");
+  assert.deepEqual(k.data.tjenester.map((x) => [x.id, x.auto]), [[srv.id, true]]);
+  assert.ok(k.data.tjenester[0].sist);
+  // Fjernet: ikke av seg selv igjen
+  await api(mf, "DELETE", "/api/hjem/konto/google/tjenester/" + srv.id, "eva@test.no");
+  t = await kontoToken(srv, { sub });
+  assert.equal(t.status, 403);
+  assert.equal(t.data.error, "consent_required");
+  assert.equal(t.data.connected, true);
+  k = await api(mf, "GET", "/api/hjem/konto/google", "eva@test.no");
+  assert.deepEqual(k.data.forslag.map((x) => x.id), [srv.id], "står som forslag igjen");
+  // Gir tilgang selv (samtykkesiden/kontosiden): merket slettes
+  assert.equal((await api(mf, "POST", "/api/hjem/konto/google/tjenester", "eva@test.no", { server: srv.id })).status, 200);
+  assert.equal((await kontoToken(srv, { sub })).status, 200);
+  k = await api(mf, "GET", "/api/hjem/konto/google", "eva@test.no");
+  assert.deepEqual(k.data.tjenester.map((x) => [x.id, x.auto]), [[srv.id, false]]);
+  // Fjernet og gitt på nytt, så fjernet igjen: avslått på nytt
+  await api(mf, "DELETE", "/api/hjem/konto/google/tjenester/" + srv.id, "eva@test.no");
+  assert.equal((await kontoToken(srv, { sub })).status, 403);
+});
+
+test("logget inn med Skjold: tjenesten får tilgang av seg selv; uten innlogging eller eierskap: samtykke som før", async () => {
+  const srv = await kobleLab("eier3@test.no", "eier3-lab", "Hyttelab");
+  const sub = subFor("jon@test.no");
+  await kobleGoogle("jon@test.no");
+  let t = await kontoToken(srv, { sub });
+  assert.equal(t.status, 403, "verken eier eller innlogget");
+  assert.equal(t.data.connected, true);
+  await loggInnMedSkjold("jon@test.no", srv);
+  t = await kontoToken(srv, { sub });
+  assert.equal(t.status, 200, JSON.stringify(t.data));
+  const k = await api(mf, "GET", "/api/hjem/konto/google", "jon@test.no");
+  assert.deepEqual(k.data.tjenester.map((x) => [x.id, x.auto]), [[srv.id, true]]);
+  // Uten Google på kontoen: fortsatt connected:false
+  const t2 = await kontoToken(srv, { sub: subFor("uten@test.no") });
+  assert.equal(t2.status, 403);
+  assert.equal(t2.data.connected, false);
 });
 
 test("tjenester brukeren har logget inn på med Skjold kan få tilgang", async () => {
@@ -148,16 +203,7 @@ test("tjenester brukeren har logget inn på med Skjold kan få tilgang", async (
   // Per er ikke eier. Før innlogging med Skjold: avvist
   await kobleGoogle("per@test.no");
   assert.equal((await api(mf, "POST", "/api/hjem/konto/google/tjenester", "per@test.no", { server: srv.id })).status, 403);
-  // «Logg inn med Skjold» mot serveren (samtykket lagres)
-  const VERIFIER = "dette-er-en-lang-og-tilfeldig-pkce-verifier-1234567890";
-  const qs = new URLSearchParams({ response_type: "code", client_id: srv.client_id, redirect_uri: CB, scope: "openid profile email", state: "s",
-    code_challenge: Buffer.from(createHash("sha256").update(VERIFIER).digest()).toString("base64url"), code_challenge_method: "S256" });
-  const s1 = await hent("/oauth/authorize?" + qs, "per@test.no");
-  assert.equal(s1.status, 200);
-  const felt = Object.fromEntries([...(await s1.text()).matchAll(/name="([^"]+)" value="([^"]*)"/g)].map((m) => [m[1], m[2].replace(/&amp;/g, "&")]));
-  const ja = await mf.dispatchFetch(B + "/oauth/authorize", { method: "POST", redirect: "manual", headers: { "x-skjold-user": "per@test.no", cookie: (s1.headers.get("set-cookie") || "").split(";")[0],
-    "content-type": "application/x-www-form-urlencoded", origin: B }, body: new URLSearchParams({ ...felt, svar: "ja" }).toString() });
-  assert.equal(ja.status, 302);
+  await loggInnMedSkjold("per@test.no", srv);
   const k = await api(mf, "GET", "/api/hjem/konto/google", "per@test.no");
   assert.deepEqual(k.data.forslag.map((x) => [x.id, x.grunn]), [[srv.id, "innlogget"]]);
   assert.equal((await api(mf, "POST", "/api/hjem/konto/google/tjenester", "per@test.no", { server: srv.id })).status, 200);
