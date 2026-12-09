@@ -305,6 +305,10 @@ export default {
     const url = new URL(req.url);
     const p = url.pathname;
 
+    // App-lenker (universal links og App Links) for *.skjold-lab.com. Workeren har egne ruter for akkurat disse to stiene på
+    // rotdomenet (wrangler.toml), fordi iOS og Android henter filene derfra når appene bruker jokertegn. Se appLenkerSvar.
+    if ((p === AASA_STI || p === ASSETLINKS_STI) && (req.method === "GET" || req.method === "HEAD")) return appLenkerSvar(env, p);
+
     // Forsiden er Skjold Cloud-oversikten (/konto/). Skjold-appen for enhetene ligger fortsatt på / med ?app
     // (lenken «Åpne» på Skjold-hjem-kortet, og start_url i manifestet).
     if (p === "/" && env.ASSETS && (req.method === "GET" || req.method === "HEAD") && !url.search) {
@@ -1466,6 +1470,7 @@ async function valhallaDrift(req, env, epost, rolle, url, deler) {
       tunnel: { pa: tunnelPa(env), sone: tunnelSone(env), konto: !!env.CF_ACCOUNT_ID, token: !!env.CF_API_TOKEN, cfApi,
         med: alle.servere.filter((x) => x.remote && x.remote.enabled).length, feil: alle.servere.filter((x) => x.remote && !x.remote.enabled && x.remote.feil).length },
       google: await googleStatus(env, url),
+      appLenker: await appLenkerStatus(env),
       access: !!(env.ACCESS_TEAM_DOMAIN && env.ACCESS_AUD), utvikler: String(env.DEV_INSECURE || "") === "1",
       innstillinger: INNSTILLINGER.map(([navn, hemmelig]) => ({ navn, satt: !!env[navn], ...(hemmelig ? { hemmelig: true } : { verdi: env[navn] ? String(env[navn]).slice(0, 300) : "" }) })),
       grenser: [
@@ -1499,6 +1504,23 @@ async function valhallaDrift(req, env, epost, rolle, url, deler) {
     GK = { t: 0, v: null };
     await logg(env, "admin_google_klient", "", { av: epost, tekst: "lagret" });
     return json({ ok: true, google: await googleStatus(env, url) });
+  }
+  // --- App-lenker (Apple Team ID og Android-fingeravtrykk): bare tjenesteeieren. Ikke hemmelig, men bestemmer hvilke apper
+  // som får åpne lenkene på alle adressene under domenet.
+  if (deler[0] === "app-lenker" && deler.length === 1 && (m === "PUT" || m === "DELETE")) {
+    if (!rolle.eier) return feil(403, "bare tjenesteeieren kan endre app-lenkene");
+    if (m === "DELETE") {
+      await intern(reg, "/app-lenker-slett", {});
+      AL = { t: 0, v: null };
+      await logg(env, "admin_app_lenker", "", { av: epost, tekst: "fjernet" });
+      return json({ ok: true, appLenker: await appLenkerStatus(env) });
+    }
+    const v = appLenkerInn(await lesJson(req));
+    if (v.feil) return feil(400, v.feil);
+    await intern(reg, "/app-lenker-sett", { verdi: { ...v, av: epost, t: Math.floor(Date.now() / 1000) } });
+    AL = { t: 0, v: null };
+    await logg(env, "admin_app_lenker", "", { av: epost, tekst: "lagret" });
+    return json({ ok: true, appLenker: await appLenkerStatus(env) });
   }
   // --- alle koblede servere og koblingsnøkler
   if (deler[0] === "servere" && deler.length === 1 && m === "GET") {
@@ -3204,6 +3226,10 @@ export class Register extends DurableObject {
       if (!h) { h = [...crypto.getRandomValues(new Uint8Array(32))].map((x) => x.toString(16).padStart(2, "0")).join(""); await st.put("hemmelighet", h); }
       return json({ h });
     }
+    // App-lenkene fra Valhalla (ikke hemmelige)
+    if (sti === "/app-lenker") return json({ verdi: (await st.get("app:lenker")) || null });
+    if (sti === "/app-lenker-sett") { await st.put("app:lenker", b.verdi); return json({ ok: true }); }
+    if (sti === "/app-lenker-slett") { await st.delete("app:lenker"); return json({ ok: true }); }
     if (sti === "/vedlikehold") return json((await st.get("vedlikehold")) || { aktiv: false });
     if (sti === "/vedlikehold-sett") {
       const v = { aktiv: !!b.aktiv, melding: String(b.melding || "").slice(0, 300), til: Number(b.til) || 0, fra: naa, av: String(b.av || "") };
@@ -4083,7 +4109,7 @@ async function cloudApi(req, env, url) {
   if (nabo) return naboApi(req, env, iss, nabo[1], nabo[2], url);
   if (p === "/api/cloud/epost/del") return postDel(req, env, url, reg, svar);
   if (p === "/api/cloud/epost/tilbakestill") return postTilbakestill(req, env, reg, svar);
-  const m = /^\/api\/cloud\/servers\/(srv_[a-z0-9]+)(\/remote|\/members)?$/.exec(p);
+  const m = /^\/api\/cloud\/servers\/(srv_[a-z0-9]+)(\/remote|\/members|\/app-lenker)?$/.exec(p);
   if (m) {
     const basic = /^Basic\s+(.+)$/i.exec(req.headers.get("authorization") || "");
     let id = "", hemmelighet = "";
@@ -4091,6 +4117,10 @@ async function cloudApi(req, env, url) {
     const srv = (await (await intern(reg, "/cloud/server-hent", { id: m[1] })).json()).server;
     if (!srv || id !== m[1] || !hemmelighet || !likTid(await sha256hex(hemmelighet), srv.hemmelighet)) {
       return new Response(JSON.stringify({ error: "invalid_client" }), { status: 401, headers: { "content-type": "application/json", "www-authenticate": 'Basic realm="Skjold Cloud"' } });
+    }
+    if (m[2] === "/app-lenker") {   // Apple Team ID og Android-fingeravtrykk fra Valhalla, så serveren ikke trenger dem i env
+      if (req.method !== "GET") return svar({ error: "method_not_allowed" }, 405);
+      return svar(appLenkerTilServer(await appLenker(env)));
     }
     if (m[2] === "/members") {   // brukerne som skal ha tilgang: eieren og dem eieren har delt med
       if (req.method !== "GET") return svar({ error: "method_not_allowed" }, 405);
@@ -5078,6 +5108,89 @@ const G_HANDTAK = /^gr_([a-z2-7]{16})\.([A-Za-z0-9]{40})$/;
 const G_IKKE_OPPSATT = "Google Kalender er ikke satt opp i Skjold Cloud ennå. Eieren av Skjold Cloud må legge inn Google-klienten (Client ID og Client Secret) i Valhalla › Tjenesten › Google Kalender.";
 const G_KLIENT_SEK = 30;   // hvor lenge et isolat husker klienten fra registeret
 const G_KLIENT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,190}\.apps\.googleusercontent\.com$/;
+// ---------- App-lenker: universal links (iOS) og App Links (Android) for *.skjold-lab.com ----------
+// Appene (Skjoldlab no.kristo.finanshub, Skjold Kalender no.kristo.kalender) har applinks:*.skjold-lab.com og et Android-filter
+// for *.skjold-lab.com. Med jokertegn henter både iOS (via Apples CDN) og Android filene fra rotdomenet (skjold-lab.com), ikke
+// fra hver undervert. Workeren svarer derfor på de to stiene på rotdomenet (egne ruter i wrangler.toml) og på hjem-verten.
+// Tunnelvertene (f.eks. lab.skjold-lab.com) går fortsatt rett til eierens server, som svarer selv (Skjoldlab henter verdiene
+// her med GET /api/cloud/servers/<id>/app-lenker). Bare /l/ (QR-innlogging) og /join/ (invitasjoner) åpner appene.
+// Verdiene er ikke hemmelige (de står i de offentlige filene), men bare tjenesteeieren kan endre dem i Valhalla.
+const AASA_STI = "/.well-known/apple-app-site-association", ASSETLINKS_STI = "/.well-known/assetlinks.json";
+const APP_LENKE_STIER = ["/l/*", "/join/*"];
+const AL_STANDARD = {
+  iosApper: ["no.kristo.finanshub"],                                                      // åpner /l/ og /join/
+  iosPassord: ["no.kristo.finanshub", "no.kristo.kalender", "no.kristo.kalender.mac"],    // delt passordutfylling (webcredentials)
+  androidPakker: ["no.kristo.finanshub"],
+};
+const AL_TEAM = /^[A-Z0-9]{10}$/;
+const AL_BUNDLE = /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
+const AL_PAKKE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
+const AL_SHA = /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/;
+const AL_MAKS = 10, AL_SEK = 30;
+let AL = { t: 0, v: null };
+/** Liste fra skjemaet: tabell eller tekst skilt med komma, mellomrom eller linjeskift. */
+const alListe = (x) => (Array.isArray(x) ? x : String(x ?? "").split(/[\s,;]+/)).map((y) => String(y).trim()).filter(Boolean);
+/** SHA-256 som AA:BB:…; 64 hex-tegn uten kolon godtas også. Ugyldig gir "". */
+function alSha(x) {
+  const r = String(x).trim().toUpperCase();
+  const h = /^[0-9A-F]{64}$/.test(r) ? r.match(/../g).join(":") : r;
+  return AL_SHA.test(h) ? h : "";
+}
+/** Skjemaet fra Valhalla → {teamId, iosApper, iosPassord, androidPakker, androidSha256} eller {feil}. Tomme lister gir standardverdiene. */
+function appLenkerInn(b) {
+  const teamId = String(b.teamId ?? "").trim().toUpperCase();
+  if (teamId && !AL_TEAM.test(teamId)) return { feil: "Team ID er 10 tegn, bare A–Z og 0–9 (finnes under Membership i Apple Developer)" };
+  const liste = (felt, re, navn) => {
+    const l = [...new Set(alListe(b[felt]))];
+    if (l.length > AL_MAKS) return { feil: `Høyst ${AL_MAKS} ${navn}` };
+    const feil = l.find((x) => x.length > 150 || !re.test(x));
+    return feil ? { feil: `Ugyldig ${navn.replace(/er$/, "")}: ${feil.slice(0, 60)}` } : { l: l.length ? l : AL_STANDARD[felt] };
+  };
+  const ios = liste("iosApper", AL_BUNDLE, "bundle-ID-er"), pass = liste("iosPassord", AL_BUNDLE, "bundle-ID-er"), and = liste("androidPakker", AL_PAKKE, "pakkenavn");
+  for (const x of [ios, pass, and]) if (x.feil) return { feil: x.feil };
+  const sha = alListe(b.androidSha256);
+  if (sha.length > AL_MAKS) return { feil: `Høyst ${AL_MAKS} fingeravtrykk` };
+  const ugyldig = sha.find((x) => !alSha(x));
+  if (ugyldig) return { feil: "Fingeravtrykket må være SHA-256 som AA:BB:… (32 par): " + ugyldig.slice(0, 40) };
+  return { teamId, iosApper: ios.l, iosPassord: pass.l, androidPakker: and.l, androidSha256: [...new Set(sha.map(alSha))] };
+}
+/** Verdiene som gjelder (det eieren har lagret, ellers standardverdiene uten Team ID og fingeravtrykk). Huskes AL_SEK sekunder. */
+async function appLenker(env) {
+  if (Date.now() - AL.t < AL_SEK * 1000 && AL.v) return AL.v;
+  let lagret = null;
+  try { lagret = (await (await intern(registerStub(env), "/app-lenker", {})).json()).verdi; } catch { lagret = null; }
+  const v = { teamId: "", androidSha256: [], ...AL_STANDARD, ...(lagret || {}), lagret: !!lagret };
+  AL = { t: Date.now(), v };
+  return v;
+}
+/** For Valhalla (helse): verdiene og om filene er klare. */
+async function appLenkerStatus(env) {
+  const v = await appLenker(env);
+  return { teamId: v.teamId, iosApper: v.iosApper, iosPassord: v.iosPassord, androidPakker: v.androidPakker, androidSha256: v.androidSha256,
+    lagret: v.lagret, av: v.av || "", t: v.t || 0, ios: !!v.teamId, android: v.androidSha256.length > 0, stier: APP_LENKE_STIER };
+}
+/** apple-app-site-association, eller null uten Team ID. Både det nye (components) og det gamle formatet (paths). */
+function aasa(v) {
+  if (!AL_TEAM.test(v.teamId || "")) return null;
+  const id = (b) => v.teamId + "." + b;
+  return {
+    applinks: { apps: [], details: v.iosApper.map((b) => ({ appID: id(b), appIDs: [id(b)], paths: APP_LENKE_STIER, components: APP_LENKE_STIER.map((x) => ({ "/": x })) })) },
+    webcredentials: { apps: v.iosPassord.map(id) },
+  };
+}
+/** assetlinks.json: [] uten fingeravtrykk. */
+const assetlinks = (v) => (v.androidSha256.length ? v.androidPakker.map((pakke) => ({ relation: ["delegate_permission/common.handle_all_urls"],
+  target: { namespace: "android_app", package_name: pakke, sha256_cert_fingerprints: v.androidSha256 } })) : []);
+/** Det en koblet server får (GET /api/cloud/servers/<id>/app-lenker). Serverens egne env-verdier vinner der. */
+const appLenkerTilServer = (v) => ({ apple_team_id: v.teamId || "", ios_apps: v.iosApper, ios_webcredentials: v.iosPassord,
+  android_packages: v.androidPakker, android_sha256_cert_fingerprints: v.androidSha256, paths: APP_LENKE_STIER });
+async function appLenkerSvar(env, p) {
+  const v = await appLenker(env);
+  const h = { "content-type": "application/json", "cache-control": "public, max-age=300", "access-control-allow-origin": "*", "x-content-type-options": "nosniff" };
+  if (p === ASSETLINKS_STI) return new Response(JSON.stringify(assetlinks(v)), { status: 200, headers: h });
+  const a = aasa(v);
+  return new Response(JSON.stringify(a || { error: "Ikke satt opp" }), { status: a ? 200 : 404, headers: h });
+}
 let GK = { t: 0, v: null };
 /** Google-klienten: miljøvariablene (Cloudflare) vinner; ellers den eieren har lagt inn i Valhalla. {id, secret, kilde} eller null. */
 async function googleKlient(env) {
