@@ -130,6 +130,42 @@ malen «invitasjon» fra standardavsenderen (noreply@). Uten Skjold Post får ei
   En konto som er i bruk, sendes til `/inn`. Lenken er aldri en vei forbi passkey eller totrinn.
 - Access: `/inviter/` må slippe forbi Access, som `inn` og `api/inn/` (gjelder bare når Access dekker hele domenet).
 
+## Familiekonto
+
+Bygger på familien (`/api/hjem/familie`, hjemmene deles av seg selv) og delingen av koblede servere. Eieren av familien
+inviterer en person **én gang** (e-post med Skjold Post, malen «invitasjon»), velger rolle og hvilke tjenester hen får.
+
+| Rolle | Hva |
+|---|---|
+| `voksen` | Standard. Kan være medlem eller administrator i tjenestene eieren velger |
+| `barn` | Barneprofil: aldri administrator, kommer bare inn i tjenestene som er valgt (Cloud svarer `access_denied` på «Logg inn med Skjold» for andre koblede tjenester), og tjenestene får `barn: true` og grensene |
+
+- `POST /api/hjem/familie/medlemmer {epost, rolle: "voksen"|"barn", tjenester: [server-id | {id, admin}], grenser: {alder}, melding?}`
+  legger til, deler tjenestene og sender invitasjonen. Uten `rolle` og `tjenester` er det som før (voksen, bare hjemmene).
+- `PATCH /api/hjem/familie/medlemmer/<epost> {rolle?, tjenester?, grenser?}` endrer (bare eieren av familien). Felt som
+  mangler, beholdes. `grenser.alder` er 0–18 (`null` fjerner) og gjelder bare barn.
+- `tjenester` må være servere eieren av familien har koblet. Delingene merkes `familie: true`, og bare de fjernes når
+  tjenesten velges bort, personen går ut eller familien oppløses. Det eieren har delt for hånd, blir stående.
+- `GET /api/hjem/familie` gir `type`, `tjenester`, `admin` og `grenser` per medlem, og for eieren `tjenesteValg`.
+
+### Kontrakten for tjenestene (OIDC-claims)
+
+I `id_token` og fra `/oauth/userinfo` (alltid, uansett scope):
+
+| Claim | Verdi |
+|---|---|
+| `skjold_rolle` | `"voksen"` eller `"barn"` |
+| `barn` | `true` for barneprofiler (ellers mangler feltet) |
+| `skjold_grenser` | `{alder: 12}` når eieren har satt en aldersgrense for barnet |
+| `skjold_tilgang` | Rollen hos serveren appen hører til: `"owner"`, `"admin"`, `"member"` eller `null` (ikke delt) |
+| `skjold_tjenester` | Typene personen har tilgang til hos samme eier, f.eks. `["skjold-media", "skjold-musikk"]` |
+
+`skjold_tilgang` og `skjold_tjenester` er bare med når appen er en koblet server. Medlemslisten
+(`GET /api/cloud/servers/<id>/members`) har `skjold_rolle`, `barn` og `grenser` per medlem, så serveren kan sette grensene
+før personen logger inn. Forslag til tjenestene: Skjold Media skjuler innhold over `skjold_grenser.alder` (og alt uten
+aldersmerking for barn); Musikk kan skjule eksplisitt innhold; Drive og Bilder gir aldri barn administratorrolle.
+Cloud stoler ikke på at tjenesten gjør det: en barneprofil slipper ikke inn i tjenester den ikke har fått.
+
 ## Legge ut
 
 ```sh

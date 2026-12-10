@@ -1682,11 +1682,105 @@ async function familieUt(env, igjen, ut) {
 async function familieVisning(env, f, epost) {
   const medlemmer = await Promise.all(f.medlemmer.map(async (m) => {
     const info = await (await intern(kontoStub(env, m.epost), "/konto/info", { epost: m.epost })).json();
-    return { epost: m.epost, navn: info.navn || "", rolle: m.rolle, ...(info.bilde ? { bilde: info.bilde } : {}) };
+    return { epost: m.epost, navn: info.navn || "", rolle: m.rolle, ...(info.bilde ? { bilde: info.bilde } : {}),
+      type: m.rolle === "eier" ? "voksen" : m.type || "voksen", tjenester: m.tjenester || [], admin: m.admin || [], grenser: m.grenser || {} };
   }));
   const hjem = [];
   for (const m of f.medlemmer) for (const s of await eideSteder(env, m.epost)) hjem.push({ id: s.id, navn: s.navn, eier: m.epost });
-  return { id: f.id, navn: f.navn, eier: f.eier, rolle: f.eier === epost ? "eier" : "medlem", medlemmer, hjem };
+  // Eieren velger tjenestene (serverne eieren har koblet) for hvert medlem
+  const valg = f.eier === epost ? (await (await intern(registerStub(env), "/cloud/servere", { eier: epost })).json()).servere
+    .map((x) => ({ id: x.id, navn: x.name || SERVERTYPER[x.kind]?.navn || x.kind, kind: x.kind, produkt: SERVERTYPER[x.kind]?.navn || x.kind })) : undefined;
+  return { id: f.id, navn: f.navn, eier: f.eier, rolle: f.eier === epost ? "eier" : "medlem", medlemmer, hjem, ...(valg ? { tjenesteValg: valg } : {}) };
+}
+// ---------- Familiekonto: voksen og barn, og hvilke tjenester hver får (README «Familiekonto») ----------
+const FAMILIE_TYPER = ["voksen", "barn"];
+const SKJOLD_CLAIMS = ["skjold_rolle", "skjold_tilgang", "skjold_tjenester", "barn", "skjold_grenser"];
+/**
+ * Les ønsket tilgang for et medlem: {rolle|type: "voksen"|"barn", tjenester: [id | {id, admin}], grenser: {alder}}.
+ * Felt som mangler, beholdes fra `gml`. Tjenestene må være serverne til eieren av familien. Barn blir aldri administrator.
+ */
+async function lesFamilieTilgang(env, fam, b, gml = {}) {
+  const type = String(b.type ?? b.rolle ?? gml.type ?? "voksen");
+  if (!FAMILIE_TYPER.includes(type)) return { feil: "rolle må være voksen eller barn", status: 400 };
+  const { servere } = await (await intern(registerStub(env), "/cloud/servere", { eier: fam.eier })).json();
+  let tjenester = gml.tjenester || [], admin = gml.admin || [];
+  if (b.tjenester !== undefined) {
+    if (!Array.isArray(b.tjenester) || b.tjenester.length > 50) return { feil: "tjenester må være en liste", status: 400 };
+    tjenester = []; admin = [];
+    for (const x of b.tjenester) {
+      const id = String(x && typeof x === "object" ? x.id : x);
+      if (!servere.some((sv) => sv.id === id)) return { feil: "ukjent tjeneste: " + id.slice(0, 40), status: 404 };
+      if (!tjenester.includes(id)) tjenester.push(id);
+      if (x && typeof x === "object" && x.admin === true) admin.push(id);
+    }
+  }
+  if (type === "barn") admin = [];
+  let grenser = gml.grenser || {};
+  if (b.grenser !== undefined) {
+    const g = b.grenser && typeof b.grenser === "object" ? b.grenser : {};
+    grenser = {};
+    if (g.alder !== undefined && g.alder !== null && g.alder !== "") {
+      const a = Number(g.alder);
+      if (!Number.isInteger(a) || a < 0 || a > 18) return { feil: "aldersgrensen må være et helt tall fra 0 til 18", status: 400 };
+      grenser.alder = a;
+    }
+  }
+  if (type !== "barn") grenser = {};
+  return { tilgang: { type, tjenester, admin, grenser }, servere };
+}
+/**
+ * Del tjenestene til eieren av familien med et medlem slik `tilgang` sier (null = fjern alt fra familien). Bare delinger
+ * som kom fra familien (merket `familie: true`), fjernes; det eieren har delt for hånd, blir stående.
+ */
+async function familieDeling(env, eier, hvem, tilgang, servere) {
+  const reg = registerStub(env);
+  for (const srv of servere) {
+    const har = (srv.medlemmer || []).find((x) => x.epost === hvem);
+    if (tilgang && tilgang.tjenester.includes(srv.id)) {
+      const admin = tilgang.admin.includes(srv.id);
+      const f = await delServer(env, reg, eier, srv, hvem, admin, undefined);
+      if (f) continue;
+      if (!har || har.familie) {
+        srv.medlemmer = (srv.medlemmer || []).map((x) => (x.epost === hvem ? { ...x, familie: true } : x));
+        await intern(reg, "/cloud/server-lagre", { server: srv });
+      }
+    } else if (har && har.familie) await fjernFraServer(env, reg, eier, srv, hvem);
+  }
+}
+/** Medlemmet i familien og om hen er barn (eieren er alltid voksen). */
+async function familieMedlem(env, epost) {
+  const fam = await familieFor(env, epost);
+  const m = fam ? fam.medlemmer.find((x) => x.epost === epost) : null;
+  return { fam, m, barn: !!m && m.rolle !== "eier" && m.type === "barn" };
+}
+/**
+ * Claims for tjenestene (id_token, userinfo og medlemslisten): skjold_rolle («voksen» | «barn»), barn: true og
+ * skjold_grenser for barn, og for en koblet server: skjold_tilgang (owner | admin | member | null) og skjold_tjenester
+ * (typene du har tilgang til hos eieren av serveren, f.eks. ["skjold-media", "skjold-musikk"]).
+ */
+async function skjoldClaims(env, epost, klient) {
+  const { m, barn } = await familieMedlem(env, epost);
+  const c = { skjold_rolle: barn ? "barn" : "voksen" };
+  if (barn) { c.barn = true; if (m.grenser && Number.isInteger(m.grenser.alder)) c.skjold_grenser = { alder: m.grenser.alder }; }
+  if (klient && klient.server) {
+    const reg = registerStub(env);
+    const srv = (await (await intern(reg, "/cloud/server-hent", { id: klient.server })).json()).server;
+    if (srv) {
+      c.skjold_tilgang = medlemmer(srv).find((x) => x.epost === epost)?.rolle || null;
+      const { servere } = await (await intern(reg, "/cloud/servere-for", { epost })).json();
+      c.skjold_tjenester = [...new Set(servere.filter((x) => x.eier === srv.eier).map((x) => x.kind))].sort();
+    }
+  }
+  return c;
+}
+/** En barneprofil slipper bare inn i koblede tjenester den har fått. Gir en feiltekst, eller "". */
+async function barnSperre(env, reg, epost, k) {
+  if (!k.server) return "";
+  const { barn } = await familieMedlem(env, epost);
+  if (!barn) return "";
+  const srv = (await (await intern(reg, "/cloud/server-hent", { id: k.server })).json()).server;
+  if (srv && medlemmer(srv).some((x) => x.epost === epost)) return "";
+  return "Barneprofilen har ikke tilgang til denne tjenesten. Spør en voksen i familien.";
 }
 /** /api/hjem/familie – se kontrakten, del 5. */
 async function familieApi(req, env, epost, url, deler) {
@@ -1716,6 +1810,8 @@ async function familieApi(req, env, epost, url, deler) {
     if (m === "DELETE") {
       await intern(reg, "/familie/slett", { id: fam.id });
       const alle = fam.medlemmer.map((x) => x.epost);
+      const sv = (await (await intern(reg, "/cloud/servere", { eier: fam.eier })).json()).servere;
+      for (const e of alle) if (e !== fam.eier) await familieDeling(env, fam.eier, e, null, sv);
       for (const e of alle) for (const s of await eideSteder(env, e)) await familieSted(env, s.id, { fjern: alle.filter((x) => x !== e) });
       await logg(env, "familie_slettet", epost, { tekst: fam.navn + " (" + alle.length + " medlemmer)" });
       return json({ ok: true, familie: null });
@@ -1726,17 +1822,38 @@ async function familieApi(req, env, epost, url, deler) {
   if (!fam) return feil(404, "du er ikke med i en familie");
   if (deler.length === 1 && m === "POST") {
     if (fam.eier !== epost) return feil(403, "bare eieren kan legge til medlemmer");
-    const ny = String((await lesJson(req)).epost || "").trim().toLowerCase();
+    const b = await lesJson(req);
+    const ny = String(b.epost || "").trim().toLowerCase();
     if (!gyldigEpost(ny)) return feil(400, "skriv en gyldig e-postadresse");
-    const r = await intern(reg, "/familie/legg", { id: fam.id, epost: ny });
+    // Familiekonto: voksen eller barn, og hvilke tjenester personen får (uten dem: bare hjemmene, som før)
+    const t = await lesFamilieTilgang(env, fam, b);
+    if (t.feil) return feil(t.status, t.feil);
+    const r = await intern(reg, "/familie/legg", { id: fam.id, epost: ny, ...t.tilgang });
     if (!r.ok) return r;
     const { familie } = await r.json();
     await familieInn(env, familie, ny);
-    await logg(env, "familie_medlem", epost, { tekst: "la til " + post.maskert(ny) });
-    // e-post til den nye (samme invitasjon som «Inviter person»); for mange på en time ⇒ ingen e-post, men personen er med
+    await familieDeling(env, epost, ny, t.tilgang, t.servere);
+    await logg(env, "familie_medlem", epost, { tekst: "la til " + post.maskert(ny) + " (" + t.tilgang.type + ", " + t.tilgang.tjenester.length + " tjenester)" });
+    // e-post til den nye (samme invitasjon som «Inviter person», én gang); for mange på en time ⇒ ingen e-post, men personen er med
     const ok = (await (await intern(reg, "/cloud/tell", { nokkel: "inv|" + epost, maks: INV_PER_TIME })).json()).ok;
-    if (ok) await lagInvitasjon(env, url, epost, ny, ["familien «" + familie.navn + "» og alle hjemmene der"], "");
+    const ting = ["familien «" + familie.navn + "» og alle hjemmene der",
+      ...t.servere.filter((x) => t.tilgang.tjenester.includes(x.id)).map((x) => (SERVERTYPER[x.kind]?.navn || "Skjold") + (x.name && x.name !== SERVERTYPER[x.kind]?.navn ? " («" + x.name + "»)" : ""))];
+    if (ok) await lagInvitasjon(env, url, epost, ny, ting, String(b.melding || "").slice(0, 500));
     return vis(familie, 201);
+  }
+  if (deler.length === 2 && m === "PATCH") {   // familiekonto: endre rolle (voksen/barn), tjenester og grenser
+    const hvem = decodeURIComponent(deler[1]).toLowerCase();
+    if (fam.eier !== epost) return feil(403, "bare eieren kan endre medlemmene");
+    if (hvem === fam.eier) return feil(400, "eieren er alltid voksen og har alle tjenestene sine");
+    const gml = fam.medlemmer.find((x) => x.epost === hvem);
+    if (!gml) return feil(404, "personen er ikke med i familien");
+    const t = await lesFamilieTilgang(env, fam, await lesJson(req), gml);
+    if (t.feil) return feil(t.status, t.feil);
+    const r = await intern(reg, "/familie/oppdater", { id: fam.id, epost: hvem, ...t.tilgang });
+    if (!r.ok) return r;
+    await familieDeling(env, epost, hvem, t.tilgang, t.servere);
+    await logg(env, "familie_endret", epost, { tekst: post.maskert(hvem) + ": " + t.tilgang.type + ", " + t.tilgang.tjenester.length + " tjenester" });
+    return vis((await r.json()).familie);
   }
   if (deler.length === 2 && m === "DELETE") {
     const hvem = decodeURIComponent(deler[1]).toLowerCase();
@@ -1746,6 +1863,8 @@ async function familieApi(req, env, epost, url, deler) {
     if (!r.ok) return r;
     const { familie } = await r.json();
     await familieUt(env, familie.medlemmer.map((x) => x.epost), hvem);
+    // tjenestene som kom fra familien, forsvinner (delt for hånd blir stående)
+    await familieDeling(env, fam.eier, hvem, null, (await (await intern(reg, "/cloud/servere", { eier: fam.eier })).json()).servere);
     await logg(env, "familie_ut", epost, { tekst: hvem === epost ? "gikk ut" : "fjernet " + post.maskert(hvem) });
     return hvem === epost ? json({ ok: true, familie: null }) : vis(familie);
   }
@@ -3146,6 +3265,15 @@ const LOGG_MAKS = 20000;   // hendelser som beholdes i Valhalla-loggen
 const AVVIK = new Set(["bekreft_feil", "sperret_forsok", "vern_sperret", "passord_feil", "passkey_inn_feil", "passkey_avvist", "oidc_token_gjenbrukt", "godkjenn_grense"]);
 // ---------- Familie (i registeret): «fam:<id>» → familien, «famk:<epost>» → familie-id ----------
 const FAMILIE_MAKS = 12;
+/** Feltene for familiekontoen på et medlem (allerede sjekket av familieApi): type, tjenester, admin og grenser. */
+function familieTilgangInn(b) {
+  const ut = {};
+  if (b.type === "voksen" || b.type === "barn") ut.type = b.type;
+  if (Array.isArray(b.tjenester)) ut.tjenester = b.tjenester;
+  if (Array.isArray(b.admin)) ut.admin = b.admin;
+  if (b.grenser && typeof b.grenser === "object") ut.grenser = b.grenser;
+  return ut;
+}
 async function familieRegister(st, sti, b, naa) {
   const e = String(b.epost || "").toLowerCase();
   const hent = async (id) => (id ? (await st.get("fam:" + id)) || null : null);
@@ -3164,9 +3292,16 @@ async function familieRegister(st, sti, b, naa) {
     if (har === f.id) return feil(409, "personen er allerede med i familien");
     if (har) return feil(409, "personen er med i en annen familie");
     if (f.medlemmer.length >= FAMILIE_MAKS) return feil(400, "en familie kan ha høyst " + FAMILIE_MAKS + " medlemmer");
-    f.medlemmer.push({ epost: e, rolle: "medlem", lagtTil: naa });
+    f.medlemmer.push({ epost: e, rolle: "medlem", lagtTil: naa, ...familieTilgangInn(b) });
     await st.put({ ["fam:" + f.id]: f, ["famk:" + e]: f.id });
     return json({ familie: f }, 201);
+  }
+  if (sti === "/oppdater") {   // familiekonto: voksen/barn, tjenestene og grensene for ett medlem
+    const m = f.medlemmer.find((x) => x.epost === e);
+    if (!m) return feil(404, "personen er ikke med i familien");
+    Object.assign(m, familieTilgangInn(b));
+    await st.put("fam:" + f.id, f);
+    return json({ familie: f });
   }
   if (sti === "/fjern") {
     if (!f.medlemmer.some((m) => m.epost === e)) return feil(404, "personen er ikke med i familien");
@@ -3539,7 +3674,7 @@ async function oidc(req, env, url, ctx) {
       subject_types_supported: ["public"], id_token_signing_alg_values_supported: ["ES256"],
       scopes_supported: OIDC_SCOPES, code_challenge_methods_supported: ["S256"],
       token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"],
-      claims_supported: ["sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "sid", "email", "email_verified", "name", "picture"],
+      claims_supported: ["sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "sid", "email", "email_verified", "name", "picture", ...SKJOLD_CLAIMS],
       ui_locales_supported: ["nb", "en"],
     }, 200, cors);
   }
@@ -3568,15 +3703,18 @@ async function oidc(req, env, url, ctx) {
     if (!c || c.typ !== "at" || c.aud !== iss) return new Response(JSON.stringify({ error: "invalid_token" }), { status: 401, headers: { "content-type": "application/json", "www-authenticate": 'Bearer error="invalid_token"' } });
     const { epost } = await (await intern(reg, "/oidc/sub-hent", { sub: c.sub })).json();
     if (!epost || (await kontoRolle(env, epost)).sperret) return oidcFeil("invalid_token", "kontoen finnes ikke eller er sperret", 401);
-    return json(await oidcClaims(env, epost, c.sub, iss, String(c.scope || "").split(" ")), 200, { "cache-control": "no-store", "access-control-allow-origin": "*" });
+    const klient = c.client_id ? (await (await intern(reg, "/oidc/klient-hent", { id: c.client_id })).json()).klient : null;
+    return json(await oidcClaims(env, epost, c.sub, iss, String(c.scope || "").split(" "), klient), 200, { "cache-control": "no-store", "access-control-allow-origin": "*" });
   }
   if (p === "/oauth/authorize") return oidcAuthorize(req, env, url, iss, ctx);
   if (p === "/oauth/logout") return bakVern(env, req, "oauth/logout", () => oidcLogout(req, env, url, iss), { erFeil: (s) => s === 403 });
   return feil(404, "finnes ikke");
 }
 
-async function oidcClaims(env, epost, sub, iss, scopes) {
+async function oidcClaims(env, epost, sub, iss, scopes, klient) {
   const c = { sub };
+  // Familiekonto og tilgang (skjold_rolle, barn, skjold_tilgang, skjold_tjenester): bare i id_token og userinfo
+  if (klient !== undefined) Object.assign(c, await skjoldClaims(env, epost, klient));
   if (scopes.includes("email")) { c.email = epost; c.email_verified = true; }
   if (scopes.includes("profile")) {
     const info = await (await intern(kontoStub(env, epost), "/konto/info", { epost })).json();
@@ -3637,6 +3775,9 @@ async function oidcAuthorize(req, env, url, iss, ctx) {
       dekket = true;
     }
   }
+  // Familie: en barneprofil kommer bare inn i tjenestene den har fått
+  const sperre = await barnSperre(env, reg, epost, k);
+  if (sperre) return medOkt(tilbake(redirect, { error: "access_denied", error_description: sperre, state, iss }));
   if (prompt.split(" ").includes("none") && !dekket) return tilbake(redirect, { error: "consent_required", state });
   if (req.method === "POST") {
     const opphav = skjemaOpphav(req);
@@ -3698,7 +3839,7 @@ async function oidcToken(req, env, iss) {
   if ((await kontoRolle(env, d.epost)).sperret) return oidcFeil("invalid_grant", "kontoen er sperret");
   const sub = await oidcSub(env, d.epost);
   await intern(reg, "/oidc/sub-sett", { sub, epost: d.epost });
-  const claims = await oidcClaims(env, d.epost, sub, iss, d.scopes);
+  const claims = await oidcClaims(env, d.epost, sub, iss, d.scopes, k);
   const id_token = await jwtLag(env, { iss, aud: id, iat: naa, exp: naa + OIDC_TOKEN_SEK, auth_time: d.auth_time, ...(d.nonce ? { nonce: d.nonce } : {}), ...(d.rpsid ? { sid: d.rpsid } : {}), ...claims });
   // skjold.godkjenn: en ny «familie» av refresh_tokens for denne innloggingen (fid), knyttet til Skjold-økten den kom fra
   let fid = "", refresh_token = "";
@@ -4934,7 +5075,9 @@ async function medlemsliste(env, srv, iss) {
     // quota_bytes bare når eieren har satt lagringsgrensen i Cloud (tall, eller null = ingen grense). Mangler feltet,
     // bestemmer serveren selv (Drive/Bilder lar en lokal grense stå).
     const kv = x.rolle === "owner" ? {} : typeof x.kvote === "number" ? { quota_bytes: x.kvote } : x.kvote === null && x.kvoteValgt ? { quota_bytes: null } : {};
-    ut.push({ sub, name: c.name, email: x.epost, picture: c.picture || null, role: x.rolle, ...kv, added_at: new Date((x.lagtTil || srv.laget) * 1000).toISOString() });
+    const sc = await skjoldClaims(env, x.epost, null);   // familiekonto: barn og aldersgrense
+    ut.push({ sub, name: c.name, email: x.epost, picture: c.picture || null, role: x.rolle, ...kv, added_at: new Date((x.lagtTil || srv.laget) * 1000).toISOString(),
+      skjold_rolle: sc.skjold_rolle, ...(sc.barn ? { barn: true } : {}), ...(sc.skjold_grenser ? { grenser: sc.skjold_grenser } : {}) });
   }
   return ut;
 }
