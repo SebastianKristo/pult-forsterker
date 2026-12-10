@@ -4725,6 +4725,8 @@ async function servereApi(req, env, epost, del, b) {
 // først den lokale adressen (prøves fra nettleseren), ellers tunnelen. Uten treff: sist brukte bolig, så standard.
 const BOLIG_IP_SEK = 24 * 3600;   // en IP som ikke er meldt på et døgn, regnes ikke som «her»
 const BOLIG_COOKIE = "skjold_stack_bolig";
+// Bolig valgt for hånd («Bytt bolig»): Stack sender deg ikke videre til boligen du er i, før valget går ut (12 timer).
+const BOLIG_VALGT_COOKIE = "skjold_stack_valgt";
 /** Boligen etter et hjerteslag eller en ny kobling: id-en og valgene i Cloud blir stående, navn og nett kommer fra Stack. */
 function flettBolig(gml, inn) {
   const b = { ...(gml || {}) };
@@ -4780,7 +4782,7 @@ export function velgBolig(boliger) {
 /**
  * Boligene for en innlogget bruker (konto-appen, /stack og appene). Også under /api/stack/ (CORS for Stack-adressene).
  *   GET    …/stack/boliger           → {boliger:[{id,server_id,navn,url,lokal,nett,standard,sist_brukt,her,ip_kjent,sett,pa_nett}], her}
- *   GET    …/stack/her[?sist=<id>]   → {bolig, grunn, prov, boliger}
+ *   GET    …/stack/her[?sist=<id>]   → {bolig, grunn, prov, boliger, valgt} (valgt: bolig valgt for hånd de siste 12 timene)
  *   PUT    …/stack/boliger/<id>      {navn?, standard?} → nytt navn (tomt = navnet fra Stack) og standard bolig
  *   DELETE …/stack/boliger/<id>      → fjerner Stack-en fra kontoen (som «Fjern fra kontoen» under Koblede servere)
  */
@@ -4792,7 +4794,10 @@ async function boligApi(req, env, epost, url) {
   const sist = String(url.searchParams.get("sist") || cookie(req, BOLIG_COOKIE) || "").slice(0, 40);
   const alle = async () => { const ip = await besokIp(req); return (await mine()).map((x) => visBolig(x, ip, naa, sist)).sort(boligRekke); };
   if (del === "/boliger" && m === "GET") { const l = await alle(); return svar({ boliger: l, her: (l.find((b) => b.her) || {}).id || null }); }
-  if (del === "/her" && m === "GET") { const l = await alle(); return svar({ ...velgBolig(l), boliger: l }); }
+  if (del === "/her" && m === "GET") {
+    const l = await alle(), valgt = cookie(req, BOLIG_VALGT_COOKIE);
+    return svar({ ...velgBolig(l), boliger: l, valgt: l.some((b) => b.id === valgt) ? valgt : null });
+  }
   const mb = /^\/boliger\/([a-z0-9_]{4,40})$/.exec(del);
   if (!mb) return feil(404, "finnes ikke");
   const liste = await mine();
@@ -4843,7 +4848,8 @@ async function stackSide(req, env, url) {
   if (!(await bruker(req, env))) return new Response(null, { status: 302, headers: { location: "/inn?neste=" + encodeURIComponent("/stack" + url.search), "cache-control": "no-store" } });
   const js = `const Q=new URLSearchParams(location.search),$=(i)=>document.getElementById(i),C=${JSON.stringify(BOLIG_COOKIE)};
 const esc=(s)=>String(s??'').replace(/[&<>"']/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
-const husk=(id)=>{document.cookie=C+'='+encodeURIComponent(id)+'; Path=/; Max-Age=31536000; SameSite=Lax'+(location.protocol==='https:'?'; Secure':'');};
+const ck=(n,v,s)=>{document.cookie=n+'='+encodeURIComponent(v)+'; Path=/; Max-Age='+s+'; SameSite=Lax'+(location.protocol==='https:'?'; Secure':'');};
+const husk=(id,valgt)=>{ck(C,id,31536000);if(valgt)ck(${JSON.stringify(BOLIG_VALGT_COOKIE)},id,43200);};
 const siden=(t)=>{if(!t)return'aldri sett';const s=Math.max(0,Date.now()/1000-t);return s<120?'sett nå':s<3600?'sett for '+Math.floor(s/60)+' min siden':s<86400?'sett for '+Math.floor(s/3600)+' t siden':'sett for '+Math.floor(s/86400)+' d siden';};
 let D=null,avbrutt=false;
 async function ping(b){if(!b.lokal||!b.lokal.length)return'';const v=b.lokal.map((u)=>fetch(u.replace(/\\/+$/,'')+'/api/bolig/ping',{mode:'cors',cache:'no-store',credentials:'omit',targetAddressSpace:'local',signal:AbortSignal.timeout(1500)})
@@ -4854,13 +4860,13 @@ if(avbrutt)return;if(b.url){location.replace(b.url);return;}
 vis('Stack i '+b.navn+' har ingen Skjold-adresse, og svarte ikke på hjemmenettet.');}
 function vis(melding){avbrutt=true;$('t').textContent='Bytt bolig';$('s').textContent=melding||'Velg hvilken Stack du vil åpne.';$('v').style.display='none';
 $('l').innerHTML=(D.boliger||[]).map((b)=>'<button class="bo" data-id="'+esc(b.id)+'"><b>'+esc(b.navn)+(b.standard?' <small>· standard</small>':'')+'</b><span class="'+(b.her?'her':'')+'">'+(b.her?'Her nå':siden(b.sett))+(b.url?'':' · bare hjemmenettet')+'</span></button>').join('')||'<p>Ingen Skjold Stack er koblet til kontoen ennå.</p>';
-for(const k of document.querySelectorAll('.bo'))k.onclick=()=>{const b=D.boliger.find((x)=>x.id===k.dataset.id);avbrutt=false;$('l').innerHTML='';$('v').style.display='';gaa(b,[b]);};}
+for(const k of document.querySelectorAll('.bo'))k.onclick=()=>{const b=D.boliger.find((x)=>x.id===k.dataset.id);avbrutt=false;$('l').innerHTML='';$('v').style.display='';husk(b.id,1);gaa(b,[b]);};}
 $('v').onclick=()=>vis();
 (async()=>{const r=await fetch('/api/hjem/stack/her',{credentials:'same-origin'});D=await r.json().catch(()=>({}));
 if(r.status===401){$('t').textContent='Bekreft at det er deg';$('s').innerHTML='Åpne <a href="/konto/">Skjold Cloud</a> og bekreft innloggingen, og prøv igjen.';$('v').style.display='none';return;}
 if(!r.ok){$('t').textContent='Det gikk ikke';$('s').textContent=D.feil||D.error||'Prøv igjen om litt.';$('v').style.display='none';return;}
 const valgt=Q.get('bolig')&&D.boliger.find((b)=>b.id===Q.get('bolig'));
-if(valgt)return gaa(valgt,[valgt]);
+if(valgt){husk(valgt.id,1);return gaa(valgt,[valgt]);}
 if(Q.has('velg')||!D.bolig)return vis(D.bolig?'':'Ingen Skjold Stack er koblet til kontoen ennå.');
 const prov=D.prov.some((b)=>b.id===D.bolig.id)?D.prov:[...D.prov,D.bolig];
 gaa(D.bolig,D.grunn==='ip'||D.grunn==='delt-ip'||!D.bolig.url?prov:D.prov);})().catch((e)=>{$('t').textContent='Det gikk ikke';$('s').textContent=String(e.message||e);});`;

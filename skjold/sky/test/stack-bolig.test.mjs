@@ -90,6 +90,10 @@ test("/api/stack/her: treff på IP, delt IP, sist brukt og standard", async () =
   const leilId = d.boliger.find((x) => x.navn === "Leiligheten").id;
   const d2 = await her("203.0.113.10", { cookie: "skjold_stack_bolig=" + leilId });
   assert.equal(d2.bolig.id, leilId); assert.equal(d2.prov[0].id, leilId);
+  // Bolig valgt for hånd («Bytt bolig») kommer med som valgt, så Stack ikke sender deg tilbake
+  assert.equal(d2.valgt, null);
+  assert.equal((await her("203.0.113.10", { cookie: "skjold_stack_valgt=" + hytteId })).valgt, hytteId);
+  assert.equal((await her("203.0.113.10", { cookie: "skjold_stack_valgt=bol_finnesikke" })).valgt, null);
   await slag(gammel, {}, "192.0.2.200");   // tilbake på eget nett
 });
 
