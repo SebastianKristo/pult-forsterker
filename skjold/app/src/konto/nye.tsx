@@ -2,7 +2,7 @@
 import { ringStil } from '../ring';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { kall, S, visMelding, tid } from './felles';
-import { Filter, IK, Kort, Logo, Pille, Prikkmeny, Rad, Status, Tabell, Td, Tr, type Valg } from './ui';
+import { Filter, IK, Kort, Logo, Pille, Prikkmeny, Rad, Status, Tabell, Td, Tr, spor, type Valg } from './ui';
 
 // ---------- WebAuthn ----------
 const fraB64u = (s: string) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
@@ -94,6 +94,13 @@ export function GodkjennVarsel() {
     </div>);
 }
 
+/** Navn på en ny passkey ut fra enheten: «iPhone», «Mac», «Android» … */
+function enhetForPasskey() {
+  const ua = navigator.userAgent;
+  const ipad = /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  return /iPhone/.test(ua) ? 'iPhone' : ipad ? 'iPad' : /Android/.test(ua) ? 'Android' : /Mac OS X/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : 'Passkey';
+}
+
 export interface Nokkel { id: string; navn: string; type: 'passkey' | 'nokkel'; opprettet: number; sist: number | null; rpId?: string | null }
 /**
  * Raden «Universell passkey» i Sikkerhet. Nøklene ligger i «⋯»-menyen (fjern én, eller legg til en sikkerhetsnøkkel).
@@ -102,7 +109,11 @@ export interface Nokkel { id: string; navn: string; type: 'passkey' | 'nokkel'; 
 export function PasskeyRad({ liste, last, rot }: { liste: Nokkel[]; last: () => void; rot?: string | null }) {
   const [opptatt, setOpptatt] = useState(false);
   const legg = async (type: 'passkey' | 'nokkel') => {
-    const navn = prompt(type === 'nokkel' ? 'Navn på sikkerhetsnøkkelen (f.eks. YubiKey)' : 'Navn på passkeyen (f.eks. iPhone)', type === 'nokkel' ? 'Sikkerhetsnøkkel' : rot ? 'Skjold-passkey' : 'Passkey');
+    // Passkey: rett til systemets passkey-vindu, som andre steder. Navnet blir enheten (f.eks. «iPhone»).
+    // Sikkerhetsnøkkel: spør om navn, så du kan skille flere YubiKey-er.
+    const navn = type === 'nokkel'
+      ? await spor({ tittel: 'Ny sikkerhetsnøkkel', tekst: 'Gi nøkkelen et navn, så du kjenner den igjen.', verdi: 'Sikkerhetsnøkkel', plass: 'F.eks. YubiKey', knapp: 'Fortsett' })
+      : enhetForPasskey();
     if (navn === null) return;
     setOpptatt(true);
     try { await registrerNokkel(type, navn); visMelding(type === 'nokkel' ? 'Sikkerhetsnøkkelen er lagt til' : 'Passkeyen er lagt til'); last(); } catch (e) { visMelding(webauthnFeil(e)); }
@@ -133,6 +144,14 @@ export function PasskeyRad({ liste, last, rot }: { liste: Nokkel[]; last: () => 
     </Rad>);
 }
 
+/** Kort etikett for hvordan økten ble bekreftet. Hele teksten ligger i title. */
+function kortMetode(m: string | null) {
+  if (!m) return 'INNLOGGET';
+  if (/passkey/i.test(m)) return 'PASSKEY';
+  if (/annen enhet/i.test(m)) return 'ANNEN ENHET';
+  if (/^invitasjon/i.test(m)) return 'INVITASJON';
+  return m.toUpperCase();
+}
 interface Okt { sid: string; navn: string; sted: string; opprettet: number; sist: number; bekreftet: boolean; metode: string | null; denne: boolean }
 /** Påloggede enheter som tabell: «Logg ut» per rad og «Logg ut overalt» i hodet. */
 export function Okter() {
@@ -144,11 +163,11 @@ export function Okter() {
   return (
     <Kort tittel="Påloggede enheter" antall={l?.length} hjelp="Nettlesere og telefoner som er logget inn på Skjold-kontoen. Kjenner du ikke igjen en, logg den ut."
       handl={<button class="k-knapp fare liten" onClick={overalt}>Logg ut overalt</button>}>
-      <Tabell kol={['Enhet', 'Sist aktiv', 'Bekreftet', '']} mal="minmax(0,2fr) 130px minmax(0,1fr) 86px" tom={l === null ? 'Henter …' : 'Ingen påloggede enheter.'}>
+      <Tabell kol={['Enhet', 'Sist aktiv', 'Bekreftet', '']} mal="minmax(0,2fr) 130px minmax(0,1fr) auto" tom={l === null ? 'Henter …' : 'Ingen påloggede enheter.'}>
         {(l || []).map((o) => <Tr key={o.sid}>
           <Td kl="hoved"><Logo d={ikon(o.navn)} tone={o.denne ? 'gronn' : 'demp'} /><span class="k-navn"><b>{o.navn}</b><span>{o.sted || (o.denne ? 'Denne enheten' : '–')}</span></span></Td>
           <Td e="Sist aktiv" kl="demp">{tid(o.sist)}</Td>
-          <Td e="Bekreftet">{o.bekreftet ? <Pille tone="gronn">{(o.metode || 'innlogget').toUpperCase()}</Pille> : <Pille tone="gull">IKKE BEKREFTET</Pille>}</Td>
+          <Td e="Bekreftet">{o.bekreftet ? <Pille tone="gronn" title={o.metode ? 'Bekreftet med ' + o.metode : 'Innlogget'}>{kortMetode(o.metode)}</Pille> : <Pille tone="gull">IKKE BEKREFTET</Pille>}</Td>
           <Td kl="slutt">{o.denne ? <Pille tone="gronn">DENNE</Pille> : <button class="k-knapp liten" onClick={() => void kall('DELETE', '/api/hjem/konto/okter/' + o.sid).then(() => { visMelding('Logget ut'); last(); })}>Logg ut</button>}</Td>
         </Tr>)}
       </Tabell>

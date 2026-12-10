@@ -5,7 +5,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { kall, S, visMelding, tid } from './felles';
 import { TilgangTabell } from './personer';
 import { Avatar } from './nye';
-import { Felt, Hjelp, Kort, Logo, Pille, Prikkmeny, Rad, Sidehode, Tabell, Td, Tr } from './ui';
+import { Felt, Hjelp, Kort, Logo, Pille, Prikkmeny, Rad, Sidehode, Tabell, Td, Tr, spor } from './ui';
 import type { Tone } from './ui';
 import { FamilieKort, type Familie } from './familie';
 
@@ -378,8 +378,8 @@ function StackBoliger({ endret }: { endret: () => void }) {
   const endre = async (b: Bolig, data: { navn?: string; standard?: boolean }, melding: string) => {
     try { await kall('PUT', `/api/hjem/stack/boliger/${b.id}`, data); visMelding(melding); await last(); } catch (e) { visMelding((e as Error).message); }
   };
-  const nyttNavn = (b: Bolig) => {
-    const navn = prompt('Nytt navn på boligen, f.eks. «Leiligheten» eller «Hytta». Tomt bruker navnet fra Stack.', b.navn);
+  const nyttNavn = async (b: Bolig) => {
+    const navn = await spor({ tittel: 'Gi boligen nytt navn', tekst: 'F.eks. «Leiligheten» eller «Hytta». Tomt bruker navnet fra Stack.', verdi: b.navn, plass: 'Navnet fra Stack', knapp: 'Lagre' });
     if (navn !== null) void endre(b, { navn: navn.trim() }, navn.trim() ? 'Boligen heter nå ' + navn.trim() : 'Bruker navnet fra Stack');
   };
   const fjern = async (b: Bolig) => {
@@ -543,7 +543,7 @@ export function CloudDashbord({ konto, steder, familie, utenHjem = 0, admin, til
   };
   const byttAdresse = async (sv: Server) => {
     const [pre = '', ...rest] = (sv.remote?.hostname || '').split('.')[0]!.split('-');
-    const navn = prompt(`Ny adresse for «${sv.name}». Skriv navnet som kommer etter «${pre}-», eller «${pre}» for det korte (${pre}.${(sv.remote?.hostname || '').split('.').slice(1).join('.')}).`, rest.join('-') || pre);
+    const navn = await spor({ tittel: `Ny adresse for «${sv.name}»`, tekst: `Skriv navnet som kommer etter «${pre}-», eller «${pre}» for det korte (${pre}.${(sv.remote?.hostname || '').split('.').slice(1).join('.')}).`, verdi: rest.join('-') || pre, knapp: 'Bytt adresse' });
     if (navn === null) return;
     try {
       const r = await kall<{ hostname: string }>('PUT', `/api/hjem/konto/servere/${sv.id}/adresse`, { navn: navn.trim().toLowerCase() });
