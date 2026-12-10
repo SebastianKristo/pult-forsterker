@@ -7,8 +7,35 @@ import { Avatar } from './nye';
 import { Brukerforslag, filtrer, glemKjente, useKjente } from './brukere';
 import { IK, Kort, Logo as Flis, Pille, Prikkmeny, Rad, Sidehode, Statuser, Statuskort } from './ui';
 
-export interface FamilieMedlem { epost: string; navn: string; rolle: 'eier' | 'medlem'; bilde?: string }
-export interface Familie { id: string; navn: string; eier: string; rolle: 'eier' | 'medlem'; medlemmer: FamilieMedlem[]; hjem: { id: string; navn: string; eier: string }[] }
+export interface FamilieMedlem { epost: string; navn: string; rolle: 'eier' | 'medlem'; bilde?: string; type?: 'voksen' | 'barn'; tjenester?: string[]; admin?: string[]; grenser?: { alder?: number } }
+export interface TjenesteValg { id: string; navn: string; kind: string; produkt: string }
+export interface Familie { id: string; navn: string; eier: string; rolle: 'eier' | 'medlem'; medlemmer: FamilieMedlem[]; hjem: { id: string; navn: string; eier: string }[]; tjenesteValg?: TjenesteValg[] }
+interface Tilgang { type: 'voksen' | 'barn'; tjenester: string[]; admin: string[]; alder: string }
+
+/** Velg voksen/barn, tjenester (serverne til eieren) og aldersgrense for barn. Brukes når et medlem legges til og endres. */
+function TilgangVelger({ t, endre, valg }: { t: Tilgang; endre: (t: Tilgang) => void; valg: TjenesteValg[] }) {
+  const barn = t.type === 'barn';
+  const veksle = (id: string) => endre({ ...t, tjenester: t.tjenester.includes(id) ? t.tjenester.filter((x) => x !== id) : [...t.tjenester, id], admin: t.admin.filter((x) => x !== id || !t.tjenester.includes(id)) });
+  return (
+    <div class="inn" style="display:flex;flex-direction:column;gap:10px;padding:14px;border-radius:14px;background:var(--flate);border:1px solid var(--kant)">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <span style={S.liten}>Rolle</span>
+        {(['voksen', 'barn'] as const).map((r) => <button key={r} class={'k-knapp liten' + (t.type === r ? ' gull' : '')} aria-pressed={t.type === r} onClick={() => endre({ ...t, type: r, admin: r === 'barn' ? [] : t.admin })}>{r === 'voksen' ? 'Voksen' : 'Barn'}</button>)}
+        {barn && <label style="display:flex;gap:6px;align-items:center;font-size:13px">Aldersgrense
+          <input value={t.alder} onInput={(e) => endre({ ...t, alder: e.currentTarget.value.replace(/\D/g, '').slice(0, 2) })} inputMode="numeric" placeholder="f.eks. 12" class="k-felt mono" style="width:90px" /></label>}
+      </div>
+      <span style={S.liten}>Tjenester {barn ? '(barnet kommer bare inn i disse)' : ''}</span>
+      {valg.length ? <div style="display:flex;flex-direction:column;gap:6px">{valg.map((v) => (
+        <label key={v.id} style="display:flex;gap:10px;align-items:center;font-size:13.5px">
+          <input type="checkbox" checked={t.tjenester.includes(v.id)} onChange={() => veksle(v.id)} style="accent-color:#f0c46a" />
+          <span style="flex:1">{v.navn}{v.navn !== v.produkt && <span style="color:var(--demp)"> · {v.produkt}</span>}</span>
+          {!barn && t.tjenester.includes(v.id) && <label style="display:flex;gap:6px;align-items:center;font-size:12.5px;color:var(--demp)">
+            <input type="checkbox" checked={t.admin.includes(v.id)} onChange={(e) => endre({ ...t, admin: e.currentTarget.checked ? [...t.admin, v.id] : t.admin.filter((x) => x !== v.id) })} style="accent-color:#f0c46a" />Administrator</label>}
+        </label>))}</div> : <span style={S.liten}>Du har ingen koblede servere ennå. Hjemmene deles uansett.</span>}
+    </div>);
+}
+const tilKropp = (t: Tilgang) => ({ rolle: t.type, tjenester: t.tjenester.map((id) => ({ id, admin: t.admin.includes(id) })), grenser: { alder: t.type === 'barn' && t.alder ? Number(t.alder) : null } });
+const fraMedlem = (m: FamilieMedlem): Tilgang => ({ type: m.type || 'voksen', tjenester: m.tjenester || [], admin: m.admin || [], alder: m.grenser?.alder !== undefined ? String(m.grenser.alder) : '' });
 export const MAKS_FAMILIE = 12;
 
 const gyldig = (e: string) => /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(e.trim());
@@ -23,6 +50,8 @@ export async function hentFamilie(): Promise<Familie | null> {
 export function FamilieSide({ meg, endret, gaa }: { meg: string; endret: () => void; gaa: (side: string) => void }) {
   const [f, setF] = useState<Familie | null | undefined>(undefined);
   const [navn, setNavn] = useState(''), [epost, setEpost] = useState(''), [opptatt, setOpptatt] = useState(false), [nyttNavn, setNyttNavn] = useState<string | null>(null);
+  // Familiekonto: tilgangen til et nytt medlem, og medlemmet som endres nå (e-post → valg)
+  const [ny, setNy] = useState<Tilgang>({ type: 'voksen', tjenester: [], admin: [], alder: '' }), [endrer, setEndrer] = useState<{ epost: string; t: Tilgang } | null>(null);
   // Eksisterende brukere (de du deler med) som forslag i feltet for nye medlemmer.
   const kjente = useKjente(); const [fokus, setFokus] = useState(false);
   const last = async () => { try { setF(await hentFamilie()); } catch (e) { visMelding((e as Error).message); setF(null); } };
@@ -74,7 +103,10 @@ export function FamilieSide({ meg, endret, gaa }: { meg: string; endret: () => v
     </div>);
 
   const eier = f.rolle === 'eier', fullt = f.medlemmer.length >= MAKS_FAMILIE;
-  const leggTil = async (hvem = epost) => { const e = hvem.trim(); if (!gyldig(e)) return; if (await gjor(() => kall('POST', '/api/hjem/familie/medlemmer', { epost: e }), e + ' er lagt til')) { setEpost(''); glemKjente(); } };
+  const leggTil = async (hvem = epost) => { const e = hvem.trim(); if (!gyldig(e)) return; if (await gjor(() => kall('POST', '/api/hjem/familie/medlemmer', { epost: e, ...tilKropp(ny) }), e + ' er lagt til')) { setEpost(''); setNy({ type: 'voksen', tjenester: [], admin: [], alder: '' }); glemKjente(); } };
+  const lagreTilgang = async () => { if (!endrer) return; if (await gjor(() => kall('PATCH', '/api/hjem/familie/medlemmer/' + encodeURIComponent(endrer.epost), tilKropp(endrer.t)), 'Tilgangen er lagret', false)) setEndrer(null); };
+  const valg = f.tjenesteValg || [];
+  const tjNavn = (ids: string[] = []) => ids.map((id) => valg.find((v) => v.id === id)?.navn).filter(Boolean).join(', ');
   const forslag = filtrer(kjente, epost, f.medlemmer.map((m) => m.epost));
   return (
     <div class="inn k-side">
@@ -95,8 +127,14 @@ export function FamilieSide({ meg, endret, gaa }: { meg: string; endret: () => v
             <div class="fam-liste">
               {f.medlemmer.map((m) => (
                 <Rad key={m.epost} ikon={<Avatar bilde={m.bilde} navn={m.navn || m.epost} px={38} ring={false} />} tittel={<>{m.navn || m.epost.split('@')[0]}{m.epost === meg ? <span style="color:var(--demp);font-weight:400"> (deg)</span> : null}</>}
-                  status={m.rolle === 'eier' ? <Pille tone="gull">EIER</Pille> : <Pille>MEDLEM</Pille>} linje={m.epost}>
-                  {eier && m.rolle !== 'eier' && <Prikkmeny valg={[{ tekst: 'Fjern fra familien', fare: true, gjor: () => { if (confirm(`Fjerne ${m.navn || m.epost} fra familien? Hen mister tilgangen til hjemmene som kom via familien.`)) void gjor(() => kall('DELETE', '/api/hjem/familie/medlemmer/' + encodeURIComponent(m.epost)), 'Fjernet fra familien'); } }]} />}
+                  status={<>{m.rolle === 'eier' ? <Pille tone="gull">EIER</Pille> : <Pille>MEDLEM</Pille>}{m.type === 'barn' ? <Pille tone="bla">BARN{m.grenser?.alder !== undefined ? ' · ' + m.grenser.alder + '+' : ''}</Pille> : m.rolle !== 'eier' && <Pille>VOKSEN</Pille>}</>}
+                  linje={m.epost + (m.rolle !== 'eier' && (m.tjenester || []).length ? ' · ' + (tjNavn(m.tjenester) || m.tjenester!.length + ' tjenester') : '')}
+                  under={endrer && endrer.epost === m.epost ? <div style="display:flex;flex-direction:column;gap:8px">
+                    <TilgangVelger t={endrer.t} endre={(t) => setEndrer({ epost: m.epost, t })} valg={valg} />
+                    <div style="display:flex;gap:8px"><button class="k-knapp gull" disabled={opptatt} onClick={() => void lagreTilgang()}>Lagre</button><button class="k-knapp" onClick={() => setEndrer(null)}>Avbryt</button></div>
+                  </div> : undefined}>
+                  {eier && m.rolle !== 'eier' && <Prikkmeny valg={[{ tekst: 'Endre rolle og tjenester', gjor: () => setEndrer({ epost: m.epost, t: fraMedlem(m) }) },
+                    { tekst: 'Fjern fra familien', fare: true, gjor: () => { if (confirm(`Fjerne ${m.navn || m.epost} fra familien? Hen mister tilgangen til hjemmene og tjenestene som kom via familien.`)) void gjor(() => kall('DELETE', '/api/hjem/familie/medlemmer/' + encodeURIComponent(m.epost)), 'Fjernet fra familien'); } }]} />}
                 </Rad>))}
             </div>
             {eier && (fullt ? <span class="k-fot">Familien er full ({MAKS_FAMILIE} personer).</span> : (
@@ -109,8 +147,9 @@ export function FamilieSide({ meg, endret, gaa }: { meg: string; endret: () => v
                   <button disabled={opptatt || !gyldig(epost)} onClick={() => void leggTil()} class="k-knapp gull">Legg til</button>
                 </div>
                 {fokus && <Brukerforslag id="familie-forslag" forslag={forslag} velg={(p) => void leggTil(p.epost)} hint={() => '+ Legg til'} />}
+                {gyldig(epost) && <TilgangVelger t={ny} endre={setNy} valg={valg} />}
               </div>))}
-            {eier && !fullt && <span class="k-fot">Personen legges rett til og får en e-post. Har hen ikke konto, lager hen den med samme e-postadresse.</span>}
+            {eier && !fullt && <span class="k-fot">Personen legges rett til og får én e-post med invitasjonen. Har hen ikke konto, lager hen den med samme e-postadresse. Et barn kommer bare inn i tjenestene du velger, og tjenestene får vite at det er et barn (f.eks. aldersgrense i Skjold Media).</span>}
           </Kort>
         </div>
         <div class="k-kol">

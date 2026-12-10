@@ -130,6 +130,42 @@ malen «invitasjon» fra standardavsenderen (noreply@). Uten Skjold Post får ei
   En konto som er i bruk, sendes til `/inn`. Lenken er aldri en vei forbi passkey eller totrinn.
 - Access: `/inviter/` må slippe forbi Access, som `inn` og `api/inn/` (gjelder bare når Access dekker hele domenet).
 
+## Familiekonto
+
+Bygger på familien (`/api/hjem/familie`, hjemmene deles av seg selv) og delingen av koblede servere. Eieren av familien
+inviterer en person **én gang** (e-post med Skjold Post, malen «invitasjon»), velger rolle og hvilke tjenester hen får.
+
+| Rolle | Hva |
+|---|---|
+| `voksen` | Standard. Kan være medlem eller administrator i tjenestene eieren velger |
+| `barn` | Barneprofil: aldri administrator, kommer bare inn i tjenestene som er valgt (Cloud svarer `access_denied` på «Logg inn med Skjold» for andre koblede tjenester), og tjenestene får `barn: true` og grensene |
+
+- `POST /api/hjem/familie/medlemmer {epost, rolle: "voksen"|"barn", tjenester: [server-id | {id, admin}], grenser: {alder}, melding?}`
+  legger til, deler tjenestene og sender invitasjonen. Uten `rolle` og `tjenester` er det som før (voksen, bare hjemmene).
+- `PATCH /api/hjem/familie/medlemmer/<epost> {rolle?, tjenester?, grenser?}` endrer (bare eieren av familien). Felt som
+  mangler, beholdes. `grenser.alder` er 0–18 (`null` fjerner) og gjelder bare barn.
+- `tjenester` må være servere eieren av familien har koblet. Delingene merkes `familie: true`, og bare de fjernes når
+  tjenesten velges bort, personen går ut eller familien oppløses. Det eieren har delt for hånd, blir stående.
+- `GET /api/hjem/familie` gir `type`, `tjenester`, `admin` og `grenser` per medlem, og for eieren `tjenesteValg`.
+
+### Kontrakten for tjenestene (OIDC-claims)
+
+I `id_token` og fra `/oauth/userinfo` (alltid, uansett scope):
+
+| Claim | Verdi |
+|---|---|
+| `skjold_rolle` | `"voksen"` eller `"barn"` |
+| `barn` | `true` for barneprofiler (ellers mangler feltet) |
+| `skjold_grenser` | `{alder: 12}` når eieren har satt en aldersgrense for barnet |
+| `skjold_tilgang` | Rollen hos serveren appen hører til: `"owner"`, `"admin"`, `"member"` eller `null` (ikke delt) |
+| `skjold_tjenester` | Typene personen har tilgang til hos samme eier, f.eks. `["skjold-media", "skjold-musikk"]` |
+
+`skjold_tilgang` og `skjold_tjenester` er bare med når appen er en koblet server. Medlemslisten
+(`GET /api/cloud/servers/<id>/members`) har `skjold_rolle`, `barn` og `grenser` per medlem, så serveren kan sette grensene
+før personen logger inn. Forslag til tjenestene: Skjold Media skjuler innhold over `skjold_grenser.alder` (og alt uten
+aldersmerking for barn); Musikk kan skjule eksplisitt innhold; Drive og Bilder gir aldri barn administratorrolle.
+Cloud stoler ikke på at tjenesten gjør det: en barneprofil slipper ikke inn i tjenester den ikke har fått.
+
 ## Legge ut
 
 ```sh
@@ -196,6 +232,52 @@ handling **Bypass** for *Everyone*, og disse stiene: `.well-known/`, `oauth/toke
 `oauth/bilde/`, `oauth/revoke` og `oauth/app/` (de to siste trengs for «Godkjenn innlogging» i appene). For universell
 passkey kommer `inn`, `api/inn/` og `oauth/authorize` i tillegg (se «Universell passkey»); før det skal
 `/oauth/authorize` ligge bak Access som resten.
+
+## Én innlogging for alt (SSO)
+
+Er du logget inn på Skjold Cloud, logger alle koblede tjenester (Musikk, Media, Bilder, Drive, Notat, Stack, Backup,
+Skjoldlab …) deg inn uten nytt passord. Passkey virker som før: den er innloggingen i Cloud.
+
+- **Stille innlogging:** `/oauth/authorize?…&prompt=none` viser aldri en side. Svaret er en kode når du har en økt, ellers
+  `error=login_required` (ingen økt), `interaction_required` (økten må bekreftes med totrinn), `consent_required` eller
+  `access_denied`. Tjenesten kan prøve stille først og vise «Logg inn med Skjold» når svaret er en feil.
+- **Samtykke av seg selv:** for en koblet server du **eier eller er medlem av**, trengs ikke samtykkesiden for `openid`,
+  `profile` og `email` (du har gitt tilgangen i Cloud). Det står i aktivitetsloggen (`oidc_samtykke_auto`). Har du selv
+  trykket «Fjern tilgang», gis den ikke av seg selv igjen før du sier ja på samtykkesiden. `skjold.godkjenn` krever alltid samtykke.
+- **`sid` i `id_token`:** fast for én Skjold-økt og én app (ulik for hver app, røper ikke økten). Brukes i utloggingen.
+- **«Mine tjenester»** (`/konto/?side=tjenester`): `GET /api/hjem/konto/mine-tjenester` → `{tjenester: [{id, navn, kind,
+  produkt, url, apne, lokal, rolle, eier, sso, stille, utlogging, pa_nett, sist}], utlogging}`. `apne` er
+  `initiate_login_uri?iss=<Cloud>&target_link_uri=<adressen>` når tjenesten har meldt den (OIDC Core 4, tredjeparts-startet
+  innlogging); tjenesten starter da `prompt=none` og du er inne med ett klikk. Ellers er `apne` adressen til tjenesten.
+
+### Felles utlogging
+
+| Hvordan | Hva skjer |
+|---|---|
+| `GET/POST /oauth/logout` (`end_session_endpoint`) | RP-initiert utlogging: `id_token_hint`, `post_logout_redirect_uri`, `state`, `client_id`. Med gyldig `id_token_hint` for den innloggede kontoen skjer det med en gang (også et utløpt token godtas som hint); ellers spør siden «Logg ut av Skjold?» (skjema med CSRF-nøkkel og opphavssjekk). Skjold-økten i nettleseren slettes, cookiene fjernes, og tjenestene som ble logget inn fra økten, får beskjed. Til slutt sendes nettleseren til `post_logout_redirect_uri` (med `state`) |
+| «Logg ut» på en enhet (`DELETE /api/hjem/konto/okter/<sid>`) | Back-channel til tjenestene som ble logget inn fra den økten |
+| «Logg ut overalt» | Back-channel til alle tjenestene kontoen har logget inn i, og alle `skjold.godkjenn`-innlogginger |
+
+- **Back-channel** (OpenID Connect Back-Channel Logout 1.0): Cloud POSTer `logout_token=<JWT>`
+  (`application/x-www-form-urlencoded`) til `backchannel_logout_uri`. JWT-en er signert med OIDC-nøkkelen (ES256, JWKS),
+  hodet har `typ: "logout+jwt"`, og innholdet er `iss`, `aud` (client_id), `iat`, `exp` (2 min), `jti`, `sub`, `sid` og
+  `events: {"http://schemas.openid.net/event/backchannel-logout": {}}` (aldri `nonce`). Tjenesten sjekker signaturen, `iss`,
+  `aud` og hendelsen, og sletter øktene sine med samme `sid` (eller alle for `sub`). Svar 200. Tidsgrense 4 sekunder; feiler
+  det, prøves det ikke igjen (aktivitetsloggen får `oidc_utlogging` med antallet som ikke svarte).
+- **Front-channel:** utloggingssiden viser `frontchannel_logout_uri?iss=<Cloud>&sid=<sid>` i usynlige rammer
+  (CSP `frame-src` bare for de adressene). Siden hos tjenesten sletter sin egen økt-cookie og må tillate å bli vist i en
+  ramme fra Cloud (`frame-ancestors https://hjem.skjold-lab.com`). Brukes for tjenester som ikke nås fra internett.
+- **Tjenester uten noen av dem** logges ikke ut automatisk. Innloggingen der varer til tjenestens egen økt går ut. Bruk
+  «Logg ut» i tjenesten. «Mine tjenester» viser hvilke som har felles utlogging.
+
+**Hvor tjenestene melder adressene:** en koblet server sender `oidc: {backchannel_logout_uri, frontchannel_logout_uri,
+post_logout_redirect_uris: [], initiate_login_uri}` i `pair/start`, `pair/auto` og hjerteslaget (`PUT /api/cloud/servers/<id>`).
+Alle er valgfrie; tom streng fjerner. Adressene må være https, eller http til en lokal adresse. Egne apper legger de samme
+feltene i `POST/PATCH /api/hjem/konto/apper`. `post_logout_redirect_uri` godtas også når den har samme adresse (origin)
+som en av redirect-URI-ene.
+
+**Access:** legg `oauth/logout` til i Bypass-applikasjonen «Skjold-hjem OIDC» (sammen med `oauth/authorize`). Workeren
+leser identiteten selv. `CF_Authorization` fjernes på Cloud-verten; Access-økten kan også avsluttes med `/cdn-cgi/access/logout`.
 
 ## Skjold Cloud
 
@@ -334,6 +416,155 @@ om side: hver er en egen server (egen `instance_id`), og den første får `stack
   øverst i Stack.
 
 Konto-appen viser boligene under Skjold Cloud › Boliger: nytt navn, standardbolig og fjern, og knappen «Åpne Stack her».
+
+### Statusside for alle boligene
+
+Konto-appen (`/konto/?side=status`) viser alle serverne du eier eller er med på, gruppert per bolig: oppe eller nede, om
+tunnelen (den offentlige adressen) svarer, diskplass og siste backup.
+
+**Hjerteslaget** er `PUT /api/cloud/servers/<id>` (Basic, samme felt som før). Send det jevnlig, helst hvert 1.–5. minutt.
+Valgfrie felt i tillegg:
+
+```json
+{ "name": "Backup", "version": "2.3.0", "urls": { "remote": "", "local": ["http://192.168.1.30:8090"] },
+  "bolig": { "navn": "Foreldrene" },
+  "helse": { "disk": [{ "navn": "data", "brukt": 950000000000, "total": 1000000000000 }], "backup_sist": "2026-12-10T03:00:00Z" } }
+```
+
+- `helse.disk`: høyst 10 disker, `brukt` og `total` i byte. Over 90 % vises som nesten full.
+- `helse.backup_sist`: siste vellykkede backup, ISO 8601 eller sekunder/millisekunder siden 1970 (`null` = ingen ennå).
+- `bolig.navn` (valgfritt for andre enn Stack): boligen serveren står i. Uten det plasseres serveren i boligen til Skjold
+  Stack med samme offentlige IP (Cloud lagrer bare en hash av IP-en ved hvert hjerteslag), ellers under «Uten bolig».
+- Ugyldig `helse` gir 400. Uten `helse` er alt som før.
+
+**Oppe eller nede:** en server som har meldt seg minst hvert 10. minutt (to hjerteslag med høyst 10 minutters mellomrom),
+er *overvåket*, og den er **nede** når det har gått over 10 minutter siden forrige. Servere som bare melder seg ved oppstart,
+vises som **stille** og varsles aldri som nede.
+
+**Tunnelsjekk (cron hvert 5. minutt, `[triggers]` i `wrangler.toml`):** Cloud henter fjerntilgangsadressen (eller
+`urls.remote` når den er en offentlig https-adresse) med 5 sekunders tidsgrense, høyst 120 per runde, de eldste sjekkene først.
+Lokale og private adresser sjekkes aldri. 502 og 520–530 (Cloudflare: tunnelen er nede, 1033 …) eller ingen svar er feil.
+To feil på rad regnes som «tunnelen er nede». Resultatet lagres i registeret (`ts:<server-id>`).
+
+`GET /api/hjem/konto/status` (innlogget) → `{boliger: [{id, navn, servere: [{id, navn, kind, produkt, versjon, rolle, deltAv,
+sist, alder, tilstand: "oppe"|"nede"|"stille", overvaket, intervall, tunnel: {vert, ok, status, t, feil, ms}|null,
+disk: [{navn, brukt, total, andel}], backup_sist, backup_alder}]}], oppsummering: {servere, oppe, nede, stille, tunnelFeil,
+diskFull}, t}`. Varsel når en server har vært borte i over 10 minutter eller tunnelen feiler: se «Varslingssenter».
+
+### Varslingssenter
+
+Tjenestene sender varsler til Skjold Cloud, og Cloud leverer dem til brukerne: i konto-appen (`/konto/?side=varsler`), som
+**Web Push** til enhetene (konto-appen er en PWA med `public/konto-sw.js`), som **e-postsammendrag** via Skjold Post og
+valgfritt til en **Homey- eller webhook-adresse**. Statussjekken (cron) bruker det samme: en server som har vært borte i over
+10 minutter gir et kritisk varsel, en tunnel som feiler to ganger på rad gir en advarsel, og begge gir et info-varsel når de er
+tilbake. Statusvarslene går bare til eieren av serveren.
+
+**API for servere:** `POST /api/cloud/servers/<id>/varsel` med Basic `server_id:server_secret` (id-en i stien må høre til
+nøkkelen):
+
+```json
+{ "nivå": "advarsel", "tittel": "Disken er nesten full", "tekst": "Bilder: 92 % brukt.",
+  "lenke": "https://bilder.eksempel.no/innstillinger", "til": "konto" }
+```
+
+- `nivå` (eller `nivaa`): `info` (standard), `advarsel` eller `kritisk`.
+- `tittel`: påkrevd, høyst 120 tegn. `tekst`: valgfri, høyst 500 tegn.
+- `lenke`: valgfri, må peke på en av adressene serveren har meldt inn (som for e-post fra servere).
+- `til`: `"konto"` (standard, bare eieren), `"medlemmer"` (eieren og alle som er med på serveren) eller en liste med
+  e-postadresser (bare de som er med på serveren får varselet; ingen treff gir 400).
+- Svar `202 {ok: true, levert: {mottakere, push, webhook, epost}}`. Feil: 400 (ugyldig), 401 (feil nøkkel), 403 (sperret
+  konto), **429** over 30 varsler i timen eller 200 i døgnet per server.
+
+**Levering per mottaker** (innstillingene i konto-appen):
+
+| Innstilling | Standard | Virkning |
+|---|---|---|
+| `nivaa` | `info` | Varsler under dette nivået lagres ikke og leveres ikke. |
+| `tjenester` | alle på | `{<server-id eller kind>: false}` demper en tjeneste helt (også statusvarslene for den serveren). |
+| `push` | på | Web Push til alle enhetene som har slått det på (høyst 10 per konto). Push-tjenesten svarer 404/410: enheten fjernes. |
+| `stille` | av | `{fra: "22:00", til: "07:00"}` i tidssonen `tz` (standard Europe/Oslo): ingen push eller webhook, bortsett fra kritiske. Varslet lagres likevel. |
+| `epost` | `sammendrag` | Advarsler og kritiske varsler som fortsatt er uleste, samles i én e-post: høyst hver 6. time, kritiske etter en time, og tidligst et kvarter etter det første varselet. `av` slår det av. |
+| `webhook` | ingen | `{url, type: "homey"|"json"}`, offentlig https-adresse. `homey`: tittelen legges til som `?tag=` (Homey-flyt med Webhook-utløser). Begge får JSON `{nivå, tittel, tekst, lenke, tjeneste, server, t}`. Tidsgrense 4 sekunder. |
+
+Hver konto har de siste 100 varslene. Konto-appen (innlogget, samme CSRF-vern som resten av `/api/hjem`):
+
+- `GET /api/hjem/konto/varsler` → `{varsler: [{id, nivå, tittel, tekst, lenke, tjeneste, kind, server, serverNavn, t, lest}],
+  ulest, innstillinger, abonnementer: [{id, navn, laget, vert}], push: {mulig, offentligNokkel}}`
+- `POST /api/hjem/konto/varsler/les` `{ider: […]}` eller `{alle: true}`; `DELETE /api/hjem/konto/varsler[/<id>]`
+- `PUT /api/hjem/konto/varsler/innstillinger` (felt som i tabellen; bare de som sendes, endres)
+- `POST /api/hjem/konto/varsler/push` `{endpoint, keys: {p256dh, auth}, navn?}` (fra `PushSubscription.toJSON()`) og
+  `DELETE /api/hjem/konto/varsler/push` `{id}` eller `{endpoint}`
+- `POST /api/hjem/konto/varsler/test` – testvarsel til deg selv (høyst 10 i timen)
+
+**Web Push (VAPID).** Lag nøklene én gang og legg dem inn som hemmeligheter. Uten dem virker alt annet, men push er av:
+
+```bash
+npx web-push generate-vapid-keys --json          # publicKey og privateKey (base64url)
+npx wrangler secret put VAPID_PUBLIC_KEY          # publicKey (65 byte, base64url)
+npx wrangler secret put VAPID_PRIVATE_KEY         # privateKey (32 byte, base64url)
+npx wrangler secret put VAPID_SUBJECT             # valgfri: mailto:… eller https://…, standard https://skjold-lab.com
+```
+
+Bytter du nøklene, må alle slå på push på nytt. På iPhone og iPad virker push bare når konto-siden er lagt til på
+Hjem-skjermen (`public/konto.webmanifest`). E-postsammendraget krever Skjold Post (se under).
+
+### Oppdateringer med ett trykk
+
+Statussiden i konto-appen viser når en server har en ny versjon, med knappen **Oppdater** (og **Rull tilbake** når
+serveren kan det). Cloud oppdaterer ingenting selv: den legger en kommando i kø, og serveren henter den i svaret på neste
+hjerteslag. Selve oppdateringen (docker pull, git pull, apt …) gjør tjenesten. Referanseklient: `klient/kommandoer.mjs`.
+
+**1. Hjerteslaget** (`PUT /api/cloud/servers/<id>`, Basic) får et valgfritt felt i tillegg til `version`:
+
+```json
+{ "name": "Skjold Drive", "version": "1.4.0", "urls": { "remote": "", "local": ["http://192.168.1.20:8484"] },
+  "oppdatering": { "siste_versjon": "1.5.0", "kan_oppdatere": true, "kan_rulle_tilbake": true, "forrige_versjon": "1.3.2" } }
+```
+
+- `siste_versjon`: nyeste versjon tjenesten vet om (fra GitHub-utgivelsen, registeret e.l.). Tall-deler sammenlignes som tall
+  (1.10 er nyere enn 1.9), en ledende `v` ignoreres. `latest_version` på toppnivå godtas også (bare visning).
+- `kan_oppdatere: true` viser knappen «Oppdater». Uten det vises bare «ny versjon», og eieren må oppdatere på serveren.
+- `kan_rulle_tilbake: true` og `forrige_versjon` viser «Rull tilbake».
+- Versjoner: høyst 40 tegn, `[0-9A-Za-z.+_-]`. Ugyldig `oppdatering` gir 400.
+
+**2. Svaret på hjerteslaget** har alltid `kommandoer` (tom liste når ingenting venter):
+
+```json
+{ "ok": true, "server_id": "srv_…", "kommandoer": [{ "id": "kmd_…", "type": "oppdater", "versjon": "1.5.0" }] }
+```
+
+- `type`: `oppdater` (til `versjon`) eller `rull-tilbake` (til `versjon`, den forrige).
+- En kommando sendes i hvert hjerteslag til serveren har svart `startet`, `ok` eller `feil`. **Serveren må huske id-ene den
+  har sett, og kjøre hver kommando bare én gang.** Uten svar på en time blir kommandoen «tidsavbrudd».
+- Høyst én kommando venter per server. Eieren og administratorer av serveren kan sende (10 i timen per server).
+
+**3. Resultatet:** `POST /api/cloud/servers/<id>/kommando/<kommando-id>` (Basic):
+
+```json
+{ "status": "ok", "versjon": "1.5.0", "melding": "Ferdig på 40 sekunder" }
+```
+
+- `status`: `startet` (valgfritt, når arbeidet begynner), så `ok` eller `feil`. `melding` høyst 300 tegn.
+- `ok` med `versjon` setter versjonen i Cloud med en gang (neste hjerteslag bekrefter den).
+- `ok` og `feil` gir et varsel (info eller advarsel) til eieren og til den som trykket. Svar etter at kommandoen er
+  ferdig, endrer ingenting. Ukjent id gir 404.
+- Starter tjenesten på nytt under oppdateringen, lagrer den id-en først og melder `ok` etter oppstart.
+
+**Konto-appen:** `GET /api/hjem/konto/status` har per server `siste_versjon`, `ny_versjon`, `kan_oppdatere`,
+`kan_rulle_tilbake`, `forrige_versjon` og `kommando: {id, type, status, t, ferdig, melding, versjon}|null`
+(status `venter`, `sendt`, `startet`, `ok`, `feil` eller `tidsavbrudd`), og `oppsummering.nyVersjon`.
+`GET /api/hjem/konto/oppdateringer` gir bare serverne med ny versjon eller en kommando som pågår.
+`POST /api/hjem/konto/servere/<id>/kommando` `{type: "oppdater"|"rull-tilbake"}` → `202 {kommando}`; 403 for medlemmer
+som ikke er administratorer, 409 når serveren ikke støtter det, allerede er oppdatert eller har en kommando som venter, 429 over grensen.
+
+```js
+import { lagKommandoKlient } from "./kommandoer.mjs";   // kopi av skjold/sky/klient/kommandoer.mjs
+const k = lagKommandoKlient({ cloud: "https://hjem.skjold-lab.com", serverId, hemmelighet,
+  versjon: () => pakke.version,
+  oppdatering: async () => ({ siste_versjon: await sisteUtgivelse(), kan_oppdatere: true }),
+  utfor: async ({ type, versjon }) => { await oppdaterTil(versjon); return { versjon }; } });
+setInterval(() => k.puls({ name: "Skjold Drive", urls }), 60_000);
+```
 
 ### Google Kalender med ett klikk (Google-megler)
 
