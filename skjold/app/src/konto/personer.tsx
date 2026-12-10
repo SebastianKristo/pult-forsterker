@@ -4,7 +4,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { kall, S, visMelding } from './felles';
 import { Avatar } from './nye';
 import { Brukerforslag } from './brukere';
-import { IK, Kort, Pille, Prikkmeny, Sidehode, Sok, Statuser, Statuskort, Tabell, Td, Tr } from './ui';
+import { IK, Kort, Pille, Prikkmeny, Sidehode, Sok, Statuser, Statuskort, Tabell, Td, Tr, spor } from './ui';
 
 interface Person { epost: string; navn: string; servere: { id: string; name: string; kind: string; rolle: string; kvote?: number | null }[]; steder: { id: string; navn: string }[]; invitert: { laget: number; utloper: number } | null }
 interface Svar { personer: Person[]; servere: { id: string; name: string; kind: string; kvote: boolean }[]; steder: { id: string; navn: string }[]; post: boolean }
@@ -143,7 +143,7 @@ export function Personer({ start = false }: { start?: boolean }) {
       const r = await kall<Invitert>('POST', `/api/hjem/konto/personer/${encodeURIComponent(p.epost)}/invitasjon`);
       setJobber(''); kjenn([10, 60, 18]); vis(n);
       if (r.sendt) visMelding('Ny invitasjon er sendt til ' + p.epost);
-      else { void navigator.clipboard?.writeText(r.lenke); prompt('E-post er ikke satt opp. Send denne lenken selv (den er kopiert):', r.lenke); }
+      else { void navigator.clipboard?.writeText(r.lenke); void spor({ tittel: 'Send lenken selv', tekst: 'E-post er ikke satt opp. Lenken er kopiert, send den til personen.', verdi: r.lenke, kun: true, knapp: 'Ferdig' }); }
       await lastBegge();
     } catch (e) { setJobber(''); kjenn([30, 50, 30]); visMelding((e as Error).message); }
   };

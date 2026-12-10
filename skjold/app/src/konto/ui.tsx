@@ -1,7 +1,7 @@
 // Felles byggeklosser for konto-sidene: sidehode, statuskort, kort, rader, piller, måler, «⋯»-meny og tabell.
 // Samme mønster som Administrasjon i Skjold Drive: statuskort øverst, kort med én hovedhandling, rader med ikon,
 // status og én linje, og tabeller med søk. Stilene ligger i konto.css (k-…). Gull brukes bare til hovedhandlingen.
-import type { ComponentChildren } from 'preact';
+import { render, type ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 
 /** Overskrift for en side, med valgfri undertekst og handlinger til høyre. */
@@ -161,3 +161,41 @@ export const IK = {
   kalender: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4',
   familie: 'M8 10a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM16 10a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM2 20a6 6 0 0 1 12 0M10 20a6 6 0 0 1 12 0', bilde: 'M4 5h16v14H4zM4 15l4-4 4 4 3-3 5 5M15 9.5h.01',
 };
+
+/**
+ * Spør om en tekst i en Skjold-dialog i stedet for nettleserens prompt(). Gir teksten, eller null ved Avbryt/Esc.
+ * `kun`: bare vis verdien (med kopier-knapp), uten skrivefelt. `krav`: OK er av til feltet er nøyaktig denne teksten.
+ */
+export function spor(o: { tittel: string; tekst?: string; verdi?: string; plass?: string; knapp?: string; fare?: boolean; kun?: boolean; krav?: string }): Promise<string | null> {
+  return new Promise((ferdig) => {
+    const rot = document.createElement('div');
+    document.body.appendChild(rot);
+    const lukk = (v: string | null) => { render(null, rot); rot.remove(); ferdig(v); };
+    render(<SporDialog o={o} lukk={lukk} />, rot);
+  });
+}
+function SporDialog({ o, lukk }: { o: Parameters<typeof spor>[0]; lukk: (v: string | null) => void }) {
+  const [v, setV] = useState(o.verdi ?? '');
+  const felt = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    felt.current?.focus(); felt.current?.select();
+    const tast = (e: KeyboardEvent) => { if (e.key === 'Escape') lukk(null); };
+    addEventListener('keydown', tast); return () => removeEventListener('keydown', tast);
+  }, []);
+  const kanOk = o.krav ? v.trim() === o.krav : true;
+  const ok = () => { if (kanOk) lukk(o.kun ? (o.verdi ?? '') : v); };
+  return (
+    <div class="k-spor-bak" onClick={(e) => { if (e.target === e.currentTarget) lukk(null); }}>
+      <form class="k-spor" role="dialog" aria-modal="true" aria-label={o.tittel} onSubmit={(e) => { e.preventDefault(); ok(); }}>
+        <b class="k-spor-t">{o.tittel}</b>
+        {o.tekst && <span class="k-spor-l">{o.tekst}</span>}
+        {o.kun
+          ? <div class="k-spor-kun"><span class="mono">{o.verdi}</span><button type="button" class="k-knapp liten" onClick={() => { void navigator.clipboard?.writeText(o.verdi ?? ''); }}>Kopier</button></div>
+          : <input ref={felt} class="k-felt" value={v} placeholder={o.plass} onInput={(e) => setV(e.currentTarget.value)} autocomplete="off" spellcheck={false} />}
+        <div class="k-spor-k">
+          {!o.kun && <button type="button" class="k-knapp" onClick={() => lukk(null)}>Avbryt</button>}
+          <button type="submit" class={'k-knapp ' + (o.fare ? 'fare fylt' : 'gull')} disabled={!kanOk}>{o.knapp ?? 'OK'}</button>
+        </div>
+      </form>
+    </div>);
+}

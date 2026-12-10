@@ -334,3 +334,14 @@ button.k-stat:not(:disabled):active { transform: scale(.98); }
 .fam-stabel > span + span { margin-left: -9px; }
 .fam-tom { width: 36px; height: 36px; border-radius: 50% !important; border: 1px dashed #5a4420; color: var(--gull); align-items: center; justify-content: center; box-shadow: none !important; }
 @media (hover: hover) { .fam-kort:hover { border-color: #5a4420; } }
+
+/* Skjold-dialog (spor) i stedet for nettleserens prompt() */
+.k-spor-bak { position: fixed; inset: 0; z-index: 40; background: rgba(0,0,0,.6); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; padding: 20px; }
+.k-spor { width: 100%; max-width: 420px; background: var(--kort); border: 1px solid var(--kant); border-radius: 20px; padding: 22px 24px; display: flex; flex-direction: column; gap: 12px; }
+.k-spor-t { font-size: 17px; }
+.k-spor-l { font-size: 13px; color: var(--demp); line-height: 1.45; }
+.k-spor-kun { display: flex; align-items: center; gap: 10px; border: 1px solid var(--kant); border-radius: 12px; padding: 8px 8px 8px 12px; min-width: 0; }
+.k-spor-kun .mono { flex: 1; min-width: 0; font-size: 12px; overflow-wrap: anywhere; }
+.k-spor-k { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+/* Piller i tabellceller krymper med … i stedet for å gå inn i nabokolonnen */
+.k-td > .k-pille { display: inline-block; line-height: 18px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }

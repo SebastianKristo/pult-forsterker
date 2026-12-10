@@ -7,7 +7,7 @@ import { qrMatrix } from '../lib/qr';
 import './konto.css';
 import { kall, S, melding, visMelding } from './felles';
 import { Aktivitet, Avatar, BildeKutt, GodkjennHer, GodkjennVarsel, Okter, PasskeyRad, harWebauthn, loggInnMedNokkel, registrerNokkel, type Nokkel } from './nye';
-import { Felt, IK, Ik, Kort, Logo as Flis, Pille, Prikkmeny, Rad, Sidehode, Status, Statuser, Statuskort, Tabell, Td, Tr } from './ui';
+import { Felt, IK, Ik, Kort, Logo as Flis, Pille, Prikkmeny, Rad, Sidehode, Status, Statuser, Statuskort, Tabell, Td, Tr, spor } from './ui';
 import { KunngjoringBanner, VedlikeholdBanner, type Kunngjoring, type Vedlikehold } from '../lib/vedlikehold';
 import { Apper, CloudDashbord } from './cloud';
 import { SendEpost } from './post';
@@ -385,7 +385,7 @@ function App() {
           <Rad ikon={<Flis d={IK.soppel} tone="rod" />} tittel="Slett alt i Skjold Cloud" linje="Enhetene beholder sin egen kopi">
             <button disabled={!k.sync.length} onClick={() => { if (confirm('Slette alt i Skjold Cloud? Enhetene beholder sin egen kopi.')) void kall('DELETE', '/api/hjem/sync').then(() => { visMelding('Slettet'); void last(); }); }} class="k-knapp fare">Slett</button></Rad>
           <Rad ikon={<Flis d={IK.skjold} tone="rod" />} tittel="Slett Skjold-kontoen" hjelp="Du fjernes fra hjemmene du er medlem av, og dataene i Skjold Cloud slettes. Eier du et hjem, må du overføre eierskapet eller slette hjemmet først. Enhetene virker videre lokalt." linje="Kan ikke angres. Enhetene virker videre lokalt">
-            <button onClick={() => { if (prompt('Skriv SLETT for å slette kontoen') === 'SLETT') void kall('DELETE', '/api/hjem/konto').then(() => { visMelding('Kontoen er slettet'); setTimeout(() => { location.href = '/'; }, 1200); }).catch((e) => visMelding((e as Error).message)); }} class="k-knapp fare fylt">Slett kontoen</button></Rad>
+            <button onClick={async () => { if (await spor({ tittel: 'Slette kontoen?', tekst: 'Alt på kontoen slettes for godt. Skriv SLETT for å bekrefte.', plass: 'SLETT', krav: 'SLETT', knapp: 'Slett kontoen', fare: true }) !== null) void kall('DELETE', '/api/hjem/konto').then(() => { visMelding('Kontoen er slettet'); setTimeout(() => { location.href = '/'; }, 1200); }).catch((e) => visMelding((e as Error).message)); }} class="k-knapp fare fylt">Slett kontoen</button></Rad>
         </Kort>
       </div>);
   }
