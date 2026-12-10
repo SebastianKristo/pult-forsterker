@@ -663,6 +663,32 @@ Basic-autentisering som `/epost/del`.
 - Serveren lager tokenet (32 tilfeldige byte, bare sha256 lagret, 30 minutter, én gang). Se `docs/SKJOLD_POST.md` i
   skjold-repoet for hele flyten på serveren.
 
+### API for servere: `POST /api/cloud/epost/kalender`
+
+Kalenderinvitasjoner fra Skjoldlab og Skjold Kalender (servertypene `skjold-lab` og `skjold-kalender`; andre får `403`).
+Samme Basic-autentisering som `/epost/del`.
+
+```json
+{ "type": "invitasjon", "til": ["ola@eksempel.no"], "fra_navn": "Kari Nordmann", "svar_til": "kari@eksempel.no",
+  "hendelse": { "tittel": "Julebord", "naar": "torsdag 17. desember 2026 kl. 18.00–22.00", "dato": "2026-12-17",
+    "sted": "Storgata 1, Oslo", "beskrivelse": "…", "arrangor": "Kari Nordmann", "gjester": [{ "navn": "Ola", "status": "accepted" }] },
+  "melding": "Velkommen!", "ics": "BEGIN:VCALENDAR\r\n…METHOD:REQUEST…\r\nEND:VCALENDAR\r\n",
+  "lenker": { "ja": "https://lab.eksempel.no/kalender/svar/…?s=ja", "kanskje": "…", "nei": "…",
+    "legg_til": "https://lab.eksempel.no/kalender/svar/…/invite.ics", "apne": "https://lab.eksempel.no/kalender/" } }
+```
+
+- `type`: `invitasjon` og `endring` (krever `ics` med `METHOD:REQUEST`), `avlysning` (`METHOD:CANCEL`) og `paminnelse`
+  (vanlig e-post uten `ics`, f.eks. «om 1 time»: `hendelse.om`).
+- Serveren lager iCalendar-fila (UID, SEQUENCE, gjester, gjentakelse, varsel). Skyen sjekker at den er én enkel VCALENDAR
+  med riktig `METHOD` og minst én VEVENT, uten kontrolltegn, høyst 64 KiB.
+- Skyen bygger HTML og tekst fra kalendermalen (Skjold-stil, tabeller og innebygd CSS, ingen bilder eller sporing). Med
+  `ics` blir e-posten `multipart/mixed` med `multipart/alternative` (tekst, HTML og `text/calendar; method=…`) og
+  `invite.ics` som vedlegg. Da viser Gmail, Outlook og Apple Mail «Ja / Kanskje / Nei».
+- Alle lenker må peke på en adresse serveren har meldt inn. `svar_til` blir `Reply-To` (arrangørens adresse).
+- Grenser: 10 mottakere per melding, 60 mottakere per server i timen og 300 i døgnet, 10 per mottaker i timen.
+- Ingen avmelding (en personlig invitasjon), og ingen kø i skyen: serveren har sin egen utboks med nye forsøk.
+- Svar som `/epost/del`: `{"sendt": true}` eller `{"sendt": false, "grunn": "ikke_satt_opp" | "avvist" | …}`, `429` og `502`.
+
 ### Lese e-post (innboksen)
 
 Proton slipper ikke andre enn egne apper og **Proton Mail Bridge** til innboksen (IMAP). Bridge kjører på en Mac eller PC
