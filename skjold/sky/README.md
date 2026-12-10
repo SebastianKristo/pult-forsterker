@@ -197,6 +197,52 @@ handling **Bypass** for *Everyone*, og disse stiene: `.well-known/`, `oauth/toke
 passkey kommer `inn`, `api/inn/` og `oauth/authorize` i tillegg (se «Universell passkey»); før det skal
 `/oauth/authorize` ligge bak Access som resten.
 
+## Én innlogging for alt (SSO)
+
+Er du logget inn på Skjold Cloud, logger alle koblede tjenester (Musikk, Media, Bilder, Drive, Notat, Stack, Backup,
+Skjoldlab …) deg inn uten nytt passord. Passkey virker som før: den er innloggingen i Cloud.
+
+- **Stille innlogging:** `/oauth/authorize?…&prompt=none` viser aldri en side. Svaret er en kode når du har en økt, ellers
+  `error=login_required` (ingen økt), `interaction_required` (økten må bekreftes med totrinn), `consent_required` eller
+  `access_denied`. Tjenesten kan prøve stille først og vise «Logg inn med Skjold» når svaret er en feil.
+- **Samtykke av seg selv:** for en koblet server du **eier eller er medlem av**, trengs ikke samtykkesiden for `openid`,
+  `profile` og `email` (du har gitt tilgangen i Cloud). Det står i aktivitetsloggen (`oidc_samtykke_auto`). Har du selv
+  trykket «Fjern tilgang», gis den ikke av seg selv igjen før du sier ja på samtykkesiden. `skjold.godkjenn` krever alltid samtykke.
+- **`sid` i `id_token`:** fast for én Skjold-økt og én app (ulik for hver app, røper ikke økten). Brukes i utloggingen.
+- **«Mine tjenester»** (`/konto/?side=tjenester`): `GET /api/hjem/konto/mine-tjenester` → `{tjenester: [{id, navn, kind,
+  produkt, url, apne, lokal, rolle, eier, sso, stille, utlogging, pa_nett, sist}], utlogging}`. `apne` er
+  `initiate_login_uri?iss=<Cloud>&target_link_uri=<adressen>` når tjenesten har meldt den (OIDC Core 4, tredjeparts-startet
+  innlogging); tjenesten starter da `prompt=none` og du er inne med ett klikk. Ellers er `apne` adressen til tjenesten.
+
+### Felles utlogging
+
+| Hvordan | Hva skjer |
+|---|---|
+| `GET/POST /oauth/logout` (`end_session_endpoint`) | RP-initiert utlogging: `id_token_hint`, `post_logout_redirect_uri`, `state`, `client_id`. Med gyldig `id_token_hint` for den innloggede kontoen skjer det med en gang (også et utløpt token godtas som hint); ellers spør siden «Logg ut av Skjold?» (skjema med CSRF-nøkkel og opphavssjekk). Skjold-økten i nettleseren slettes, cookiene fjernes, og tjenestene som ble logget inn fra økten, får beskjed. Til slutt sendes nettleseren til `post_logout_redirect_uri` (med `state`) |
+| «Logg ut» på en enhet (`DELETE /api/hjem/konto/okter/<sid>`) | Back-channel til tjenestene som ble logget inn fra den økten |
+| «Logg ut overalt» | Back-channel til alle tjenestene kontoen har logget inn i, og alle `skjold.godkjenn`-innlogginger |
+
+- **Back-channel** (OpenID Connect Back-Channel Logout 1.0): Cloud POSTer `logout_token=<JWT>`
+  (`application/x-www-form-urlencoded`) til `backchannel_logout_uri`. JWT-en er signert med OIDC-nøkkelen (ES256, JWKS),
+  hodet har `typ: "logout+jwt"`, og innholdet er `iss`, `aud` (client_id), `iat`, `exp` (2 min), `jti`, `sub`, `sid` og
+  `events: {"http://schemas.openid.net/event/backchannel-logout": {}}` (aldri `nonce`). Tjenesten sjekker signaturen, `iss`,
+  `aud` og hendelsen, og sletter øktene sine med samme `sid` (eller alle for `sub`). Svar 200. Tidsgrense 4 sekunder; feiler
+  det, prøves det ikke igjen (aktivitetsloggen får `oidc_utlogging` med antallet som ikke svarte).
+- **Front-channel:** utloggingssiden viser `frontchannel_logout_uri?iss=<Cloud>&sid=<sid>` i usynlige rammer
+  (CSP `frame-src` bare for de adressene). Siden hos tjenesten sletter sin egen økt-cookie og må tillate å bli vist i en
+  ramme fra Cloud (`frame-ancestors https://hjem.skjold-lab.com`). Brukes for tjenester som ikke nås fra internett.
+- **Tjenester uten noen av dem** logges ikke ut automatisk. Innloggingen der varer til tjenestens egen økt går ut. Bruk
+  «Logg ut» i tjenesten. «Mine tjenester» viser hvilke som har felles utlogging.
+
+**Hvor tjenestene melder adressene:** en koblet server sender `oidc: {backchannel_logout_uri, frontchannel_logout_uri,
+post_logout_redirect_uris: [], initiate_login_uri}` i `pair/start`, `pair/auto` og hjerteslaget (`PUT /api/cloud/servers/<id>`).
+Alle er valgfrie; tom streng fjerner. Adressene må være https, eller http til en lokal adresse. Egne apper legger de samme
+feltene i `POST/PATCH /api/hjem/konto/apper`. `post_logout_redirect_uri` godtas også når den har samme adresse (origin)
+som en av redirect-URI-ene.
+
+**Access:** legg `oauth/logout` til i Bypass-applikasjonen «Skjold-hjem OIDC» (sammen med `oauth/authorize`). Workeren
+leser identiteten selv. `CF_Authorization` fjernes på Cloud-verten; Access-økten kan også avsluttes med `/cdn-cgi/access/logout`.
+
 ## Skjold Cloud
 
 `/cloud` (sender videre til `/konto/?side=cloud`) er dashbordet, med fliser som i iCloud: kontokortet, Skjold-hjem

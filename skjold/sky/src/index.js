@@ -916,6 +916,7 @@ async function kontoApi(req, env, epost, url, okt) {
     return r;
   }
   if (del === "/apper" || del.startsWith("/apper/")) return apperApi(req, env, epost, del, b);
+  if (del === "/mine-tjenester" && m === "GET") return json(await mineTjenester(env, epost, utsteder(env, url)));
   if (del === "/google" || del.startsWith("/google/")) return googleKontoApi(req, env, epost, del, b, url);
   if (del === "/servere" || del.startsWith("/servere/")) return servereApi(req, env, epost, del, b);
   if (del === "/personer" || del.startsWith("/personer/")) return personerApi(req, env, epost, del, b, url);
@@ -1037,15 +1038,18 @@ async function kontoApi(req, env, epost, url, okt) {
     const sid = decodeURIComponent(del.slice(7));
     await intern(k, "/okt/slett", { sid }); OKT_CACHE.delete(epost + "|" + sid);
     await logg(env, "utlogget", epost, { tekst: "én enhet" });
-    return json({ ok: true });
+    // Én innlogging for alt: tjenestene som ble logget inn fra den enheten, logges også ut (back-channel)
+    const u = await oidcUtlogging(env, utsteder(env, url), epost, [sid]);
+    return json({ ok: true, tjenester: u.antall });
   }
   if (del === "/logg-ut-overalt" && m === "POST") {
     const l = await (await intern(k, "/okt/liste", {})).json();
     await intern(k, "/okt/slett-alle", {});
     for (const x of l) OKT_CACHE.delete(epost + "|" + x.sid);
-    await intern(reg, "/oidc/rt-slett-konto", { epost });   // også appene som kan godkjenne innlogginger
+    // også appene som kan godkjenne innlogginger, og alle tjenestene som har logget inn med Skjold (back-channel)
+    const u = await oidcUtlogging(env, utsteder(env, url), epost, "alle");
     await logg(env, "logg_ut_overalt", epost, { tekst: l.length + " enheter" });
-    return json({ ok: true, antall: l.length });
+    return json({ ok: true, antall: l.length, tjenester: u.antall });
   }
   if (del === "/" && m === "DELETE") {
     const { steder } = await (await intern(k, "/liste")).json();
@@ -3440,10 +3444,12 @@ const ALFANUM = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 const utsteder = (env, url) => String(env.OIDC_ISSUER || url.origin).replace(/\/+$/, "");
 const tekstB64url = (o) => b64url(new TextEncoder().encode(JSON.stringify(o)));
 /** HTML fra Workeren: streng CSP med nonce (bare våre egne <script>-blokker får den; brukertekst er alltid escapet). */
-function html(body, status = 200, headers = {}) {
+function html(body, status = 200, headers = {}, { rammer = [] } = {}) {
   const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
   const kropp = String(body).replace(/<script>/g, `<script nonce="${nonce}">`);
-  return new Response(kropp, { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...sikkerhetHoder(CSP_SIDE(nonce), PERM_SIDE, "same-origin"), ...headers } });
+  // rammer: opphav sidene får vise i <iframe> (bare utloggingssiden: front-channel-utlogging hos tjenestene)
+  const csp = CSP_SIDE(nonce) + (rammer.length ? "; frame-src " + rammer.join(" ") : "");
+  return new Response(kropp, { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...sikkerhetHoder(csp, PERM_SIDE, "same-origin"), ...headers } });
 }
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
@@ -3455,13 +3461,13 @@ async function oidcNoekkel(env) {
   OIDC_N = { kid: r.kid, priv, pub: r.pub };
   return OIDC_N;
 }
-async function jwtLag(env, claims) {
+async function jwtLag(env, claims, typ = "JWT") {
   const k = await oidcNoekkel(env);
-  const data = tekstB64url({ alg: "ES256", typ: "JWT", kid: k.kid }) + "." + tekstB64url(claims);
+  const data = tekstB64url({ alg: "ES256", typ, kid: k.kid }) + "." + tekstB64url(claims);
   const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, k.priv, new TextEncoder().encode(data));
   return data + "." + b64url(new Uint8Array(sig));
 }
-async function jwtSjekk(env, tok, iss) {
+async function jwtSjekk(env, tok, iss, { utlopt = false } = {}) {
   const d = String(tok || "").split(".");
   if (d.length !== 3) return null;
   let h, c;
@@ -3471,7 +3477,7 @@ async function jwtSjekk(env, tok, iss) {
   if (h.alg !== "ES256" || h.kid !== k.kid || (h.typ !== undefined && h.typ !== "JWT")) return null;
   const pub = await crypto.subtle.importKey("jwk", k.pub, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
   const ok = await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, pub, fraB64url(d[2]), new TextEncoder().encode(d[0] + "." + d[1]));
-  if (!ok || c.iss !== iss || typeof c.exp !== "number" || c.exp < Date.now() / 1000 || (typeof c.nbf === "number" && c.nbf > Date.now() / 1000 + 60)) return null;
+  if (!ok || c.iss !== iss || typeof c.exp !== "number" || (!utlopt && c.exp < Date.now() / 1000) || (typeof c.nbf === "number" && c.nbf > Date.now() / 1000 + 60)) return null;
   return c;
 }
 /** Stabil id per konto som ikke røper e-postadressen (HMAC med tjenestens nøkkel). */
@@ -3517,12 +3523,14 @@ async function oidc(req, env, url, ctx) {
     return json({
       issuer: iss, authorization_endpoint: iss + "/oauth/authorize", token_endpoint: iss + "/oauth/token",
       userinfo_endpoint: iss + "/oauth/userinfo", jwks_uri: iss + "/.well-known/jwks.json",
-      revocation_endpoint: iss + "/oauth/revoke",
+      revocation_endpoint: iss + "/oauth/revoke", end_session_endpoint: iss + "/oauth/logout",
+      frontchannel_logout_supported: true, frontchannel_logout_session_supported: true,
+      backchannel_logout_supported: true, backchannel_logout_session_supported: true, prompt_values_supported: ["none", "consent"],
       response_types_supported: ["code"], response_modes_supported: ["query"], grant_types_supported: ["authorization_code", "refresh_token"],
       subject_types_supported: ["public"], id_token_signing_alg_values_supported: ["ES256"],
       scopes_supported: OIDC_SCOPES, code_challenge_methods_supported: ["S256"],
       token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"],
-      claims_supported: ["sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "email", "email_verified", "name", "picture"],
+      claims_supported: ["sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "sid", "email", "email_verified", "name", "picture"],
       ui_locales_supported: ["nb", "en"],
     }, 200, cors);
   }
@@ -3554,6 +3562,7 @@ async function oidc(req, env, url, ctx) {
     return json(await oidcClaims(env, epost, c.sub, iss, String(c.scope || "").split(" ")), 200, { "cache-control": "no-store", "access-control-allow-origin": "*" });
   }
   if (p === "/oauth/authorize") return oidcAuthorize(req, env, url, iss, ctx);
+  if (p === "/oauth/logout") return bakVern(env, req, "oauth/logout", () => oidcLogout(req, env, url, iss), { erFeil: (s) => s === 403 });
   return feil(404, "finnes ikke");
 }
 
@@ -3579,13 +3588,17 @@ async function oidcAuthorize(req, env, url, iss, ctx) {
   const passkeyHint = q.get("login_hint") === "passkey" || String(q.get("prompt") || "").split(" ").includes("passkey");
   const herfra = "/oauth/authorize?" + new URLSearchParams([...q.entries()].filter(([n]) => !["svar", "csrf"].includes(n))).toString();
   const epost = await bruker(req, env);
+  // Stille innlogging (prompt=none, OIDC Core 3.1.2.1): aldri en side. Uten økt i Cloud svarer vi login_required, så
+  // tjenesten viser sin vanlige «Logg inn med Skjold»-knapp. Med økt går det rett gjennom (én innlogging for alt).
+  const stille = String(q.get("prompt") || "").split(" ").includes("none");
   if (!epost) {
+    if (stille) return tilbake(redirect, { error: "login_required", state: q.get("state") || "", iss });
     if (req.method === "POST") return feilside("Logg inn på Skjold først, og prøv igjen.", 401);
     return html(innSide({ tittel: "Logg inn med Skjold", merke: "LOGG INN MED SKJOLD", neste: herfra, auto: passkeyHint, epostLenke: "/epost-inn?neste=" + encodeURIComponent(herfra),
       tekst: `Du fortsetter til «${esc(k.navn)}» etterpå.` }), 401);
   }
   const rolle = await kontoRolle(env, epost);
-  if (rolle.sperret) return feilside("Skjold-kontoen er sperret. Kontakt Skjold Lab.", 403);
+  if (rolle.sperret) return stille ? tilbake(redirect, { error: "access_denied", state: q.get("state") || "", iss }) : feilside("Skjold-kontoen er sperret. Kontakt Skjold Lab.", 403);
   const state = q.get("state") || "";
   if (q.get("response_type") !== "code") return tilbake(redirect, { error: "unsupported_response_type", state });
   const scopes = [...new Set(String(q.get("scope") || "").split(/\s+/).filter((s) => OIDC_SCOPES.includes(s)))];
@@ -3595,6 +3608,7 @@ async function oidcAuthorize(req, env, url, iss, ctx) {
   const okt = await hentOkt(req, env, epost, rolle, ctx);
   const medOkt = (r) => { if (okt.cookie) r.headers.append("set-cookie", okt.cookie); return r; };
   if (!okt.bekreftet) {
+    if (stille) return medOkt(tilbake(redirect, { error: "interaction_required", state, iss }));
     // Universell passkey her og nå, eller de andre måtene (kode, godkjenning fra en annen enhet) på kontosiden
     return medOkt(html(innSide({ tittel: "Bekreft at det er deg", merke: "LOGG INN MED SKJOLD", neste: herfra, auto: passkeyHint, epostLenke: "",
       tekst: `Kontoen din har totrinnsbekreftelse. Bekreft innloggingen først, så fortsetter du til «${esc(k.navn)}». <a style="color:#f0c46a" href="/konto/?neste=${esc(encodeURIComponent(herfra))}">Andre måter</a>` })));
@@ -3603,7 +3617,17 @@ async function oidcAuthorize(req, env, url, iss, ctx) {
   const prompt = String(q.get("prompt") || "");
   // Samtykket må dekke alle scopes appen ber om (f.eks. skjold.godkjenn kommer i tillegg til et eldre samtykke).
   const samtykke = await (await intern(reg, "/oidc/samtykke", { epost, klient: klientId })).json();
-  const dekket = samtykke.ja && scopes.every((s) => (samtykke.scopes || []).includes(s));
+  let dekket = samtykke.ja && scopes.every((s) => (samtykke.scopes || []).includes(s));
+  // Én innlogging for alt: en tjeneste (koblet server) du eier eller er medlem av, har du allerede gitt tilgang i Skjold
+  // Cloud. Da trengs ikke samtykkesiden for navn, bilde og e-post. skjold.godkjenn krever fortsatt samtykke.
+  if (!dekket && k.server && scopes.every((s) => SSO_SCOPES.includes(s)) && !(samtykke.avslatt)) {
+    const srv = (await (await intern(reg, "/cloud/server-hent", { id: k.server })).json()).server;
+    if (srv && srv.client_id === klientId && medlemmer(srv).some((x) => x.epost === epost)) {
+      await intern(reg, "/oidc/samtykke-sett", { epost, klient: klientId, ja: true, scopes: [...new Set([...(samtykke.ja ? samtykke.scopes || [] : []), ...scopes])], auto: true });
+      await logg(env, "oidc_samtykke_auto", epost, { tekst: k.navn });
+      dekket = true;
+    }
+  }
   if (prompt.split(" ").includes("none") && !dekket) return tilbake(redirect, { error: "consent_required", state });
   if (req.method === "POST") {
     const opphav = skjemaOpphav(req);
@@ -3623,7 +3647,10 @@ async function oidcAuthorize(req, env, url, iss, ctx) {
   }
   const kode = tilfeldig(43, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
   const naa = Math.floor(Date.now() / 1000);
-  await intern(reg, "/oidc/kode-ny", { kode, data: { klient: klientId, epost, redirect, challenge, nonce, scopes, sid: okt.sid, auth_time: naa, exp: naa + OIDC_KODE_SEK } });
+  // sid i id_token (per app og Skjold-økt) og en oppføring per innlogging, så utlogging kan nå appene (front- og back-channel)
+  const rpsid = await rpSid(env, okt.sid, klientId);
+  await intern(reg, "/oidc/kode-ny", { kode, data: { klient: klientId, epost, redirect, challenge, nonce, scopes, sid: okt.sid, rpsid, auth_time: naa, exp: naa + OIDC_KODE_SEK } });
+  await intern(reg, "/oidc/innlogging-ny", { epost, okt: okt.sid, klient: klientId, sid: rpsid });
   await logg(env, "oidc_innlogging", epost, { ...kilde(req), tekst: k.navn });
   return medOkt(tilbake(redirect, { code: kode, state, iss }));
 }
@@ -3663,7 +3690,7 @@ async function oidcToken(req, env, iss) {
   const sub = await oidcSub(env, d.epost);
   await intern(reg, "/oidc/sub-sett", { sub, epost: d.epost });
   const claims = await oidcClaims(env, d.epost, sub, iss, d.scopes);
-  const id_token = await jwtLag(env, { iss, aud: id, iat: naa, exp: naa + OIDC_TOKEN_SEK, auth_time: d.auth_time, ...(d.nonce ? { nonce: d.nonce } : {}), ...claims });
+  const id_token = await jwtLag(env, { iss, aud: id, iat: naa, exp: naa + OIDC_TOKEN_SEK, auth_time: d.auth_time, ...(d.nonce ? { nonce: d.nonce } : {}), ...(d.rpsid ? { sid: d.rpsid } : {}), ...claims });
   // skjold.godkjenn: en ny «familie» av refresh_tokens for denne innloggingen (fid), knyttet til Skjold-økten den kom fra
   let fid = "", refresh_token = "";
   if (d.scopes.includes(OIDC_GODKJENN)) {
@@ -3765,7 +3792,10 @@ async function oidcApp(req, env, url, iss) {
 async function apperApi(req, env, epost, del, b) {
   const reg = registerStub(env), m = req.method;
   const lesKlienter = async () => (await (await intern(reg, "/oidc/klienter", { eier: epost })).json()).klienter;
-  const rens = (x) => ({ id: x.id, navn: x.navn, redirects: x.redirects, opprettet: x.opprettet });
+  const rens = (x) => ({ id: x.id, navn: x.navn, redirects: x.redirects, opprettet: x.opprettet,
+    ...Object.fromEntries(["backchannel_logout_uri", "frontchannel_logout_uri", "post_logout_redirect_uris", "initiate_login_uri"].filter((f) => x[f]).map((f) => [f, x[f]])) });
+  const valg = lesOidcValg(b);
+  if (valg.feil && (m === "POST" || m === "PATCH")) return feil(400, valg.feil);
   const sjekk = (navn, redirects) => {
     if (!String(navn || "").trim()) return "appen må ha et navn";
     if (!Array.isArray(redirects) || !redirects.length || redirects.length > 10) return "oppgi 1–10 redirect-URI-er";
@@ -3780,8 +3810,8 @@ async function apperApi(req, env, epost, del, b) {
     const f = sjekk(b.navn, b.redirects); if (f) return feil(400, f);
     if ((await lesKlienter()).length >= OIDC_MAKS_KLIENTER) return feil(409, "du har nådd grensen på " + OIDC_MAKS_KLIENTER + " apper");
     const hemmelighet = "skh_" + tilfeldig(40, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
-    const k = { id: "skjold_" + tilfeldig(16, "abcdefghijklmnopqrstuvwxyz0123456789"), navn: String(b.navn).trim().slice(0, 60), eier: epost,
-      redirects: b.redirects.map(String), hemmelighet: await sha256hex(hemmelighet), opprettet: Math.floor(Date.now() / 1000) };
+    const k = medOidcValg({ id: "skjold_" + tilfeldig(16, "abcdefghijklmnopqrstuvwxyz0123456789"), navn: String(b.navn).trim().slice(0, 60), eier: epost,
+      redirects: b.redirects.map(String), hemmelighet: await sha256hex(hemmelighet), opprettet: Math.floor(Date.now() / 1000) }, valg.valg);
     await intern(reg, "/oidc/klient-lagre", { klient: k });
     await logg(env, "oidc_app_ny", epost, { tekst: k.navn });
     return json({ klient: rens(k), hemmelighet }, 201);
@@ -3799,7 +3829,7 @@ async function apperApi(req, env, epost, del, b) {
     if (!mm[2] && m === "PATCH") {
       const navn = b.navn ?? k.navn, redirects = b.redirects ?? k.redirects;
       const f = sjekk(navn, redirects); if (f) return feil(400, f);
-      const ny = { ...k, navn: String(navn).trim().slice(0, 60), redirects: redirects.map(String) };
+      const ny = medOidcValg({ ...k, navn: String(navn).trim().slice(0, 60), redirects: redirects.map(String) }, valg.valg);
       await intern(reg, "/oidc/klient-lagre", { klient: ny });
       return json({ klient: rens(ny) });
     }
@@ -3828,6 +3858,145 @@ async function rtSlett(st, fid, fraListe = true) {
     const ik = "ofu:" + fam.epost + "|" + fam.klient, l = ((await st.get(ik)) || []).filter((x) => x !== fid);
     if (l.length) await st.put(ik, l); else await st.delete(ik);
   }
+}
+
+// ---------- Én innlogging for alt (SSO): stille innlogging, felles utlogging og «Mine tjenester» ----------
+// Skjold Cloud er innloggingen for alle tjenestene. Er du logget inn her, går «Logg inn med Skjold» rett gjennom (også
+// prompt=none). Logger du ut her (/oauth/logout, «Logg ut» på en enhet eller «Logg ut overalt»), får tjenestene beskjed:
+// back-channel (Cloud POSTer et logout_token) og front-channel (usynlige rammer på utloggingssiden).
+const SSO_SCOPES = ["openid", "profile", "email"];
+const BACKCHANNEL_EVENT = "http://schemas.openid.net/event/backchannel-logout";
+const UTLOGGING_SEK = 4;   // tidsgrense per tjeneste for back-channel
+/** `sid` i id_token: fast per Skjold-økt og app, men røper ikke øktens id (og er ulik for hver app). */
+async function rpSid(env, oktSid, klient) {
+  return (await oktSign(env, "oidc-sid|" + oktSid + "|" + klient)).replace(/[^A-Za-z0-9]/g, "").slice(0, 24);
+}
+/** Økten (sid) i cookien skjold_okt, uten å lage en ny. "" når den mangler eller er ugyldig. */
+async function lesOktSid(req, env, epost) {
+  const c = cookie(req, "skjold_okt");
+  if (!c) return "";
+  const [sid, exp, sig] = c.split(".");
+  if (!sig || !(Number(exp) > Date.now() / 1000) || !likTid(sig, await oktSign(env, epost + "|" + sid + "|" + exp))) return "";
+  return sid;
+}
+/**
+ * Fortell tjenestene at brukeren er logget ut. `okter`: Skjold-øktene (sid) som ble avsluttet, eller "alle".
+ * Back-channel sendes her (høyst UTLOGGING_SEK sekunder per tjeneste, samtidig). Gir front-channel-adressene, som
+ * utloggingssiden viser i usynlige rammer (de trenger nettleserens cookies hos tjenesten).
+ */
+async function oidcUtlogging(env, iss, epost, okter) {
+  const reg = registerStub(env);
+  const { innlogginger } = await (await intern(reg, "/oidc/innlogginger-ut", okter === "alle" ? { epost, alle: true } : { epost, okter })).json();
+  if (okter === "alle") await intern(reg, "/oidc/rt-slett-konto", { epost });
+  else for (const sid of okter) await intern(reg, "/oidc/rt-slett-okt", { epost, sid });
+  const sub = await oidcSub(env, epost), naa = Math.floor(Date.now() / 1000);
+  const sendt = await Promise.allSettled(innlogginger.filter((x) => x.back).map(async (x) => {
+    const logout_token = await jwtLag(env, { iss, aud: x.klient, iat: naa, exp: naa + 120, jti: tilfeldig(16, "abcdefghijklmnopqrstuvwxyz0123456789"),
+      sub, sid: x.sid, events: { [BACKCHANNEL_EVENT]: {} } }, "logout+jwt");
+    const r = await fetch(x.back, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "user-agent": "SkjoldCloud-utlogging/1" },
+      body: new URLSearchParams({ logout_token }).toString(), redirect: "manual", signal: AbortSignal.timeout(UTLOGGING_SEK * 1000) });
+    r.body?.cancel?.();
+    if (!r.ok) throw new Error(x.navn + ": " + r.status);
+    return x.navn;
+  }));
+  const feilet = sendt.filter((r) => r.status === "rejected").length;
+  if (innlogginger.length) await logg(env, "oidc_utlogging", epost, { tekst: innlogginger.length + " innlogginger" + (feilet ? ", " + feilet + " tjenester svarte ikke" : "") });
+  const front = [];
+  for (const x of innlogginger) {
+    if (!x.front) continue;
+    const u = new URL(x.front);
+    u.searchParams.set("iss", iss); u.searchParams.set("sid", x.sid);
+    if (!front.includes(u.toString())) front.push(u.toString());
+  }
+  return { front, antall: innlogginger.length, feilet };
+}
+/** post_logout_redirect_uri: registrert hos appen, eller på samme adresse (origin) som en av redirect-URI-ene. */
+function utloggingReturOk(k, u) {
+  if (!gyldigTjenesteUri(u)) return false;
+  if ((k.post_logout_redirect_uris || []).includes(u)) return true;
+  const o = new URL(u).origin;
+  return (k.redirects || []).some((r) => { try { return /^https?:$/.test(new URL(r).protocol) && new URL(r).origin === o; } catch { return false; } });
+}
+const SLETT_COOKIER = ["skjold_okt=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None", ID_COOKIE + "=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax",
+  "CF_Authorization=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax"];
+/**
+ * RP-initiert utlogging (OpenID Connect RP-Initiated Logout 1.0): GET/POST /oauth/logout med id_token_hint,
+ * post_logout_redirect_uri, state og client_id. Med et gyldig id_token_hint for den innloggede kontoen logges du ut med
+ * en gang; ellers spør siden først («Logg ut av Skjold?»). Utloggingen avslutter Skjold-økten i nettleseren og alle
+ * tjenestene som ble logget inn fra den (front- og back-channel).
+ */
+async function oidcLogout(req, env, url, iss) {
+  const reg = registerStub(env);
+  const q = req.method === "POST" ? new URLSearchParams(await req.text()) : url.searchParams;
+  const hintTok = q.get("id_token_hint") || "";
+  const hint = hintTok ? await jwtSjekk(env, hintTok, iss, { utlopt: true }) : null;
+  if (hintTok && !hint) return feilside("Utloggingen kom med et ugyldig id_token_hint. Gå tilbake til appen og prøv igjen.");
+  const klientId = (hint && hint.aud) || q.get("client_id") || "";
+  if (hint && q.get("client_id") && q.get("client_id") !== hint.aud) return feilside("client_id stemmer ikke med id_token_hint.");
+  const k = klientId ? (await (await intern(reg, "/oidc/klient-hent", { id: klientId })).json()).klient : null;
+  const retur = q.get("post_logout_redirect_uri") || "";
+  if (retur && (!k || !utloggingReturOk(k, retur))) return feilside("Adressen appen vil sende deg tilbake til etter utloggingen, er ikke registrert" + (k ? " for «" + k.navn + "»." : ". Send med client_id eller id_token_hint."));
+  const state = q.get("state") || "";
+  const epost = await bruker(req, env);
+  const tilbakeEllerSide = (front, tekst) => {
+    const videre = retur ? (() => { const u = new URL(retur); if (state) u.searchParams.set("state", state); return u.toString(); })() : "";
+    const rammer = [...new Set(front.map((f) => new URL(f).origin))];
+    const r = html(side("Logget ut", `<span class="m">SKJOLD</span><h1>Du er logget ut</h1><p>${esc(tekst)}</p>
+${front.map((f) => `<iframe src="${esc(f)}" title="Utlogging" style="display:none" width="0" height="0"></iframe>`).join("")}
+${videre ? `<a class="b" id="v" href="${esc(videre)}">Tilbake til ${esc(k ? k.navn : "appen")}</a><script>let n=${front.length};const g=()=>location.replace(document.getElementById('v').href);for(const f of document.querySelectorAll('iframe'))f.addEventListener('load',()=>{if(--n<=0)g();});setTimeout(g,n?3000:0);</script>`
+  : `<a class="b" href="/inn">Logg inn igjen</a>`}`), 200, {}, { rammer });
+    for (const c of SLETT_COOKIER) r.headers.append("set-cookie", c);
+    return r;
+  };
+  if (!epost) return tilbakeEllerSide([], "Du var ikke logget inn på Skjold i denne nettleseren.");
+  const oktSid = await lesOktSid(req, env, epost);
+  const csrf = await oktSign(env, "logout|" + epost + "|" + oktSid);
+  const hintStemmer = !!hint && hint.sub === (await oidcSub(env, epost));
+  if (req.method === "POST") {
+    const opphav = skjemaOpphav(req);
+    if ((opphav ? opphav !== url.origin : /^(cross-site|same-site)$/i.test(req.headers.get("sec-fetch-site") || "")) || !likTid(q.get("csrf") || "", csrf)) return feilside("Skjemaet var utløpt. Prøv igjen.", 403);
+  } else if (!hintStemmer) {
+    const skjult = [...q.entries()].filter(([n]) => n !== "csrf").map(([n, v]) => `<input type="hidden" name="${esc(n)}" value="${esc(v)}">`).join("");
+    return html(side("Logg ut av Skjold", `<span class="m">SKJOLD</span><h1>Logg ut av Skjold?</h1>
+<p>Du logges ut av Skjold Cloud i denne nettleseren${k ? ` og av «${esc(k.navn)}»` : ""}, og av tjenestene du logget inn i herfra.</p>
+<form method="post" action="/oauth/logout" class="r">${skjult}<input type="hidden" name="csrf" value="${esc(csrf)}"><a class="b" href="/konto/">Avbryt</a><button class="g">Logg ut</button></form>`));
+  }
+  let front = [];
+  if (oktSid) {
+    await intern(kontoStub(env, epost), "/okt/slett", { sid: oktSid });
+    OKT_CACHE.delete(epost + "|" + oktSid);
+    front = (await oidcUtlogging(env, iss, epost, [oktSid])).front;
+  }
+  await logg(env, "utlogget", epost, { ...kilde(req), tekst: "Logg ut av Skjold" + (k ? " (fra " + k.navn + ")" : "") });
+  return tilbakeEllerSide(front, "Du er logget ut av Skjold Cloud og tjenestene du logget inn i fra denne nettleseren.");
+}
+/**
+ * «Mine tjenester»: serverne du eier eller er med på, med én-klikks åpning. Har tjenesten meldt `initiate_login_uri`
+ * (OIDC Core 4, tredjeparts-startet innlogging), går lenken dit med `iss` og `target_link_uri`, og tjenesten logger deg inn
+ * stille med prompt=none. Ellers åpnes adressen, og «Logg inn med Skjold» går rett gjennom.
+ */
+async function mineTjenester(env, epost, iss) {
+  const reg = registerStub(env), naa = Math.floor(Date.now() / 1000);
+  const { servere } = await (await intern(reg, "/cloud/servere-for", { epost })).json();
+  const ut = [];
+  for (const srv of servere) {
+    const rolle = medlemmer(srv).find((x) => x.epost === epost)?.rolle || "member";
+    const lokal = (srv.urls?.local || []).find((u) => { try { return !/^172\.(1[7-9]|2\d|3[01])\./.test(new URL(u).hostname); } catch { return false; } }) || "";
+    const url = (srv.remote && srv.remote.enabled ? srv.remote.url : srv.urls?.remote) || lokal;
+    const k = srv.client_id ? (await (await intern(reg, "/oidc/klient-hent", { id: srv.client_id })).json()).klient : null;
+    let apne = url;
+    if (k && k.initiate_login_uri) {
+      const u = new URL(k.initiate_login_uri);
+      u.searchParams.set("iss", iss);
+      if (url) u.searchParams.set("target_link_uri", url);
+      apne = u.toString();
+    }
+    ut.push({ id: srv.id, navn: srv.name || SERVERTYPER[srv.kind]?.navn || srv.kind, kind: srv.kind, produkt: SERVERTYPER[srv.kind]?.navn || srv.kind,
+      url, apne, lokal, rolle, eier: rolle === "owner", sso: !!k, stille: !!(k && k.initiate_login_uri), utlogging: !!(k && (k.backchannel_logout_uri || k.frontchannel_logout_uri)),
+      pa_nett: !!srv.sist && naa - srv.sist < 900, sist: srv.sist || null });
+  }
+  ut.sort((a, b) => a.produkt.localeCompare(b.produkt, "nb") || a.navn.localeCompare(b.navn, "nb"));
+  return { tjenester: ut, utlogging: iss + "/oauth/logout" };
 }
 
 /** Registeret: nøkkelen, klientene, engangskodene og samtykkene. */
@@ -3871,11 +4040,13 @@ async function oidcRegister(st, sti, b) {
     return json({ data: d });
   }
   const sk = "oidc-samtykke:" + String(b.epost || "") + "|" + String(b.klient || "");
-  if (sti === "/oidc/samtykke") { const v = await st.get(sk); return json({ ja: !!v, scopes: v ? v.scopes || [] : [] }); }
+  // «oav:» husker at brukeren selv fjernet tilgangen, så den ikke gis av seg selv igjen (én innlogging for alt)
+  if (sti === "/oidc/samtykke") { const v = await st.get(sk); return json({ ja: !!v, scopes: v ? v.scopes || [] : [], avslatt: !v && !!(await st.get("oav:" + sk.slice(14))) }); }
   if (sti === "/oidc/samtykke-sett") {
-    if (b.ja) await st.put(sk, { epost: b.epost, klient: b.klient, scopes: b.scopes || [], t: naa });
+    if (b.ja) { await st.put(sk, { epost: b.epost, klient: b.klient, scopes: b.scopes || [], t: naa, ...(b.auto ? { auto: true } : {}) }); if (!b.auto) await st.delete("oav:" + sk.slice(14)); }
     else {   // «Fjern tilgang»: også innloggingene som kan godkjenne (refresh_tokens) forsvinner
       await st.delete(sk);
+      if (b.avslatt !== false) await st.put("oav:" + sk.slice(14), naa);
       for (const fid of (await st.get("ofu:" + b.epost + "|" + b.klient)) || []) await rtSlett(st, fid);
     }
     return json({ ok: true });
@@ -3917,6 +4088,32 @@ async function oidcRegister(st, sti, b) {
   if (sti === "/oidc/rt-trekk") {
     const fid = await st.get("or:" + String(b.hash || "")), fam = fid ? await st.get("of:" + fid) : null;
     if (fam && fam.klient === b.klient) await rtSlett(st, fid);
+    return json({ ok: true });
+  }
+  // Én innlogging for alt: hvilke apper hver Skjold-økt har logget inn i (for front- og back-channel-utlogging)
+  if (sti === "/oidc/innlogging-ny") {
+    const k = "ol:" + b.epost + "|" + b.okt, l = ((await st.get(k)) || []).filter((x) => x.klient !== b.klient);
+    l.push({ klient: b.klient, sid: b.sid, t: naa });
+    await st.put(k, l.slice(-30));
+    return json({ ok: true });
+  }
+  if (sti === "/oidc/innlogginger-ut") {   // {epost, okter: [sid]} eller {epost, alle: true} → oppføringene med appenes utloggingsadresser, og glemmer dem
+    const nokler = b.alle ? [...(await st.list({ prefix: "ol:" + String(b.epost || "") + "|" })).keys()] : (b.okter || []).map((x) => "ol:" + b.epost + "|" + x);
+    const ut = [];
+    for (const n of nokler.slice(0, 60)) {
+      for (const x of (await st.get(n)) || []) {
+        const kl = await st.get("oc:" + x.klient);
+        if (kl) ut.push({ klient: x.klient, sid: x.sid, navn: kl.navn, back: kl.backchannel_logout_uri || "", front: kl.frontchannel_logout_uri || "" });
+      }
+      await st.delete(n);
+    }
+    return json({ innlogginger: ut });
+  }
+  if (sti === "/oidc/rt-slett-okt") {   // innloggingene i appene (skjold.godkjenn) som kom fra én Skjold-økt
+    for (const [, l] of await st.list({ prefix: "ofu:" + String(b.epost || "") + "|" })) for (const fid of l) {
+      const fam = await st.get("of:" + fid);
+      if (fam && fam.sid && fam.sid === b.sid) await rtSlett(st, fid);
+    }
     return json({ ok: true });
   }
   if (sti === "/oidc/rt-slett-konto") {   // «Logg ut overalt»
@@ -3990,7 +4187,44 @@ function serverInfo(b) {
   const fjernValg = { av: r.enabled === false, navn: r.name ? String(r.name).toLowerCase().trim().slice(0, 30) : "", sti };
   const bolig = lesBolig(b);
   if (bolig && bolig.feil) return bolig;
-  return { kind, name, version, urls: { remote, local }, redirect_uris: redirects, port, upstream, fjernValg, ...(bolig ? { bolig } : {}) };
+  // Én innlogging for alt: utlogging og «Åpne» fra Mine tjenester (valgfritt, se README «Én innlogging for alt»)
+  const oidcValg = lesOidcValg(b.oidc);
+  if (oidcValg.feil) return oidcValg;
+  return { kind, name, version, urls: { remote, local }, redirect_uris: redirects, port, upstream, fjernValg, ...(bolig ? { bolig } : {}), ...(oidcValg.valg ? { oidcValg: oidcValg.valg } : {}) };
+}
+/** Adresse for utlogging eller innlogging fra Cloud: https, eller http til en lokal adresse. Ikke egne app-skjemaer. */
+function gyldigTjenesteUri(u) {
+  let x;
+  try { x = new URL(String(u || "")); } catch { return false; }
+  return /^https?:$/.test(x.protocol) && gyldigRedirect(x.toString());
+}
+/**
+ * OIDC-valgene en tjeneste kan melde (server: `oidc: {…}` i pair/start, pair/auto og hjerteslaget; apper: feltene øverst):
+ * backchannel_logout_uri, frontchannel_logout_uri, post_logout_redirect_uris (høyst 5) og initiate_login_uri.
+ * → {valg} (bare feltene som var med; tom streng fjerner), {} uten noe, eller {feil}.
+ */
+function lesOidcValg(x) {
+  if (!x || typeof x !== "object") return {};
+  const valg = {};
+  for (const f of ["backchannel_logout_uri", "frontchannel_logout_uri", "initiate_login_uri"]) {
+    if (x[f] === undefined || x[f] === null) continue;
+    const v = String(x[f]).trim();
+    if (v && (v.length > 500 || !gyldigTjenesteUri(v))) return { feil: "ugyldig " + f + " (https, eller http til en lokal adresse)" };
+    valg[f] = v;
+  }
+  if (x.post_logout_redirect_uris !== undefined && x.post_logout_redirect_uris !== null) {
+    const l = (Array.isArray(x.post_logout_redirect_uris) ? x.post_logout_redirect_uris : [x.post_logout_redirect_uris]).map((v) => String(v).trim()).filter(Boolean);
+    if (l.length > 5 || l.some((v) => v.length > 500 || !gyldigTjenesteUri(v))) return { feil: "ugyldig post_logout_redirect_uris (høyst 5, https eller lokal http)" };
+    valg.post_logout_redirect_uris = l;
+  }
+  return Object.keys(valg).length ? { valg } : {};
+}
+/** Legg OIDC-valgene inn i klienten (tom streng fjerner et felt). */
+function medOidcValg(k, valg) {
+  if (!valg) return k;
+  const ny = { ...k };
+  for (const [f, v] of Object.entries(valg)) { if (v === "" || (Array.isArray(v) && !v.length)) delete ny[f]; else ny[f] = v; }
+  return ny;
 }
 /** Boligen en Skjold Stack står i (Stack per bolig): `bolig: {navn, nett: ["192.168.1.0/24"]}`. null når den ikke er med. */
 function lesBolig(b) {
@@ -4200,7 +4434,7 @@ async function cloudApi(req, env, url) {
       }
       await intern(reg, "/cloud/server-lagre", { server: ny });
       const k = (await (await intern(reg, "/oidc/klient-hent", { id: srv.client_id })).json()).klient;
-      if (k && info.redirect_uris.length) await intern(reg, "/oidc/klient-lagre", { klient: { ...k, navn: info.name, redirects: info.redirect_uris } });
+      if (k && (info.redirect_uris.length || info.oidcValg)) await intern(reg, "/oidc/klient-lagre", { klient: medOidcValg({ ...k, navn: info.name, redirects: info.redirect_uris.length ? info.redirect_uris : k.redirects }, info.oidcValg) });
       await alleFliser(env, ny);
       return svar({ ok: true, server_id: srv.id, ...(ny.bolig ? { bolig: { id: ny.bolig.id, navn: boligNavn(ny) } } : {}) });
     }
@@ -4342,8 +4576,8 @@ async function kobleServer(env, reg, iss, epost, d, valg = {}, tidligere = null)
     // Adressen til den flyttede tunnelen må stå blant redirect-URI-ene, ellers virker ikke «Logg inn med Skjold» der.
     if (flyttet && !d.redirect_uris.includes(callback(srv.remote.url))) d = { ...d, redirect_uris: [callback(srv.remote.url), ...d.redirect_uris].slice(0, 10) };
     const client_secret = "skh_" + tilfeldig(40, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
-    const klient = { id: "skjold_" + tilfeldig(16, "abcdefghijklmnopqrstuvwxyz0123456789"), navn: d.name, eier: epost, redirects: d.redirect_uris,
-      hemmelighet: await sha256hex(client_secret), opprettet: naa, server: srv.id };
+    const klient = medOidcValg({ id: "skjold_" + tilfeldig(16, "abcdefghijklmnopqrstuvwxyz0123456789"), navn: d.name, eier: epost, redirects: d.redirect_uris,
+      hemmelighet: await sha256hex(client_secret), opprettet: naa, server: srv.id }, d.oidcValg);
     await intern(reg, "/oidc/klient-lagre", { klient });
     await intern(reg, "/oidc/samtykke-sett", { epost, klient: klient.id, ja: true, scopes: ["openid", "profile", "email"] });
     srv.client_id = klient.id;
@@ -4447,6 +4681,10 @@ async function cloudRegister(st, sti, b) {
   }
   if (sti === "/cloud/server-instans") return json({ server: [...(await st.list({ prefix: "sv:" })).values()].find((x) => x.eier === b.eier && x.instans && x.instans === b.instans && x.kind === b.kind) || null });
   if (sti === "/cloud/servere") return json({ servere: [...(await st.list({ prefix: "sv:" })).values()].filter((x) => x.eier === b.eier).sort((a, x) => a.laget - x.laget) });
+  if (sti === "/cloud/servere-for") {   // serverne kontoen eier eller er medlem av
+    const e = String(b.epost || "").toLowerCase();
+    return json({ servere: [...(await st.list({ prefix: "sv:" })).values()].filter((x) => x.eier === e || (x.medlemmer || []).some((m) => m.epost === e)).sort((a, x) => a.laget - x.laget) });
+  }
   if (sti === "/cloud/server-hent") return json({ server: (await st.get("sv:" + String(b.id || ""))) || null });
   if (sti === "/cloud/server-lagre") { await st.put("sv:" + b.server.id, b.server); return json({ ok: true }); }
   if (sti === "/cloud/server-slett") { await st.delete("sv:" + b.id); return json({ ok: true }); }
