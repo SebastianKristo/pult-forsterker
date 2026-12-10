@@ -16,6 +16,7 @@ import { Personer } from './personer';
 import { PassordKort } from './passord';
 import { FamilieKort, FamilieSide, hentFamilie, type Familie } from './familie';
 import { MineTjenester } from './tjenester';
+import { VarslerSide } from './varsler';
 import { StatusSide } from './status';
 
 interface Meg { epost: string; valhalla: boolean; eier: boolean; tofa: boolean; tofaOk: boolean; vedlikehold?: Vedlikehold | null; kunngjoring?: Kunngjoring | null; som?: { admin: string; utloper: number } }
@@ -271,7 +272,7 @@ function App() {
   const MENY: [string, [string, string, string][]][] = [
     ['Konto', [['hjem', 'Oversikt', 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z'], ['info', 'Personlig info', IK.person], ['sikkerhet', 'Sikkerhet', IK.skjold]]],
     ['Deling', [['personer', 'Personer', IK.personer], ['familie', 'Familie', IK.familie], ['deling', 'Hjem', IK.hjem]]],
-    ['Tjenester', [['tjenester', 'Mine tjenester', IK.server], ['status', 'Status', 'M3 12h4l3-8 4 16 3-8h4'], ['cloud', 'Skjold Cloud', IK.sky], ['apper', 'Tilkoblede apper', IK.apper], ['google', 'Google Kalender', IK.kalender]]],
+    ['Tjenester', [['tjenester', 'Mine tjenester', IK.server], ['status', 'Status', 'M3 12h4l3-8 4 16 3-8h4'], ['varsler', 'Varsler', IK.bjelle], ['cloud', 'Skjold Cloud', IK.sky], ['apper', 'Tilkoblede apper', IK.apper], ['google', 'Google Kalender', IK.kalender]]],
     ['', [['data', 'Data og personvern', IK.data], ...(meg.eier && !meg.som ? [['post', 'Send e-post', IK.post] as [string, string, string]] : [])]],
   ];
   const aktiv = side === 'inviter' ? 'personer' : side;
@@ -328,6 +329,7 @@ function App() {
   else if (side === 'apper') innhold = <Apper />;
   else if (side === 'tjenester') innhold = <MineTjenester />;
   else if (side === 'status') innhold = <StatusSide />;
+  else if (side === 'varsler') innhold = <VarslerSide />;
   else if (side === 'google') innhold = <GoogleKalender />;
   else if (side === 'personer' || side === 'inviter') innhold = <Personer start={side === 'inviter'} />;
   else if (side === 'post' && meg.eier) innhold = <SendEpost />;

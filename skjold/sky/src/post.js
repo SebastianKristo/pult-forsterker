@@ -538,6 +538,28 @@ export const MALER = {
       bunn: ["Har du ikke laget en Skjold-konto? Da kan du se bort fra denne e-posten.", BUNN_KONTO] });
     return { emne: "Bekreft e-postadressen din for Skjold", ...r };
   },
+  /**
+   * Sammendrag fra varslingssenteret (høyst hver 6. time, kritiske etter en time):
+   * {varsler: [{nivå, tittel, tekst?, tjeneste?, t (sekunder)}], lenke, antall?}. Viser de 20 nyeste.
+   */
+  varsler(d) {
+    const alle = Array.isArray(d.varsler) ? d.varsler : [];
+    const antall = Math.max(Number(d.antall) || 0, alle.length);
+    const NIVA = { kritisk: "Kritisk", advarsel: "Advarsel", info: "Info" };
+    const kritiske = alle.filter((v) => v.nivå === "kritisk").length;
+    const linje = (v) => `${NIVA[v.nivå] || "Info"} · ${utenLinjeskift(v.tjeneste).slice(0, 40) || "Skjold"} · ${fmtTid((v.t || 0) * 1000)}: ${utenLinjeskift(v.tittel).slice(0, 120)}${v.tekst ? " – " + utenLinjeskift(v.tekst).slice(0, 300) : ""}`;
+    const tittel = antall === 1 ? "1 nytt varsel" : `${antall} nye varsler`;
+    const r = ramme({
+      merkelapp: "Skjold Cloud · varsler",
+      tittel,
+      forhånd: kritiske ? `${kritiske} kritisk${kritiske === 1 ? "" : "e"}: ${utenLinjeskift(alle.find((v) => v.nivå === "kritisk").tittel).slice(0, 80)}` : utenLinjeskift(alle[0]?.tittel || tittel),
+      avsnitt: [`Siden forrige sammendrag har tjenestene dine sendt ${antall === 1 ? "ett varsel" : antall + " varsler"}${antall > 20 ? " (de 20 nyeste står her)" : ""}.`, ...alle.slice(0, 20).map(linje)],
+      knapp: { tekst: "Se alle varslene", url: d.lenke },
+      notis: "Du får høyst ett sammendrag hver 6. time, og kritiske varsler etter en time. Push og stille timer stiller du inn under Varsler på kontosiden.",
+      bunn: ["Du får denne e-posten fordi e-postsammendrag er på for Skjold-kontoen din. Slå det av under Varsler på kontosiden.", BUNN_KONTO],
+    });
+    return { emne: kritiske ? `Skjold: ${tittel} (${kritiske} kritisk${kritiske === 1 ? "" : "e"})` : `Skjold: ${tittel}`, ...r };
+  },
   /** Kalenderinvitasjon, endring, avlysning eller påminnelse fra Skjold Kalender / Skjoldlab (se kalenderMal). */
   kalender: kalenderMal,
   /** Vanlig brev fra «Send e-post»: {emne, tekst, fraNavn?} – teksten vises som avsnitt. */

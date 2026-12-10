@@ -451,6 +451,63 @@ sist, alder, tilstand: "oppe"|"nede"|"stille", overvaket, intervall, tunnel: {ve
 disk: [{navn, brukt, total, andel}], backup_sist, backup_alder}]}], oppsummering: {servere, oppe, nede, stille, tunnelFeil,
 diskFull}, t}`. Varsel når en server har vært borte i over 10 minutter eller tunnelen feiler: se «Varslingssenter».
 
+### Varslingssenter
+
+Tjenestene sender varsler til Skjold Cloud, og Cloud leverer dem til brukerne: i konto-appen (`/konto/?side=varsler`), som
+**Web Push** til enhetene (konto-appen er en PWA med `public/konto-sw.js`), som **e-postsammendrag** via Skjold Post og
+valgfritt til en **Homey- eller webhook-adresse**. Statussjekken (cron) bruker det samme: en server som har vært borte i over
+10 minutter gir et kritisk varsel, en tunnel som feiler to ganger på rad gir en advarsel, og begge gir et info-varsel når de er
+tilbake. Statusvarslene går bare til eieren av serveren.
+
+**API for servere:** `POST /api/cloud/servers/<id>/varsel` med Basic `server_id:server_secret` (id-en i stien må høre til
+nøkkelen):
+
+```json
+{ "nivå": "advarsel", "tittel": "Disken er nesten full", "tekst": "Bilder: 92 % brukt.",
+  "lenke": "https://bilder.eksempel.no/innstillinger", "til": "konto" }
+```
+
+- `nivå` (eller `nivaa`): `info` (standard), `advarsel` eller `kritisk`.
+- `tittel`: påkrevd, høyst 120 tegn. `tekst`: valgfri, høyst 500 tegn.
+- `lenke`: valgfri, må peke på en av adressene serveren har meldt inn (som for e-post fra servere).
+- `til`: `"konto"` (standard, bare eieren), `"medlemmer"` (eieren og alle som er med på serveren) eller en liste med
+  e-postadresser (bare de som er med på serveren får varselet; ingen treff gir 400).
+- Svar `202 {ok: true, levert: {mottakere, push, webhook, epost}}`. Feil: 400 (ugyldig), 401 (feil nøkkel), 403 (sperret
+  konto), **429** over 30 varsler i timen eller 200 i døgnet per server.
+
+**Levering per mottaker** (innstillingene i konto-appen):
+
+| Innstilling | Standard | Virkning |
+|---|---|---|
+| `nivaa` | `info` | Varsler under dette nivået lagres ikke og leveres ikke. |
+| `tjenester` | alle på | `{<server-id eller kind>: false}` demper en tjeneste helt (også statusvarslene for den serveren). |
+| `push` | på | Web Push til alle enhetene som har slått det på (høyst 10 per konto). Push-tjenesten svarer 404/410: enheten fjernes. |
+| `stille` | av | `{fra: "22:00", til: "07:00"}` i tidssonen `tz` (standard Europe/Oslo): ingen push eller webhook, bortsett fra kritiske. Varslet lagres likevel. |
+| `epost` | `sammendrag` | Advarsler og kritiske varsler som fortsatt er uleste, samles i én e-post: høyst hver 6. time, kritiske etter en time, og tidligst et kvarter etter det første varselet. `av` slår det av. |
+| `webhook` | ingen | `{url, type: "homey"|"json"}`, offentlig https-adresse. `homey`: tittelen legges til som `?tag=` (Homey-flyt med Webhook-utløser). Begge får JSON `{nivå, tittel, tekst, lenke, tjeneste, server, t}`. Tidsgrense 4 sekunder. |
+
+Hver konto har de siste 100 varslene. Konto-appen (innlogget, samme CSRF-vern som resten av `/api/hjem`):
+
+- `GET /api/hjem/konto/varsler` → `{varsler: [{id, nivå, tittel, tekst, lenke, tjeneste, kind, server, serverNavn, t, lest}],
+  ulest, innstillinger, abonnementer: [{id, navn, laget, vert}], push: {mulig, offentligNokkel}}`
+- `POST /api/hjem/konto/varsler/les` `{ider: […]}` eller `{alle: true}`; `DELETE /api/hjem/konto/varsler[/<id>]`
+- `PUT /api/hjem/konto/varsler/innstillinger` (felt som i tabellen; bare de som sendes, endres)
+- `POST /api/hjem/konto/varsler/push` `{endpoint, keys: {p256dh, auth}, navn?}` (fra `PushSubscription.toJSON()`) og
+  `DELETE /api/hjem/konto/varsler/push` `{id}` eller `{endpoint}`
+- `POST /api/hjem/konto/varsler/test` – testvarsel til deg selv (høyst 10 i timen)
+
+**Web Push (VAPID).** Lag nøklene én gang og legg dem inn som hemmeligheter. Uten dem virker alt annet, men push er av:
+
+```bash
+npx web-push generate-vapid-keys --json          # publicKey og privateKey (base64url)
+npx wrangler secret put VAPID_PUBLIC_KEY          # publicKey (65 byte, base64url)
+npx wrangler secret put VAPID_PRIVATE_KEY         # privateKey (32 byte, base64url)
+npx wrangler secret put VAPID_SUBJECT             # valgfri: mailto:… eller https://…, standard https://skjold-lab.com
+```
+
+Bytter du nøklene, må alle slå på push på nytt. På iPhone og iPad virker push bare når konto-siden er lagt til på
+Hjem-skjermen (`public/konto.webmanifest`). E-postsammendraget krever Skjold Post (se under).
+
 ### Google Kalender med ett klikk (Google-megler)
 
 En koblet server (Skjoldlab og Skjold Kalender) kan koble brukerne sine til Google Kalender uten at eieren av serveren

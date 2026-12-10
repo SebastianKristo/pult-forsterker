@@ -8,6 +8,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { connect } from "cloudflare:sockets";
 import * as post from "./post.js";
+import * as webpush from "./webpush.js";
 
 const KODE_TEGN = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // uten I, O, 0, 1
 const KODE_TTL_MS = 10 * 60 * 1000;
@@ -313,6 +314,8 @@ export default {
 async function cronRunde(env, ev) {
   const naa = Math.floor(((ev && ev.scheduledTime) || Date.now()) / 1000);
   const r = await statusRunde(env, naa);
+  r.varsler = await statusVarsler(env, r.endringer);
+  r.sammendrag = await varselSammendrag(env, naa);
   return r;
 }
 const hoved = {
@@ -926,6 +929,7 @@ async function kontoApi(req, env, epost, url, okt) {
   if (del === "/apper" || del.startsWith("/apper/")) return apperApi(req, env, epost, del, b);
   if (del === "/mine-tjenester" && m === "GET") return json(await mineTjenester(env, epost, utsteder(env, url)));
   if (del === "/status" && m === "GET") return json(await statusApi(env, epost));
+  if (del === "/varsler" || del.startsWith("/varsler/")) return varslerApi(req, env, epost, del, b);
   if (del === "/google" || del.startsWith("/google/")) return googleKontoApi(req, env, epost, del, b, url);
   if (del === "/servere" || del.startsWith("/servere/")) return servereApi(req, env, epost, del, b);
   if (del === "/personer" || del.startsWith("/personer/")) return personerApi(req, env, epost, del, b, url);
@@ -2030,6 +2034,7 @@ export class Konto extends DurableObject {
     if (sti.startsWith("/i/konto/")) return this.konto(sti.slice(8), b);
     if (sti.startsWith("/i/okt/")) return this.okt(sti.slice(6), b);
     if (sti.startsWith("/i/nettleser/")) return this.nettleser(sti.slice(12), b);
+    if (sti.startsWith("/i/varsel/")) return this.varsel(sti.slice(9), b);
     // «Uten hjem»: kontoens eget, skjulte sted. Første forslag blir id-en; senere kall får den lagrede.
     if (sti === "/i/eget") {
       const har = await this.ctx.storage.get("egetSted");
@@ -4542,6 +4547,8 @@ async function cloudApi(req, env, url) {
   if (gm) return googleApi(req, env, url, gm[1], gm[2]);
   const nabo = /^\/api\/cloud\/servers\/(srv_[a-z0-9]+)\/(naboer|tjenestetoken|boliger)$/.exec(p);
   if (nabo) return naboApi(req, env, iss, nabo[1], nabo[2], url);
+  const vs = /^\/api\/cloud\/servers\/(srv_[a-z0-9]+)\/varsel$/.exec(p);
+  if (vs) return varselFraServer(req, env, reg, vs[1], svar);
   if (p === "/api/cloud/epost/del") return postDel(req, env, url, reg, svar);
   if (p === "/api/cloud/epost/tilbakestill") return postTilbakestill(req, env, reg, svar);
   if (p === "/api/cloud/epost/kalender") return postKalender(req, env, reg, svar);
@@ -4876,6 +4883,10 @@ async function cloudRegister(st, sti, b) {
   }
   if (sti === "/cloud/server-hent") return json({ server: (await st.get("sv:" + String(b.id || ""))) || null });
   if (sti === "/cloud/server-lagre") { await st.put("sv:" + b.server.id, b.server); return json({ ok: true }); }
+  // Kontoer med varsler som venter på e-postsammendraget
+  if (sti === "/cloud/varsel-post") { await st.put("vp:" + b.epost, (await st.get("vp:" + b.epost)) || naa); return json({ ok: true }); }
+  if (sti === "/cloud/varsel-post-liste") return json({ kontoer: [...(await st.list({ prefix: "vp:", limit: 500 })).keys()].map((k) => k.slice(3)) });
+  if (sti === "/cloud/varsel-post-ferdig") { await st.delete("vp:" + b.epost); return json({ ok: true }); }
   if (sti === "/cloud/server-slett") { await st.delete(["sv:" + b.id, "ts:" + b.id]); return json({ ok: true }); }
   // Statussiden: tunnelsjekken og varselstatusen fra cron, per server
   if (sti === "/cloud/status-hent") {
@@ -5261,6 +5272,303 @@ async function statusRunde(env, naa = Math.floor(Date.now() / 1000)) {
     if (JSON.stringify(ny) !== JSON.stringify(gml)) await intern(reg, "/cloud/status-sett", { id: srv.id, status: ny });
   }
   return { sjekket: sjekkes.length, endringer };
+}
+
+// ---------- Varslingssenteret ----------
+// Tjenestene (Basic server_id:server_secret) sender varsler med POST /api/cloud/servers/<id>/varsel. Cloud lagrer dem i
+// kontoen (Konto-objektet, «varsler»), og leverer etter innstillingene til hver mottaker: Web Push til konto-appen (PWA),
+// et e-postsammendrag via Skjold Post (høyst hver 6. time, kritiske etter en time) og valgfritt en Homey- eller
+// webhook-adresse. Statussjekken (cron) sender også varsler når en server går ned eller tunnelen svikter.
+const VARSEL_NIVAA = { info: 0, advarsel: 1, kritisk: 2 };
+const VARSEL_MAKS = 100;                 // lagrede varsler per konto (de eldste går ut)
+const VARSEL_PER_TIME = 30;              // per server
+const VARSEL_PER_DOGN = 200;             // per server
+const VARSEL_TEST_PER_TIME = 10;         // «Send et testvarsel» per konto
+const VARSEL_MOTTAKERE = 50;
+const PUSH_ABO_MAKS = 10;                // enheter med push per konto
+const SAMMENDRAG_SEK = 6 * 3600, SAMMENDRAG_KRITISK_SEK = 3600, SAMMENDRAG_SAMLE_SEK = 15 * 60;
+const WEBHOOK_TIMEOUT_MS = 4000;
+const VARSEL_VALG = { nivaa: "info", epost: "sammendrag", push: true, stille: null, tz: "Europe/Oslo", tjenester: {}, webhook: null };
+const KLOKKE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** Er klokka (i tidssonen til brukeren) innenfor de stille timene? «22:00–07:00» går over midnatt. */
+export function iStilleTid(valg, ms = Date.now()) {
+  const s = valg && valg.stille;
+  if (!s || !KLOKKE.test(s.fra || "") || !KLOKKE.test(s.til || "") || s.fra === s.til) return false;
+  let hm;
+  try { hm = new Intl.DateTimeFormat("en-GB", { timeZone: valg.tz || "Europe/Oslo", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(ms)); }
+  catch { hm = new Date(ms).toISOString().slice(11, 16); }
+  return s.fra < s.til ? hm >= s.fra && hm < s.til : hm >= s.fra || hm < s.til;
+}
+/** Nye innstillinger fra PUT …/varsler/innstillinger, flettet med de gamle. → {valg} eller {feil} */
+function lesVarselValg(b, gml) {
+  const v = { ...VARSEL_VALG, ...(gml || {}) };
+  if (b.nivaa !== undefined || b.nivå !== undefined) {
+    const n = String(b.nivaa ?? b.nivå);
+    if (!(n in VARSEL_NIVAA)) return { feil: "nivå må være info, advarsel eller kritisk" };
+    v.nivaa = n;
+  }
+  if (b.epost !== undefined) {
+    if (!["sammendrag", "av"].includes(b.epost)) return { feil: "epost må være sammendrag eller av" };
+    v.epost = b.epost;
+  }
+  if (b.push !== undefined) v.push = !!b.push;
+  if (b.stille !== undefined) {
+    if (b.stille === null || b.stille === false) v.stille = null;
+    else if (b.stille && KLOKKE.test(String(b.stille.fra)) && KLOKKE.test(String(b.stille.til)) && b.stille.fra !== b.stille.til) v.stille = { fra: b.stille.fra, til: b.stille.til };
+    else return { feil: "stille må være {fra: \"TT:MM\", til: \"TT:MM\"} eller null" };
+  }
+  if (b.tz !== undefined) {
+    try { new Intl.DateTimeFormat("en", { timeZone: String(b.tz) }); v.tz = String(b.tz).slice(0, 60); } catch { return { feil: "ukjent tidssone" }; }
+  }
+  if (b.tjenester !== undefined) {
+    if (!b.tjenester || typeof b.tjenester !== "object" || Array.isArray(b.tjenester)) return { feil: "tjenester må være et objekt" };
+    const t = { ...(v.tjenester || {}) };
+    for (const [k, på] of Object.entries(b.tjenester).slice(0, 100)) {
+      if (!/^[a-z0-9_-]{2,40}$/.test(k)) return { feil: "ugyldig tjeneste: " + k.slice(0, 40) };
+      if (på === false) t[k] = false; else delete t[k];
+    }
+    v.tjenester = t;
+  }
+  if (b.webhook !== undefined) {
+    if (!b.webhook || !b.webhook.url) v.webhook = null;
+    else {
+      const url = String(b.webhook.url).trim(), type = b.webhook.type === "homey" ? "homey" : "json";
+      if (url.length > 500 || !offentligHttps(url)) return { feil: "webhooken må være en offentlig https-adresse" };
+      v.webhook = { url, type };
+    }
+  }
+  return { valg: v };
+}
+/** Skal mottakeren ha varselet i det hele tatt (nivå og tjenester)? */
+const varselSlippes = (valg, v) => VARSEL_NIVAA[v.nivå] >= VARSEL_NIVAA[valg.nivaa || "info"]
+  && (valg.tjenester || {})[v.server] !== false && (valg.tjenester || {})[v.kind] !== false;
+
+// Varslene i kontoen. Stier under /i/varsel/.
+Konto.prototype.varsel = async function (sti, b) {
+  const st = this.ctx.storage;
+  const varsler = (await st.get("varsler")) || [];
+  const valg = { ...VARSEL_VALG, ...((await st.get("varselValg")) || {}) };
+  const abo = (await st.get("pushAbo")) || [];
+  if (sti === "/ny") {
+    const v = b.varsel, naa = Number(b.naa) || Date.now();
+    if (!varselSlippes(valg, v)) return json({ lagret: false });
+    const ny = { ...v, id: "vs_" + tilfeldig(16, "abcdefghijklmnopqrstuvwxyz0123456789"), lest: false };
+    varsler.unshift(ny);
+    await st.put("varsler", varsler.slice(0, VARSEL_MAKS));
+    const stille = v.nivå !== "kritisk" && iStilleTid(valg, naa);
+    let epost = false;
+    if (valg.epost === "sammendrag" && VARSEL_NIVAA[v.nivå] >= VARSEL_NIVAA.advarsel) {
+      const ko = (await st.get("varselPost")) || { sist: 0, ko: [] };
+      ko.ko = [...ko.ko, ny.id].slice(-VARSEL_MAKS);
+      await st.put("varselPost", ko);
+      epost = true;
+    }
+    return json({ lagret: true, varsel: ny, push: valg.push && !stille ? abo : [], webhook: !stille ? valg.webhook : null, epost });
+  }
+  if (sti === "/liste") {
+    return json({ varsler, ulest: varsler.filter((x) => !x.lest).length, innstillinger: valg,
+      abonnementer: abo.map((a) => ({ id: a.id, navn: a.navn, laget: a.laget, vert: new URL(a.endpoint).host })) });
+  }
+  if (sti === "/les") {
+    const ider = new Set(Array.isArray(b.ider) ? b.ider.map(String) : []);
+    for (const x of varsler) if (b.alle || ider.has(x.id)) x.lest = true;
+    await st.put("varsler", varsler);
+    return json({ ok: true, ulest: varsler.filter((x) => !x.lest).length });
+  }
+  if (sti === "/slett") {
+    const igjen = b.alle ? [] : varsler.filter((x) => x.id !== b.id);
+    if (!b.alle && igjen.length === varsler.length) return feil(404, "finner ikke varselet");
+    await st.put("varsler", igjen);
+    return json({ ok: true });
+  }
+  if (sti === "/valg") return json({ valg });
+  if (sti === "/valg-sett") { await st.put("varselValg", b.valg); return json({ valg: b.valg }); }
+  if (sti === "/abo-ny") {
+    const igjen = abo.filter((a) => a.endpoint !== b.abo.endpoint);
+    const ny = { id: "pa_" + tilfeldig(12, "abcdefghijklmnopqrstuvwxyz0123456789"), endpoint: b.abo.endpoint, keys: b.abo.keys, navn: b.abo.navn || "", laget: Math.floor(Date.now() / 1000) };
+    await st.put("pushAbo", [ny, ...igjen].slice(0, PUSH_ABO_MAKS));
+    return json({ ok: true, id: ny.id });
+  }
+  if (sti === "/abo-slett") {
+    const igjen = abo.filter((a) => !(b.id && a.id === b.id) && !(b.endpoint && a.endpoint === b.endpoint) && !(Array.isArray(b.ider) && b.ider.includes(a.id)));
+    await st.put("pushAbo", igjen);
+    return json({ ok: true, fjernet: abo.length - igjen.length });
+  }
+  if (sti === "/abo") return json({ abo });
+  // E-postsammendraget: varslene som venter, når det er på tide. Leste varsler sendes ikke på e-post.
+  if (sti === "/postko-hent") {
+    const naa = Number(b.naa) || Math.floor(Date.now() / 1000);
+    const ko = (await st.get("varselPost")) || { sist: 0, ko: [] };
+    const ider = new Set(ko.ko);
+    const venter = varsler.filter((x) => ider.has(x.id) && !x.lest);
+    if (!venter.length || valg.epost !== "sammendrag") {
+      await st.put("varselPost", { sist: ko.sist, ko: [] });
+      return json({ tom: true, varsler: [] });
+    }
+    const eldste = Math.min(...venter.map((x) => x.t));
+    const kritisk = venter.some((x) => x.nivå === "kritisk");
+    const tid = naa - eldste >= SAMMENDRAG_SAMLE_SEK && (naa - ko.sist >= SAMMENDRAG_SEK || (kritisk && naa - ko.sist >= SAMMENDRAG_KRITISK_SEK));
+    if (!tid) return json({ tom: false, varsler: [] });
+    await st.put("varselPost", { sist: naa, ko: [] });
+    return json({ tom: true, varsler: venter.reverse(), navn: ((await st.get("profil")) || {}).navn || "" });
+  }
+  return feil(404, "finnes ikke");
+};
+
+/** Webhook: Homey (tag = tittelen i adressen) eller JSON til en vilkårlig offentlig https-adresse. */
+async function sendWebhook(wh, v) {
+  try {
+    let url = wh.url;
+    const kropp = { nivå: v.nivå, tittel: v.tittel, tekst: v.tekst || "", lenke: v.lenke || "", tjeneste: v.tjeneste, server: v.serverNavn || "", t: v.t };
+    if (wh.type === "homey") { const u = new URL(url); u.searchParams.set("tag", (v.nivå === "kritisk" ? "Kritisk: " : "") + v.tittel); url = u.toString(); }
+    const r = await fetch(url, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
+      headers: { "content-type": "application/json", "user-agent": "Skjold-Cloud-varsel/1" }, body: JSON.stringify(kropp) });
+    r.body?.cancel?.();
+    return r.status >= 200 && r.status < 300;
+  } catch { return false; }
+}
+/**
+ * Lever ett varsel til mottakerne: lagre i kontoen, push til enhetene, webhook og kø for e-postsammendraget.
+ * v = {nivå, tittel, tekst, lenke, tjeneste, kind, server, serverNavn, t}. → {mottakere, push, webhook, epost}
+ */
+async function leverVarsel(env, v, mottakere) {
+  const reg = registerStub(env), ut = { mottakere: 0, push: 0, webhook: 0, epost: 0 };
+  const pushKlar = webpush.vapidKlar(env);
+  await Promise.all([...new Set(mottakere)].slice(0, VARSEL_MOTTAKERE).map(async (epost) => {
+    const k = kontoStub(env, epost);
+    const r = await (await intern(k, "/varsel/ny", { varsel: v })).json();
+    if (!r.lagret) return;
+    ut.mottakere++;
+    const innhold = { id: r.varsel.id, nivå: v.nivå, tittel: v.tittel, tekst: v.tekst || "", lenke: v.lenke || "", tjeneste: v.tjeneste, tag: v.server || "skjold" };
+    const borte = [];
+    if (pushKlar) {
+      await Promise.all((r.push || []).map(async (a) => {
+        const p = await webpush.sendPush(env, a, innhold, { haster: v.nivå === "kritisk" ? "high" : "normal" }).catch(() => ({ ok: false }));
+        if (p.ok) ut.push++;
+        if (p.borte) borte.push(a.id);
+      }));
+      if (borte.length) await intern(k, "/varsel/abo-slett", { ider: borte });
+    }
+    if (r.webhook && await sendWebhook(r.webhook, v)) ut.webhook++;
+    if (r.epost) { ut.epost++; await intern(reg, "/cloud/varsel-post", { epost }); }
+  }));
+  return ut;
+}
+
+const NIVA_NAVN = { info: "Info", advarsel: "Advarsel", kritisk: "Kritisk" };
+/** POST /api/cloud/servers/<id>/varsel (Basic server_id:server_secret). Se README «Varslingssenter». */
+async function varselFraServer(req, env, reg, id, svar) {
+  if (req.method !== "POST") return svar({ error: "method_not_allowed" }, 405);
+  const { srv, feil: avvist } = await postServer(req, env, reg, svar);
+  if (avvist) return avvist;
+  if (srv.id !== id) return svar({ error: "invalid_client" }, 401);
+  const b = await lesJson(req);
+  const nivå = String(b.nivå ?? b.nivaa ?? "info");
+  if (!(nivå in VARSEL_NIVAA)) return svar({ error: "invalid_request", error_description: "nivå må være info, advarsel eller kritisk" }, 400);
+  const tittel = String(b.tittel || "").replace(/[\r\n]+/g, " ").trim().slice(0, 120);
+  if (!tittel) return svar({ error: "invalid_request", error_description: "tittel må oppgis" }, 400);
+  const tekst = String(b.tekst || "").trim().slice(0, 500);
+  let lenke = "";
+  if (b.lenke) {
+    const l = serverLenke(srv, b.lenke);
+    if (!l) return svar({ error: "invalid_request", error_description: "lenken må peke på en av adressene til serveren" }, 400);
+    lenke = l.toString();
+  }
+  const alle = medlemmer(srv).map((x) => x.epost);
+  let til;
+  if (b.til === undefined || b.til === "konto") til = [srv.eier];
+  else if (b.til === "medlemmer") til = alle;
+  else if (Array.isArray(b.til)) {
+    const ønsket = b.til.map((x) => String(x).trim().toLowerCase());
+    til = alle.filter((e) => ønsket.includes(e));
+    if (!til.length) return svar({ error: "invalid_request", error_description: "ingen av mottakerne er med på serveren" }, 400);
+  } else return svar({ error: "invalid_request", error_description: "til må være \"konto\", \"medlemmer\" eller en liste med e-postadresser" }, 400);
+  const r1 = await (await intern(reg, "/cloud/tell", { nokkel: "vs|" + srv.id, maks: VARSEL_PER_TIME })).json();
+  const r2 = r1.ok ? await (await intern(reg, "/cloud/tell", { nokkel: "vsd|" + srv.id, maks: VARSEL_PER_DOGN, vindu: 86400 })).json() : { ok: false };
+  if (!r1.ok || !r2.ok) return svar({ error: "slow_down", error_description: "for mange varsler fra denne serveren – prøv igjen senere" }, 429);
+  const v = { nivå, tittel, tekst, lenke, tjeneste: SERVERTYPER[srv.kind]?.navn || srv.name || "Skjold", kind: srv.kind, server: srv.id,
+    serverNavn: srv.name || "", t: Math.floor(Date.now() / 1000) };
+  const levert = await leverVarsel(env, v, til);
+  await logg(env, "varsel", srv.eier, { tekst: v.tjeneste + ": " + NIVA_NAVN[nivå] + " – " + tittel.slice(0, 80) + " (" + levert.mottakere + " mottakere)" });
+  return svar({ ok: true, levert }, 202);
+}
+
+/** Konto-appen: /api/hjem/konto/varsler … */
+async function varslerApi(req, env, epost, del, b) {
+  const k = kontoStub(env, epost), m = req.method;
+  const push = () => ({ mulig: webpush.vapidKlar(env), offentligNokkel: webpush.vapidKlar(env) ? env.VAPID_PUBLIC_KEY : null });
+  if (del === "/varsler" && m === "GET") return json({ ...(await (await intern(k, "/varsel/liste", {})).json()), push: push() });
+  if (del === "/varsler" && m === "DELETE") return intern(k, "/varsel/slett", { alle: true });
+  if (del === "/varsler/les" && m === "POST") return intern(k, "/varsel/les", { ider: b.ider, alle: !!b.alle });
+  if (del === "/varsler/innstillinger" && m === "PUT") {
+    const { valg: gml } = await (await intern(k, "/varsel/valg", {})).json();
+    const r = lesVarselValg(b, gml);
+    if (r.feil) return feil(400, r.feil);
+    if (r.valg.webhook && JSON.stringify(r.valg.webhook) !== JSON.stringify(gml.webhook)) await logg(env, "varsel_webhook", epost, { tekst: "ny webhook: " + new URL(r.valg.webhook.url).host });
+    return intern(k, "/varsel/valg-sett", { valg: r.valg });
+  }
+  if (del === "/varsler/push" && m === "POST") {
+    if (!webpush.vapidKlar(env)) return feil(409, "push er ikke satt opp på denne Skjold Cloud");
+    const endpoint = String(b.endpoint || ""), keys = b.keys || {};
+    let ok = endpoint.length <= 800 && offentligHttps(endpoint);
+    try { ok = ok && webpush.fraB64u(keys.p256dh).length === 65 && webpush.fraB64u(keys.auth).length >= 16; } catch { ok = false; }
+    if (!ok) return feil(400, "ugyldig push-abonnement");
+    const navn = String(b.navn || "").replace(/[\r\n]+/g, " ").trim().slice(0, 60);
+    const r = await intern(k, "/varsel/abo-ny", { abo: { endpoint, keys: { p256dh: String(keys.p256dh), auth: String(keys.auth) }, navn } });
+    await logg(env, "varsel_push", epost, { tekst: "push på: " + (navn || new URL(endpoint).host) });
+    return r;
+  }
+  if (del === "/varsler/push" && m === "DELETE") {
+    if (!b.id && !b.endpoint) return feil(400, "id eller endpoint må oppgis");
+    return intern(k, "/varsel/abo-slett", { id: b.id ? String(b.id) : undefined, endpoint: b.endpoint ? String(b.endpoint) : undefined });
+  }
+  if (del === "/varsler/test" && m === "POST") {
+    const rl = await (await intern(registerStub(env), "/cloud/tell", { nokkel: "vt|" + epost, maks: VARSEL_TEST_PER_TIME })).json();
+    if (!rl.ok) return feil(429, "for mange testvarsler – prøv igjen om en time");
+    const levert = await leverVarsel(env, { nivå: "info", tittel: "Testvarsel fra Skjold Cloud", tekst: "Kommer dette fram, virker varslene.", lenke: "",
+      tjeneste: "Skjold Cloud", kind: "skjold-cloud", server: "", serverNavn: "", t: Math.floor(Date.now() / 1000) }, [epost]);
+    return json({ ok: true, levert });
+  }
+  const en = /^\/varsler\/(vs_[a-z0-9]+)$/.exec(del);
+  if (en && m === "DELETE") return intern(k, "/varsel/slett", { id: en[1] });
+  return feil(404, "finnes ikke");
+}
+
+/** Varsler fra statussjekken til eieren av serveren. */
+async function statusVarsler(env, endringer) {
+  const rot = env.OIDC_ISSUER || "https://hjem.skjold-lab.com";
+  const TEKST = {
+    server_nede: (s) => ["kritisk", `${s} svarer ikke`, "Serveren har ikke meldt seg på over 10 minutter."],
+    server_oppe: (s) => ["info", `${s} er tilbake`, "Serveren melder seg igjen."],
+    tunnel_nede: (s, e) => ["advarsel", `Tunnelen til ${s} svarer ikke`, `Fjerntilgangen svarer ikke${e.tunnel && e.tunnel.status ? " (HTTP " + e.tunnel.status + ")" : e.tunnel && e.tunnel.feil ? " (" + e.tunnel.feil + ")" : ""}. Serveren kan fortsatt være oppe hjemme.`],
+    tunnel_oppe: (s) => ["info", `Tunnelen til ${s} virker igjen`, "Fjerntilgangen svarer igjen."],
+  };
+  let n = 0;
+  for (const e of endringer.slice(0, 50)) {
+    const navn = e.srv.name || SERVERTYPER[e.srv.kind]?.navn || e.srv.kind;
+    const [nivå, tittel, tekst] = TEKST[e.hva](navn, e);
+    await leverVarsel(env, { nivå, tittel, tekst, lenke: rot.replace(/\/$/, "") + "/konto/?side=status", tjeneste: "Skjold Cloud", kind: e.srv.kind,
+      server: e.srv.id, serverNavn: navn, t: Math.floor(Date.now() / 1000) }, [e.srv.eier]);
+    n++;
+  }
+  return n;
+}
+/** E-postsammendragene (cron). Kontoer med varsler i kø står i registeret som «vp:<epost>». */
+async function varselSammendrag(env, naa) {
+  if (!post.postOppsett(env).aktiv) return 0;
+  const reg = registerStub(env), rot = (env.OIDC_ISSUER || "https://hjem.skjold-lab.com").replace(/\/$/, "");
+  const { kontoer } = await (await intern(reg, "/cloud/varsel-post-liste", {})).json();
+  let sendt = 0;
+  for (const epost of kontoer.slice(0, 50)) {
+    const r = await (await intern(kontoStub(env, epost), "/varsel/postko-hent", { naa })).json();
+    if (r.tom) await intern(reg, "/cloud/varsel-post-ferdig", { epost });
+    if (!r.varsler || !r.varsler.length) continue;
+    const m = post.MALER.varsler({ navn: r.navn, varsler: r.varsler, lenke: rot + "/konto/?side=varsler" });
+    const s = await post.send(env, connect, { til: epost, ...m, mal: "varsler" });
+    if (s.sendt) sendt++;
+  }
+  return sendt;
 }
 
 // ---------- Skjold Stack: én Stack per bolig ----------
@@ -5810,7 +6118,10 @@ const EKSEMPEL = { fraNavn: "Kari Nordmann", tjeneste: "Skjold Drive", tittel: "
   type: "invitasjon", naar: "torsdag 17. desember 2026 kl. 18.00–22.00", dato: "2026-12-17", sted: "Storgata 1, 0155 Oslo",
   beskrivelse: "Vi spiser klokka 19. Ta med godt humør.", gjester: [{ navn: "Ola Nordmann", status: "accepted" }, { navn: "Per", status: "" }],
   svar: { ja: "https://kalender.eksempel.no/svar/eksempel?s=ja", kanskje: "https://kalender.eksempel.no/svar/eksempel?s=kanskje", nei: "https://kalender.eksempel.no/svar/eksempel?s=nei" },
-  leggTil: "https://kalender.eksempel.no/svar/eksempel/invite.ics" };
+  leggTil: "https://kalender.eksempel.no/svar/eksempel/invite.ics",
+  // varsler-malen (e-postsammendraget fra varslingssenteret)
+  varsler: [{ nivå: "kritisk", tittel: "Hytta svarer ikke", tekst: "Serveren har ikke meldt seg på over 10 minutter.", tjeneste: "Skjold Cloud", t: 1797000000 },
+    { nivå: "advarsel", tittel: "Disken er nesten full", tekst: "Bilder: 92 % brukt.", tjeneste: "Skjold Bilder", t: 1796990000 }] };
 
 /** /api/hjem/post – «Send e-post fra skjold-lab.com» (bare tjenesteeieren, OWNER_EMAILS). */
 async function postApi(req, env, epost, rolle, url) {

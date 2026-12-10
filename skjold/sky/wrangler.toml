@@ -96,6 +96,9 @@ PASSKEY_RP_ID = "skjold-lab.com"
 #   GOOGLE_CLIENT_ID   – (valgfri) OAuth-klienten i Google Cloud for Google Kalender med ett klikk (README «Google-megler»)
 #   GOOGLE_CLIENT_SECRET – (valgfri, hemmelig) hemmeligheten til den klienten. Omdirigering: https://<Cloud>/google/callback
 #   GOOGLE_TOKEN_KEY   – (valgfri, hemmelig) egen nøkkel for krypteringen av Google-tokenene (ellers SESSION_SECRET)
+#   VAPID_PUBLIC_KEY   – (valgfri) Web Push for varslingssenteret: offentlig VAPID-nøkkel, base64url (README «Varslingssenter»)
+#   VAPID_PRIVATE_KEY  – (valgfri, hemmelig) den private VAPID-nøkkelen, base64url
+#   VAPID_SUBJECT      – (valgfri) mailto:… eller https://… som push-tjenestene kan kontakte, standard https://skjold-lab.com
 #   TILLATTE_OPPHAV    – (valgfri) andre opphav (https://…) som får sende endrende kall med cookies til /api/hjem
 #                        (CSRF-vern, se SIKKERHET.md). Cloud selv, lokale adresser og appene er alltid tillatt.
 # DEV_INSECURE skal aldri settes i produksjon (den virker uansett bare over http).
