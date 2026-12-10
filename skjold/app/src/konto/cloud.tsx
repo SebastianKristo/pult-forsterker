@@ -367,6 +367,52 @@ function Serverliste({ servere, delMed, byttAdresse, fjern }: { servere: Server[
       })}
     </Tabell></div>);
 }
+/** Stack per bolig: én Skjold Stack per bolig (skjold/sky, /api/hjem/stack/boliger). */
+interface Bolig { id: string; server_id: string; navn: string; url: string; lokal: string[]; nett: string[]; standard: boolean; her: boolean; sett: number | null; pa_nett: boolean }
+const MIK_STJERNE = 'M12 3l2.8 5.7 6.2.9-4.5 4.4 1 6.2-5.5-2.9-5.5 2.9 1-6.2L3 9.6l6.2-.9z', MIK_NAVN = 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4';
+/** Boligene under Skjold Stack: navn, standard bolig og fjern. «Åpne Stack her» går via /stack, som finner boligen du er i. */
+function StackBoliger({ endret }: { endret: () => void }) {
+  const [boliger, setBoliger] = useState<Bolig[] | null>(null);
+  const last = () => kall<{ boliger: Bolig[] }>('GET', '/api/hjem/stack/boliger').then((r) => setBoliger(r.boliger)).catch(() => setBoliger([]));
+  useEffect(() => { void last(); }, []);
+  const endre = async (b: Bolig, data: { navn?: string; standard?: boolean }, melding: string) => {
+    try { await kall('PUT', `/api/hjem/stack/boliger/${b.id}`, data); visMelding(melding); await last(); } catch (e) { visMelding((e as Error).message); }
+  };
+  const nyttNavn = (b: Bolig) => {
+    const navn = prompt('Nytt navn på boligen, f.eks. «Leiligheten» eller «Hytta». Tomt bruker navnet fra Stack.', b.navn);
+    if (navn !== null) void endre(b, { navn: navn.trim() }, navn.trim() ? 'Boligen heter nå ' + navn.trim() : 'Bruker navnet fra Stack');
+  };
+  const fjern = async (b: Bolig) => {
+    if (!confirm(`Fjerne «${b.navn}» fra kontoen?\n\nStack-en i boligen kobles fra Skjold Cloud: Skjold-adressen og «Logg inn med Skjold» slutter å virke der. Selve Stack-en og dataene blir ikke rørt.`)) return;
+    try { await kall('DELETE', `/api/hjem/stack/boliger/${b.id}`); visMelding(`«${b.navn}» er fjernet`); await last(); endret(); } catch (e) { visMelding((e as Error).message); }
+  };
+  if (!boliger || !boliger.length) return null;
+  return (
+    <Widget kl="span12 flat" tittel="Boliger" under="Én Skjold Stack per bolig" antall={boliger.length} ik={IKS.server} farge="#8b8b86"
+      hjelp="Hver bolig har sin egen Skjold Stack. «Åpne Stack her» finner boligen du er i ut fra internettlinjen, og prøver adressen på hjemmenettet først. Uten treff åpnes boligen du brukte sist, ellers standardboligen. Navnet settes i Stack (Innstillinger) eller her."
+      handl={<a href="/stack" class="k-knapp liten gull">Åpne Stack her</a>}>
+      <div class="cs-srv"><Tabell kol={['Bolig', 'Adresse', 'Status', '']} mal="minmax(0,1.3fr) minmax(0,1.2fr) 150px 36px">
+        {boliger.map((b) => {
+          const st: [Tone, string, string] = b.her ? ['gronn', 'HER NÅ', 'Du er på samme internettlinje som denne boligen']
+            : b.pa_nett ? ['gronn', 'PÅ NETT', 'Sist sett ' + tid(b.sett || 0)] : ['demp', b.sett ? 'SETT ' + siden(b.sett).toUpperCase() : 'IKKE SETT', b.sett ? 'Sist sett ' + tid(b.sett) : 'Har ikke meldt seg ennå'];
+          return (
+            <Tr key={b.id}>
+              <Td kl="hoved"><img class="k-logo cs-logo" src="/logo/tjenester/stack.png?v=6" alt="" />
+                <span class="k-navn"><b>{b.navn}</b><span>{[b.standard ? 'Standard' : '', b.nett.join(', ')].filter(Boolean).join(' · ') || 'Skjold Stack'}</span></span></Td>
+              <Td e="Adresse">{b.url ? <a href={b.url} target="_blank" rel="noopener noreferrer" class="cs-adr">{vert(b.url)}</a>
+                : <span class="cs-adr demp">{b.lokal[0] ? vert(b.lokal[0]) + ' · bare hjemmenettet' : 'Bare hjemmenettet'}</span>}</Td>
+              <Td e="Status"><span class={'k-status ' + st[0]} title={st[2]}><i />{st[1]}</span></Td>
+              <Td kl="slutt"><Prikkmeny tittel={'Valg for ' + b.navn} valg={[
+                { tekst: 'Åpne', ik: MIK.apne, gjor: () => { window.open('/stack?bolig=' + encodeURIComponent(b.id), '_blank', 'noopener'); } },
+                { tekst: 'Gi nytt navn …', ik: MIK_NAVN, gjor: () => nyttNavn(b) },
+                b.standard ? { tekst: 'Ikke standard', ik: MIK_STJERNE, gjor: () => void endre(b, { standard: false }, 'Ingen standardbolig') }
+                  : { tekst: 'Bruk som standard', ik: MIK_STJERNE, gjor: () => void endre(b, { standard: true }, b.navn + ' er standard') },
+                { tekst: 'Fjern fra kontoen …', ik: MIK.fjern, fare: true, skille: true, gjor: () => void fjern(b) }]} /></Td>
+            </Tr>);
+        })}
+      </Tabell></div>
+    </Widget>);
+}
 /** Serverens egen offentlige https-adresse (vertsnavn og lenke), eller null. */
 function egenAdresse(u?: string): { url: string; vert: string } | null {
   if (!u) return null;
@@ -637,6 +683,8 @@ export function CloudDashbord({ konto, steder, familie, utenHjem = 0, admin, til
             handl={<><a href="/konto/?side=personer" class="k-knapp liten">Alle personer</a><button onClick={() => setInviter(true)} class="k-knapp liten gull">+ Inviter person</button></>}>
             <TilgangTabell utenKnapp inviter={inviter} lukkInviter={() => setInviter(false)} endret={() => void kall<{ servere: Server[] }>('GET', '/api/hjem/konto/servere').then((r) => setServere(r.servere)).catch(() => undefined)} />
           </Widget>}
+
+          {servere.some((x) => x.kind === 'skjold-stack') && <StackBoliger endret={() => void kall<{ servere: Server[] }>('GET', '/api/hjem/konto/servere').then((r) => setServere(r.servere)).catch(() => undefined)} />}
 
           <Autokobling ik={IK.nokkel} />
 
