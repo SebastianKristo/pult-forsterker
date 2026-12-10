@@ -1494,6 +1494,7 @@ async function valhallaDrift(req, env, epost, rolle, url, deler) {
         ["Hendelsesloggen", LOGG_MAKS.toLocaleString("nb-NO") + " hendelser"], ["Invitasjoner", INV_DAGER + " dager, " + INV_PER_TIME + " per konto i timen"],
         ["Kobling med kode", KOBLE_MAKS_PER_TIME + " per IP i timen"], ["Apper (OIDC)", OIDC_MAKS_KLIENTER + " per konto, refresh-token " + OIDC_RT_SEK / 86400 + " dager"],
         ["Send e-post", POST_BREV_PER_TIME + " per tjenesteeier i timen"], ["Delings-e-post", POST_DEL_PER_SERVER + " per server, " + POST_DEL_PER_MOTTAKER + " per mottaker i timen"],
+        ["Kalender-e-post", POST_KAL_MAKS_MOTTAKERE + " mottakere per melding, " + POST_KAL_PER_SERVER + " per server i timen og " + POST_KAL_PER_SERVER_DAG + " i døgnet, " + POST_KAL_PER_MOTTAKER + " per mottaker i timen"],
         ["«Ny innlogging»", POST_INNLOGGING_PER_TIME + " per konto i timen"]].map(([navn, verdi]) => ({ navn, verdi })),
     });
   }
@@ -4132,6 +4133,7 @@ async function cloudApi(req, env, url) {
   if (nabo) return naboApi(req, env, iss, nabo[1], nabo[2], url);
   if (p === "/api/cloud/epost/del") return postDel(req, env, url, reg, svar);
   if (p === "/api/cloud/epost/tilbakestill") return postTilbakestill(req, env, reg, svar);
+  if (p === "/api/cloud/epost/kalender") return postKalender(req, env, reg, svar);
   const m = /^\/api\/cloud\/servers\/(srv_[a-z0-9]+)(\/remote|\/members|\/app-lenker)?$/.exec(p);
   if (m) {
     const basic = /^Basic\s+(.+)$/i.exec(req.headers.get("authorization") || "");
@@ -4394,7 +4396,9 @@ async function forrigeServer(reg, epost, x) {
 async function cloudRegister(st, sti, b) {
   const naa = Math.floor(Date.now() / 1000);
   if (sti === "/cloud/tell") {
-    const k = "rl:" + b.nokkel + "|" + Math.floor(naa / 3600), n = ((await st.get(k)) || 0) + 1;
+    // vindu (sekunder, standard én time) og antall (standard 1) er valgfrie; uten dem er nøkkelen og tellingen som før.
+    const vindu = Number(b.vindu) > 0 ? Math.floor(Number(b.vindu)) : 3600, antall = Number(b.antall) > 0 ? Math.floor(Number(b.antall)) : 1;
+    const k = "rl:" + b.nokkel + "|" + (vindu === 3600 ? "" : vindu + ":") + Math.floor(naa / vindu), n = ((await st.get(k)) || 0) + antall;
     await st.put(k, n);
     return json({ ok: n <= b.maks });
   }
@@ -5063,6 +5067,11 @@ const POST_INNLOGGING_PER_TIME = 6; // «Ny innlogging» per konto per time
 const POST_BREV_PER_TIME = 30;      // «Send e-post» per tjenesteeier per time
 const POST_PASSORD_PER_SERVER = 30;   // «Tilbakestill passord» og «Passordet er endret» per server per time
 const POST_PASSORD_PER_MOTTAKER = 5;  // per mottaker per time, fra alle servere til sammen
+const POST_KAL_MAKS_MOTTAKERE = 10;   // kalender-e-post: mottakere per melding
+const POST_KAL_PER_SERVER = 60;       // kalender-e-post: mottakere per server per time
+const POST_KAL_PER_SERVER_DAG = 300;  // kalender-e-post: mottakere per server per døgn
+const POST_KAL_PER_MOTTAKER = 10;     // per mottaker per time, fra alle servere til sammen
+const KALENDER_SERVERE = new Set(["skjold-lab", "skjold-kalender"]);
 
 /** Kjør i bakgrunnen (etter svaret) når det går; ellers vent. Feil svelges – e-post skal aldri stoppe en innlogging. */
 function bakgrunn(ctx, p) {
@@ -5192,9 +5201,75 @@ async function postTilbakestill(req, env, reg, svar) {
   return svar(r.sendt ? { sendt: true } : { sendt: false, grunn: r.grunn }, r.sendt || r.grunn !== "midlertidig_feil" ? 200 : 502);
 }
 
+/**
+ * POST /api/cloud/epost/kalender – kalenderinvitasjon fra en koblet kalenderserver (Skjoldlab eller Skjold Kalender).
+ * Autentisering som /epost/del (Basic server_id:server_secret). Skyen bygger HTML og tekst fra kalendermalen, så serveren kan
+ * ikke sende fritt innhold. Serveren lager selve iCalendar-fila (UID, SEQUENCE, gjester), og skyen sjekker at den er en enkel
+ * VCALENDAR med riktig METHOD. Svarlenkene (Ja / Kanskje / Nei), «Legg til i kalender» og «Åpne» må peke på serverens adresser.
+ * Kropp: {type: "invitasjon"|"endring"|"avlysning"|"paminnelse", til: string[] (1–10), fra_navn, svar_til?,
+ *         hendelse: {tittel, naar, dato?, om?, sted?, beskrivelse?, arrangor?, gjester?: [{navn, status}]}, melding?,
+ *         ics? (påkrevd for invitasjon, endring og avlysning), lenker?: {ja?, kanskje?, nei?, legg_til?, apne?}} → {sendt, grunn?}
+ * MIME: multipart/mixed med tekst, HTML og text/calendar; method=REQUEST|CANCEL, pluss invite.ics som vedlegg.
+ * Grenser: 10 mottakere per melding, 60 per server i timen og 300 i døgnet, 10 per mottaker i timen.
+ */
+async function postKalender(req, env, reg, svar) {
+  if (req.method !== "POST") return svar({ error: "method_not_allowed" }, 405);
+  const { srv, feil: avvist } = await postServer(req, env, reg, svar);
+  if (avvist) return avvist;
+  if (!KALENDER_SERVERE.has(srv.kind)) return svar({ error: "forbidden", error_description: "bare kalenderservere kan sende kalender-e-post" }, 403);
+  const b = await lesJson(req);
+  const type = ["invitasjon", "endring", "avlysning", "paminnelse"].includes(b.type) ? b.type : "";
+  if (!type) return svar({ error: "invalid_request", error_description: "type må være invitasjon, endring, avlysning eller paminnelse" }, 400);
+  const til = [...new Set((Array.isArray(b.til) ? b.til : [b.til]).map((x) => String(x || "").trim().toLowerCase()))].filter(Boolean);
+  if (!til.length || til.length > POST_KAL_MAKS_MOTTAKERE || !til.every(post.gyldigAdresse)) {
+    return svar({ error: "invalid_request", error_description: `til må være 1–${POST_KAL_MAKS_MOTTAKERE} gyldige e-postadresser` }, 400);
+  }
+  const h = b.hendelse && typeof b.hendelse === "object" ? b.hendelse : {};
+  const ren = (v, n) => String(v ?? "").replace(/[\r\n]+/g, " ").trim().slice(0, n);
+  const fraNavn = ren(b.fra_navn, 60), tittel = ren(h.tittel, 200), naar = ren(h.naar, 120);
+  if (!fraNavn || !tittel || !naar) return svar({ error: "invalid_request", error_description: "fra_navn, hendelse.tittel og hendelse.naar må oppgis" }, 400);
+  const metode = type === "avlysning" ? "CANCEL" : type === "paminnelse" ? "" : "REQUEST";
+  const ics = metode ? post.rensIcs(b.ics, metode) : null;
+  if (metode && !ics) return svar({ error: "invalid_request", error_description: `ics må være en VCALENDAR med METHOD:${metode}` }, 400);
+  const l = b.lenker && typeof b.lenker === "object" ? b.lenker : {};
+  const lenker = {};
+  for (const k of ["ja", "kanskje", "nei", "legg_til", "apne"]) {
+    if (!l[k]) continue;
+    const x = serverLenke(srv, l[k]);
+    if (!x) return svar({ error: "invalid_request", error_description: "lenkene må peke på en av adressene til serveren" }, 400);
+    lenker[k] = x.toString();
+  }
+  const svarTil = b.svar_til && post.gyldigAdresse(String(b.svar_til).toLowerCase()) ? String(b.svar_til).toLowerCase() : undefined;
+  const tjeneste = srv.kind === "skjold-kalender" ? "Skjold Kalender" : "Skjoldlab";
+  if (!post.postOppsett(env).aktiv) { console.log("Skjold Post: ikke satt opp – kalender-e-post fra " + tjeneste + " sendes ikke"); return svar({ sendt: false, grunn: "ikke_satt_opp" }); }
+  const n = til.length;
+  const r1 = await (await intern(reg, "/cloud/tell", { nokkel: "pk|" + srv.id, maks: POST_KAL_PER_SERVER, antall: n })).json();
+  const r2 = r1.ok ? await (await intern(reg, "/cloud/tell", { nokkel: "pkd|" + srv.id, maks: POST_KAL_PER_SERVER_DAG, antall: n, vindu: 86400 })).json() : { ok: false };
+  let r3 = { ok: r2.ok };
+  for (const t of til) {
+    if (!r3.ok) break;
+    r3 = await (await intern(reg, "/cloud/tell", { nokkel: "pkm|" + (await sha256hex("post:" + t)), maks: POST_KAL_PER_MOTTAKER })).json();
+  }
+  if (!r3.ok) return svar({ error: "slow_down", error_description: "for mange e-poster – prøv igjen senere" }, 429);
+  const gjester = (Array.isArray(h.gjester) ? h.gjester : []).slice(0, 30).map((g) => ({ navn: ren(g?.navn, 80), status: String(g?.status || "") }));
+  const m = post.MALER.kalender({ type, fraNavn, tittel, naar, dato: /^\d{4}-\d{2}-\d{2}$/.test(String(h.dato || "")) ? h.dato : "", om: ren(h.om, 40),
+    sted: ren(h.sted, 200), beskrivelse: String(h.beskrivelse || "").slice(0, 2000), arrangor: ren(h.arrangor, 80), gjester, melding: String(b.melding || "").slice(0, 1000),
+    svar: lenker.ja || lenker.kanskje || lenker.nei ? { ja: lenker.ja, kanskje: lenker.kanskje, nei: lenker.nei } : null, leggTil: lenker.legg_til, apne: lenker.apne,
+    tjeneste, til: til.join(", ") });
+  const r = await post.send(env, connect, { til, ...m, fraNavn: fraNavn + " via Skjold", svarTil, auto: type === "paminnelse",
+    ...(ics ? { kalender: { metode, ics } } : {}), mal: "kalender_" + type });
+  await logg(env, "post_kalender", srv.eier, { tekst: tjeneste + " (" + type + ") → " + til.map(post.maskert).join(", ") + (r.sendt ? ": sendt" : ": ikke sendt (" + r.grunn + ")") });
+  return svar(r.sendt ? { sendt: true } : { sendt: false, grunn: r.grunn }, r.sendt || r.grunn !== "midlertidig_feil" ? 200 : 502);
+}
+
 const EKSEMPEL = { fraNavn: "Kari Nordmann", tjeneste: "Skjold Drive", tittel: "Ferieplaner 2027", lenke: "https://drive.eksempel.no/s/eksempel",
   melding: "Her er planene vi snakket om.", til: "ola@eksempel.no", kode: "482 913", enhet: "Safari på iPhone", sted: "Bergen, NO",
-  emne: "Hei fra Skjold Lab", tekst: "Hei!\n\nDette er et brev sendt med Skjold Post.\n\nHilsen Skjold Lab" };
+  emne: "Hei fra Skjold Lab", tekst: "Hei!\n\nDette er et brev sendt med Skjold Post.\n\nHilsen Skjold Lab",
+  // kalender-malen
+  type: "invitasjon", naar: "torsdag 17. desember 2026 kl. 18.00–22.00", dato: "2026-12-17", sted: "Storgata 1, 0155 Oslo",
+  beskrivelse: "Vi spiser klokka 19. Ta med godt humør.", gjester: [{ navn: "Ola Nordmann", status: "accepted" }, { navn: "Per", status: "" }],
+  svar: { ja: "https://kalender.eksempel.no/svar/eksempel?s=ja", kanskje: "https://kalender.eksempel.no/svar/eksempel?s=kanskje", nei: "https://kalender.eksempel.no/svar/eksempel?s=nei" },
+  leggTil: "https://kalender.eksempel.no/svar/eksempel/invite.ics" };
 
 /** /api/hjem/post – «Send e-post fra skjold-lab.com» (bare tjenesteeieren, OWNER_EMAILS). */
 async function postApi(req, env, epost, rolle, url) {
