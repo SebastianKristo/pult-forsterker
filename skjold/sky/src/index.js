@@ -931,6 +931,12 @@ async function kontoApi(req, env, epost, url, okt) {
   if (del === "/status" && m === "GET") return json(await statusApi(env, epost));
   if (del === "/varsler" || del.startsWith("/varsler/")) return varslerApi(req, env, epost, del, b);
   if (del === "/google" || del.startsWith("/google/")) return googleKontoApi(req, env, epost, del, b, url);
+  const kmd = /^\/servere\/(srv_[a-z0-9]+)\/kommando$/.exec(del);
+  if (kmd && m === "POST") return kommandoFraKonto(env, epost, kmd[1], b);
+  if (del === "/oppdateringer" && m === "GET") {
+    const s = await statusApi(env, epost);
+    return json({ servere: s.boliger.flatMap((x) => x.servere.map((y) => ({ ...y, bolig: x.navn }))).filter((y) => y.ny_versjon || (y.kommando && ["venter", "sendt", "startet"].includes(y.kommando.status))) });
+  }
   if (del === "/servere" || del.startsWith("/servere/")) return servereApi(req, env, epost, del, b);
   if (del === "/personer" || del.startsWith("/personer/")) return personerApi(req, env, epost, del, b, url);
   if (del === "/autokobling" || del.startsWith("/autokobling/")) return autokoblingApi(req, env, epost, del, b);
@@ -4547,6 +4553,8 @@ async function cloudApi(req, env, url) {
   if (gm) return googleApi(req, env, url, gm[1], gm[2]);
   const nabo = /^\/api\/cloud\/servers\/(srv_[a-z0-9]+)\/(naboer|tjenestetoken|boliger)$/.exec(p);
   if (nabo) return naboApi(req, env, iss, nabo[1], nabo[2], url);
+  const ks = /^\/api\/cloud\/servers\/(srv_[a-z0-9]+)\/kommando\/(kmd_[a-z0-9]+)$/.exec(p);
+  if (ks) return kommandoSvar(req, env, reg, ks[1], ks[2], svar);
   const vs = /^\/api\/cloud\/servers\/(srv_[a-z0-9]+)\/varsel$/.exec(p);
   if (vs) return varselFraServer(req, env, reg, vs[1], svar);
   if (p === "/api/cloud/epost/del") return postDel(req, env, url, reg, svar);
@@ -4605,6 +4613,9 @@ async function cloudApi(req, env, url) {
       // Statussiden: diskplass og siste backup (valgfritt, se README «Statusside for alle boligene»)
       const helse = lesHelse(inn.helse);
       if (helse && helse.feil) return svar({ error: "invalid_request", error_description: helse.feil }, 400);
+      // Oppdateringer med ett trykk: siste versjon og hva serveren kan (valgfritt, se README «Oppdateringer med ett trykk»)
+      const oppd = lesOppdatering(inn.oppdatering, inn.latest_version);
+      if (oppd && oppd.feil) return svar({ error: "invalid_request", error_description: oppd.feil }, 400);
       // med fjerntilgang er tunneladressen den eksterne, og den må stå blant redirect-URI-ene
       const urls = srv.remote && srv.remote.enabled ? { ...info.urls, remote: srv.remote.url } : info.urls;
       if (srv.remote && srv.remote.enabled && info.redirect_uris.length && !info.redirect_uris.includes(callback(srv.remote.url))) info.redirect_uris.unshift(callback(srv.remote.url));
@@ -4612,6 +4623,7 @@ async function cloudApi(req, env, url) {
       // Hvor ofte serveren melder seg: bare servere som sender hjerteslag jevnlig (høyst hvert 10. minutt), overvåkes.
       if (srv.sist && ny.sist > srv.sist) ny.intervall = ny.sist - srv.sist;
       if (helse) ny.helse = { ...helse, t: ny.sist };
+      if (oppd) ny.oppdatering = { ...oppd, t: ny.sist };
       // Hvilken bolig serveren står i: samme offentlige IP (hash) som en Skjold Stack, eller navnet serveren melder selv.
       if (srv.kind !== "skjold-stack") {
         Object.assign(ny, await boligIp(req, ny.sist));
@@ -4632,7 +4644,9 @@ async function cloudApi(req, env, url) {
       const k = (await (await intern(reg, "/oidc/klient-hent", { id: srv.client_id })).json()).klient;
       if (k && (info.redirect_uris.length || info.oidcValg)) await intern(reg, "/oidc/klient-lagre", { klient: medOidcValg({ ...k, navn: info.name, redirects: info.redirect_uris.length ? info.redirect_uris : k.redirects }, info.oidcValg) });
       await alleFliser(env, ny);
-      return svar({ ok: true, server_id: srv.id, ...(ny.bolig ? { bolig: { id: ny.bolig.id, navn: boligNavn(ny) } } : {}) });
+      // Kommandoene som venter (oppdater, rull tilbake). De sendes igjen til serveren svarer, så serveren må se bort fra id-er den har sett.
+      const { kommandoer } = await (await intern(reg, "/cloud/kommando-hent", { id: srv.id })).json();
+      return svar({ ok: true, server_id: srv.id, kommandoer, ...(ny.bolig ? { bolig: { id: ny.bolig.id, navn: boligNavn(ny) } } : {}) });
     }
     if (req.method === "DELETE") {
       await fjerntilgangAv(env, reg, srv);
@@ -4883,11 +4897,12 @@ async function cloudRegister(st, sti, b) {
   }
   if (sti === "/cloud/server-hent") return json({ server: (await st.get("sv:" + String(b.id || ""))) || null });
   if (sti === "/cloud/server-lagre") { await st.put("sv:" + b.server.id, b.server); return json({ ok: true }); }
+  if (sti.startsWith("/cloud/kommando")) { const r = await kommandoRegister(st, sti, b, naa); if (r) return r; }
   // Kontoer med varsler som venter på e-postsammendraget
   if (sti === "/cloud/varsel-post") { await st.put("vp:" + b.epost, (await st.get("vp:" + b.epost)) || naa); return json({ ok: true }); }
   if (sti === "/cloud/varsel-post-liste") return json({ kontoer: [...(await st.list({ prefix: "vp:", limit: 500 })).keys()].map((k) => k.slice(3)) });
   if (sti === "/cloud/varsel-post-ferdig") { await st.delete("vp:" + b.epost); return json({ ok: true }); }
-  if (sti === "/cloud/server-slett") { await st.delete(["sv:" + b.id, "ts:" + b.id]); return json({ ok: true }); }
+  if (sti === "/cloud/server-slett") { await st.delete(["sv:" + b.id, "ts:" + b.id, "kq:" + b.id]); return json({ ok: true }); }
   // Statussiden: tunnelsjekken og varselstatusen fra cron, per server
   if (sti === "/cloud/status-hent") {
     const ider = (b.ider || []).slice(0, 500).map((x) => "ts:" + x), ut = {};
@@ -5235,12 +5250,13 @@ async function statusApi(env, epost) {
   const reg = registerStub(env), naa = Math.floor(Date.now() / 1000);
   const { servere } = await (await intern(reg, "/cloud/servere-for", { epost })).json();
   const { status } = await (await intern(reg, "/cloud/status-hent", { ider: servere.map((x) => x.id) })).json();
-  const boliger = statusBoliger(servere, naa).map((b) => ({ ...b, servere: b.servere.map((x) => statusServer(x, status[x.id], epost, naa))
+  const { kommandoer } = await (await intern(reg, "/cloud/kommandoer", { ider: servere.map((x) => x.id) })).json();
+  const boliger = statusBoliger(servere, naa).map((b) => ({ ...b, servere: b.servere.map((x) => ({ ...statusServer(x, status[x.id], epost, naa), ...oppdateringVisning(x, kommandoer[x.id]) }))
     .sort((a, c) => a.produkt.localeCompare(c.produkt, "nb") || a.navn.localeCompare(c.navn, "nb")) }));
   const alle = boliger.flatMap((b) => b.servere);
   return { boliger, oppsummering: { servere: alle.length, oppe: alle.filter((x) => x.tilstand === "oppe").length, nede: alle.filter((x) => x.tilstand === "nede").length,
     stille: alle.filter((x) => x.tilstand === "stille").length, tunnelFeil: alle.filter((x) => x.tunnel && x.tunnel.ok === false).length,
-    diskFull: alle.filter((x) => x.disk.some((d) => d.andel >= 0.9)).length }, t: naa };
+    diskFull: alle.filter((x) => x.disk.some((d) => d.andel >= 0.9)).length, nyVersjon: alle.filter((x) => x.ny_versjon).length }, t: naa };
 }
 /**
  * Cron (hvert 5. minutt): sjekk tunnelene og finn servere som har gått ned eller kommet opp igjen. Endringene gir varsler
@@ -5569,6 +5585,147 @@ async function varselSammendrag(env, naa) {
     if (s.sendt) sendt++;
   }
   return sendt;
+}
+
+// ---------- Oppdateringer med ett trykk ----------
+// Serverne melder versjonen sin og siste tilgjengelige versjon i hjerteslaget («oppdatering»). Eieren (eller en admin)
+// trykker «Oppdater» i konto-appen, Cloud legger en kommando i kø, og serveren får den i svaret på neste hjerteslag
+// («kommandoer»). Serveren melder resultatet med POST /api/cloud/servers/<id>/kommando/<kid>. Se README «Oppdateringer».
+// Køen ligger i registeret som «kq:<server-id>», ved siden av serveren, så hjerteslaget ikke skriver over den.
+const KOMMANDO_TYPER = ["oppdater", "rull-tilbake"];
+const KOMMANDO_TIDSAVBRUDD = 3600;       // uten svar på en time: «tidsavbrudd»
+const KOMMANDO_PER_TIME = 10;            // per server
+const KOMMANDO_HISTORIKK = 20;
+const VERSJON = /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}$/;
+
+/** «oppdatering» i hjerteslaget → {siste, kan, tilbake, forrige} eller {feil}. undefined uten feltet. */
+function lesOppdatering(o, alias) {
+  if (o === undefined && alias === undefined) return undefined;
+  const x = o && typeof o === "object" && !Array.isArray(o) ? o : o === undefined ? {} : null;
+  if (!x) return { feil: "oppdatering må være et objekt" };
+  const siste = x.siste_versjon ?? alias;
+  if (siste !== undefined && siste !== null && !VERSJON.test(String(siste))) return { feil: "oppdatering.siste_versjon er ugyldig" };
+  if (x.forrige_versjon != null && !VERSJON.test(String(x.forrige_versjon))) return { feil: "oppdatering.forrige_versjon er ugyldig" };
+  return { siste: siste == null ? "" : String(siste), kan: x.kan_oppdatere === true, tilbake: !!x.kan_rulle_tilbake && x.forrige_versjon != null,
+    forrige: x.forrige_versjon == null ? "" : String(x.forrige_versjon) };
+}
+/** Er b nyere enn a? Tall-deler sammenlignes som tall (1.10 > 1.9). Ukjent format: forskjellig = nyere. */
+export function nyereVersjon(a, b) {
+  if (!b || a === b) return false;
+  if (!a) return true;
+  const del = (v) => String(v).replace(/^v/i, "").split(/[.+-]/);
+  const x = del(a), y = del(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const p = x[i] ?? "0", q = y[i] ?? "0";
+    if (/^\d+$/.test(p) && /^\d+$/.test(q)) { if (+p !== +q) return +q > +p; }
+    else if (p !== q) return q > p;
+  }
+  return false;
+}
+/** Oppdateringsfeltene brukerne ser (statussiden). */
+function oppdateringVisning(srv, ko) {
+  const o = srv.oppdatering || null;
+  const siste = (ko || [])[0] || null;
+  return { siste_versjon: o ? o.siste || "" : "", ny_versjon: !!(o && nyereVersjon(srv.version, o.siste)),
+    kan_oppdatere: !!(o && o.kan), kan_rulle_tilbake: !!(o && o.tilbake), forrige_versjon: o ? o.forrige || "" : "",
+    kommando: siste ? { id: siste.id, type: siste.type, status: siste.status, t: siste.t, ferdig: siste.ferdig || null, melding: siste.melding || "", versjon: siste.versjon || "" } : null };
+}
+
+/** Registeret: køen per server. */
+async function kommandoRegister(st, sti, b, naa) {
+  const k = "kq:" + String(b.id || "");
+  const ko = (await st.get(k)) || [];
+  const utlop = () => { let e = false; for (const x of ko) if ((x.status === "venter" || x.status === "sendt" || x.status === "startet") && naa - x.t > KOMMANDO_TIDSAVBRUDD) { x.status = "tidsavbrudd"; x.ferdig = naa; e = true; } return e; };
+  if (sti === "/cloud/kommando-ny") {
+    utlop();
+    if (ko.some((x) => ["venter", "sendt", "startet"].includes(x.status))) { await st.put(k, ko); return json({ feil: "venter" }); }
+    const ny = { id: "kmd_" + tilfeldig(16, "abcdefghijklmnopqrstuvwxyz0123456789"), type: b.type, versjon: b.versjon || "", av: b.av, t: naa, status: "venter" };
+    await st.put(k, [ny, ...ko].slice(0, KOMMANDO_HISTORIKK));
+    return json({ kommando: ny });
+  }
+  if (sti === "/cloud/kommando-hent") {
+    let endret = utlop();
+    const ut = [];
+    for (const x of ko) if (x.status === "venter" || x.status === "sendt") {
+      if (x.status === "venter") { x.status = "sendt"; x.sendt = naa; endret = true; }
+      ut.push({ id: x.id, type: x.type, ...(x.versjon ? { versjon: x.versjon } : {}) });
+    }
+    if (endret) await st.put(k, ko);
+    return json({ kommandoer: ut });
+  }
+  if (sti === "/cloud/kommando-svar") {
+    utlop();
+    const x = ko.find((y) => y.id === b.kid);
+    if (!x) return json({ feil: "ukjent" });
+    if (["ok", "feil", "tidsavbrudd"].includes(x.status)) return json({ kommando: x, ferdigFor: true });
+    x.status = b.status; x.melding = b.melding || ""; if (b.versjon) x.versjon = b.versjon;
+    if (b.status !== "startet") x.ferdig = naa; else x.startet = naa;
+    await st.put(k, ko);
+    return json({ kommando: x });
+  }
+  if (sti === "/cloud/kommandoer") {
+    const ut = {};
+    for (const id of (b.ider || []).slice(0, 500)) {
+      const l = (await st.get("kq:" + id)) || [];
+      for (const x of l) if ((x.status === "venter" || x.status === "sendt" || x.status === "startet") && naa - x.t > KOMMANDO_TIDSAVBRUDD) { x.status = "tidsavbrudd"; x.ferdig = naa; }
+      ut[id] = l;
+    }
+    return json({ kommandoer: ut });
+  }
+  return null;
+}
+
+/** POST /api/hjem/konto/servere/<id>/kommando {type} (eieren eller admin på serveren). */
+async function kommandoFraKonto(env, epost, id, b) {
+  const reg = registerStub(env);
+  const srv = (await (await intern(reg, "/cloud/server-hent", { id })).json()).server;
+  const rolle = srv ? medlemmer(srv).find((x) => x.epost === epost)?.rolle : null;
+  if (!srv || !rolle) return feil(404, "ukjent server");
+  if (rolle !== "owner" && rolle !== "admin") return feil(403, "bare eieren eller en administrator kan oppdatere serveren");
+  const type = String(b.type || "");
+  if (!KOMMANDO_TYPER.includes(type)) return feil(400, "type må være oppdater eller rull-tilbake");
+  const o = srv.oppdatering;
+  if (!o || !o.kan) return feil(409, "serveren støtter ikke oppdatering fra Skjold Cloud");
+  if (type === "rull-tilbake" && !o.tilbake) return feil(409, "serveren kan ikke rulle tilbake");
+  if (type === "oppdater" && !nyereVersjon(srv.version, o.siste)) return feil(409, "serveren har allerede siste versjon");
+  const rl = await (await intern(reg, "/cloud/tell", { nokkel: "ko|" + srv.id, maks: KOMMANDO_PER_TIME })).json();
+  if (!rl.ok) return feil(429, "for mange kommandoer til denne serveren – prøv igjen om en time");
+  const r = await (await intern(reg, "/cloud/kommando-ny", { id: srv.id, type, versjon: type === "oppdater" ? o.siste : o.forrige, av: epost })).json();
+  if (r.feil) return feil(409, "serveren har allerede en kommando som venter");
+  await logg(env, "cloud_kommando", srv.eier, { tekst: (srv.name || srv.kind) + ": " + type + (r.kommando.versjon ? " til " + r.kommando.versjon : "") + (epost !== srv.eier ? " (av " + epost + ")" : "") });
+  return json({ kommando: r.kommando }, 202);
+}
+
+/** POST /api/cloud/servers/<id>/kommando/<kid> (Basic): resultatet fra serveren. */
+async function kommandoSvar(req, env, reg, id, kid, svar) {
+  if (req.method !== "POST") return svar({ error: "method_not_allowed" }, 405);
+  const { srv, feil: avvist } = await postServer(req, env, reg, svar);
+  if (avvist) return avvist;
+  if (srv.id !== id) return svar({ error: "invalid_client" }, 401);
+  const b = await lesJson(req);
+  const status = String(b.status || "");
+  if (!["startet", "ok", "feil"].includes(status)) return svar({ error: "invalid_request", error_description: "status må være startet, ok eller feil" }, 400);
+  if (b.versjon != null && !VERSJON.test(String(b.versjon))) return svar({ error: "invalid_request", error_description: "versjon er ugyldig" }, 400);
+  const melding = String(b.melding || "").replace(/[\r\n]+/g, " ").trim().slice(0, 300);
+  const r = await (await intern(reg, "/cloud/kommando-svar", { id: srv.id, kid, status, melding, versjon: b.versjon == null ? "" : String(b.versjon) })).json();
+  if (r.feil) return svar({ error: "not_found" }, 404);
+  if (r.ferdigFor) return svar({ ok: true, kommando: { id: kid, status: r.kommando.status } });
+  const x = r.kommando, navn = srv.name || SERVERTYPER[srv.kind]?.navn || srv.kind;
+  if (status === "ok" && x.versjon && x.type === "oppdater") {
+    // Versjonen vises med en gang; neste hjerteslag bekrefter den.
+    const fersk = (await (await intern(reg, "/cloud/server-hent", { id: srv.id })).json()).server;
+    if (fersk) await intern(reg, "/cloud/server-lagre", { server: { ...fersk, version: x.versjon } });
+  }
+  if (status !== "startet") {
+    const hva = x.type === "oppdater" ? "oppdatert" : "rullet tilbake";
+    await leverVarsel(env, { ...(status === "ok"
+      ? { nivå: "info", tittel: `${navn} er ${hva}${x.versjon ? " til " + x.versjon : ""}`, tekst: melding }
+      : { nivå: "advarsel", tittel: `${navn} ble ikke ${hva}`, tekst: melding || "Serveren meldte en feil." }),
+      lenke: (env.OIDC_ISSUER || "https://hjem.skjold-lab.com").replace(/\/$/, "") + "/konto/?side=status", tjeneste: "Skjold Cloud", kind: srv.kind,
+      server: srv.id, serverNavn: navn, t: Math.floor(Date.now() / 1000) }, [...new Set([srv.eier, x.av].filter(Boolean))]);
+    await logg(env, "cloud_kommando_svar", srv.eier, { tekst: navn + ": " + x.type + " – " + status + (melding ? " (" + melding.slice(0, 80) + ")" : "") });
+  }
+  return svar({ ok: true, kommando: { id: x.id, status: x.status } });
 }
 
 // ---------- Skjold Stack: én Stack per bolig ----------

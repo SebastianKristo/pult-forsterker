@@ -508,6 +508,64 @@ npx wrangler secret put VAPID_SUBJECT             # valgfri: mailto:… eller ht
 Bytter du nøklene, må alle slå på push på nytt. På iPhone og iPad virker push bare når konto-siden er lagt til på
 Hjem-skjermen (`public/konto.webmanifest`). E-postsammendraget krever Skjold Post (se under).
 
+### Oppdateringer med ett trykk
+
+Statussiden i konto-appen viser når en server har en ny versjon, med knappen **Oppdater** (og **Rull tilbake** når
+serveren kan det). Cloud oppdaterer ingenting selv: den legger en kommando i kø, og serveren henter den i svaret på neste
+hjerteslag. Selve oppdateringen (docker pull, git pull, apt …) gjør tjenesten. Referanseklient: `klient/kommandoer.mjs`.
+
+**1. Hjerteslaget** (`PUT /api/cloud/servers/<id>`, Basic) får et valgfritt felt i tillegg til `version`:
+
+```json
+{ "name": "Skjold Drive", "version": "1.4.0", "urls": { "remote": "", "local": ["http://192.168.1.20:8484"] },
+  "oppdatering": { "siste_versjon": "1.5.0", "kan_oppdatere": true, "kan_rulle_tilbake": true, "forrige_versjon": "1.3.2" } }
+```
+
+- `siste_versjon`: nyeste versjon tjenesten vet om (fra GitHub-utgivelsen, registeret e.l.). Tall-deler sammenlignes som tall
+  (1.10 er nyere enn 1.9), en ledende `v` ignoreres. `latest_version` på toppnivå godtas også (bare visning).
+- `kan_oppdatere: true` viser knappen «Oppdater». Uten det vises bare «ny versjon», og eieren må oppdatere på serveren.
+- `kan_rulle_tilbake: true` og `forrige_versjon` viser «Rull tilbake».
+- Versjoner: høyst 40 tegn, `[0-9A-Za-z.+_-]`. Ugyldig `oppdatering` gir 400.
+
+**2. Svaret på hjerteslaget** har alltid `kommandoer` (tom liste når ingenting venter):
+
+```json
+{ "ok": true, "server_id": "srv_…", "kommandoer": [{ "id": "kmd_…", "type": "oppdater", "versjon": "1.5.0" }] }
+```
+
+- `type`: `oppdater` (til `versjon`) eller `rull-tilbake` (til `versjon`, den forrige).
+- En kommando sendes i hvert hjerteslag til serveren har svart `startet`, `ok` eller `feil`. **Serveren må huske id-ene den
+  har sett, og kjøre hver kommando bare én gang.** Uten svar på en time blir kommandoen «tidsavbrudd».
+- Høyst én kommando venter per server. Eieren og administratorer av serveren kan sende (10 i timen per server).
+
+**3. Resultatet:** `POST /api/cloud/servers/<id>/kommando/<kommando-id>` (Basic):
+
+```json
+{ "status": "ok", "versjon": "1.5.0", "melding": "Ferdig på 40 sekunder" }
+```
+
+- `status`: `startet` (valgfritt, når arbeidet begynner), så `ok` eller `feil`. `melding` høyst 300 tegn.
+- `ok` med `versjon` setter versjonen i Cloud med en gang (neste hjerteslag bekrefter den).
+- `ok` og `feil` gir et varsel (info eller advarsel) til eieren og til den som trykket. Svar etter at kommandoen er
+  ferdig, endrer ingenting. Ukjent id gir 404.
+- Starter tjenesten på nytt under oppdateringen, lagrer den id-en først og melder `ok` etter oppstart.
+
+**Konto-appen:** `GET /api/hjem/konto/status` har per server `siste_versjon`, `ny_versjon`, `kan_oppdatere`,
+`kan_rulle_tilbake`, `forrige_versjon` og `kommando: {id, type, status, t, ferdig, melding, versjon}|null`
+(status `venter`, `sendt`, `startet`, `ok`, `feil` eller `tidsavbrudd`), og `oppsummering.nyVersjon`.
+`GET /api/hjem/konto/oppdateringer` gir bare serverne med ny versjon eller en kommando som pågår.
+`POST /api/hjem/konto/servere/<id>/kommando` `{type: "oppdater"|"rull-tilbake"}` → `202 {kommando}`; 403 for medlemmer
+som ikke er administratorer, 409 når serveren ikke støtter det, allerede er oppdatert eller har en kommando som venter, 429 over grensen.
+
+```js
+import { lagKommandoKlient } from "./kommandoer.mjs";   // kopi av skjold/sky/klient/kommandoer.mjs
+const k = lagKommandoKlient({ cloud: "https://hjem.skjold-lab.com", serverId, hemmelighet,
+  versjon: () => pakke.version,
+  oppdatering: async () => ({ siste_versjon: await sisteUtgivelse(), kan_oppdatere: true }),
+  utfor: async ({ type, versjon }) => { await oppdaterTil(versjon); return { versjon }; } });
+setInterval(() => k.puls({ name: "Skjold Drive", urls }), 60_000);
+```
+
 ### Google Kalender med ett klikk (Google-megler)
 
 En koblet server (Skjoldlab og Skjold Kalender) kan koble brukerne sine til Google Kalender uten at eieren av serveren
