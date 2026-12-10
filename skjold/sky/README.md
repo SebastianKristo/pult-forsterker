@@ -309,6 +309,31 @@ til eieren av stedet, høyst 5, hver med et tjenestetoken der `sub` = `skjold-en
 Scopet `musikk.enhet` kan ingen server be om, og ingen server kan registrere seg med typen `skjold-enhet`.
 Høyst 240 tokens per enhet i timen.
 
+### Én Skjold Stack per bolig
+
+Hver bolig (leiligheten, hytta, foreldrene …) har sin egen Skjold Stack, koblet til samme konto. Flere Stack-er lever side
+om side: hver er en egen server (egen `instance_id`), og den første får `stack.skjold-lab.com`, de neste `stack-<navn>`.
+
+- **Hjerteslaget** (`PUT /api/cloud/servers/<id>`, Basic) kan ha `bolig: {navn: "Hytta", nett: ["192.168.50.0/24"]}`.
+  De lokale adressene står i `urls.local` som før. Cloud lagrer boligens offentlige IP fra `CF-Connecting-IP` hver gang,
+  med tidspunkt (bare en hash, aldri selve adressen). Svaret har `bolig: {id, navn}`. Boligen (id, navnet fra Cloud og
+  standardvalget) følger med når samme Stack kobles på nytt.
+- **`/stack`** (innlogget) er mellomsiden: den sammenligner den besøkendes IP med boligene. Treff: den boligens Stack. Nettleseren
+  prøver den lokale adressen først (`GET <lokal>/api/bolig/ping`, 1,5 s, svaret må ha riktig `bolig`), ellers tunnelen.
+  Uten treff (mobilnett, jobb): sist brukte bolig (cookien `skjold_stack_bolig`), så standardboligen, så den sist sette.
+  Deler flere boliger IP, eller har en bolig aldri meldt IP-en sin, prøves de lokale adressene. `?velg=1` viser velgeren
+  «Bytt bolig» med «Her nå» / «sett for 5 min siden», og `?bolig=<id>` åpner én bolig.
+- **JSON for appene** (innlogget; under `/api/stack/` med CORS for `https://*.skjold-lab.com`, under `/api/hjem/stack/` uten):
+  - `GET …/stack/boliger` → `{boliger: [{id, server_id, navn, url, lokal, nett, standard, sist_brukt, her, ip_kjent, sett, pa_nett}], her}`
+  - `GET …/stack/her[?sist=<id>]` → `{bolig, grunn: ip|delt-ip|sist|standard|nyest|ingen, prov: [boliger å prøve lokalt], boliger}`
+  - `PUT /api/hjem/stack/boliger/<id>` `{navn?, standard?}`: nytt navn (tomt = navnet fra Stack) og standardbolig.
+    Navnet fra Cloud gjelder til navnet byttes i Stack igjen.
+  - `DELETE /api/hjem/stack/boliger/<id>`: fjerner Stack-en fra kontoen (som «Fjern fra kontoen» under Koblede servere).
+- **Fra Stack** (Basic, servernøkkelen): `GET /api/cloud/servers/<id>/boliger` → `{boliger, denne, velger}` til «Bytt bolig»
+  øverst i Stack.
+
+Konto-appen viser boligene under Skjold Cloud › Boliger: nytt navn, standardbolig og fjern, og knappen «Åpne Stack her».
+
 ### Google Kalender med ett klikk (Google-megler)
 
 En koblet server (Skjoldlab og Skjold Kalender) kan koble brukerne sine til Google Kalender uten at eieren av serveren

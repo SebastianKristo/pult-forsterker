@@ -300,7 +300,14 @@ const LANDING = `<!doctype html><html lang="nb"><meta charset="utf-8"><meta name
 <h1>Skjold-hjem</h1><p>Sky-reléet kjører, men web-UI-et er ikke lagt ut ennå (bygg <code>skjold/app</code> før <code>wrangler deploy</code>).</p>
 <p>API: <a href="/api/hjem/steder">/api/hjem/steder</a></p></body></html>`;
 
+// /api/stack/* er det samme som /api/hjem/stack/*, men med CORS for Stack-ene på Skjold-adressene (stackCors).
 export default {
+  async fetch(req, env, ctx) {
+    if (!new URL(req.url).pathname.startsWith("/api/stack/")) return hoved.fetch(req, env, ctx);
+    return stackCors(req, env, req.method === "OPTIONS" ? new Response(null, { status: 204 }) : await hoved.fetch(req, env, ctx));
+  },
+};
+const hoved = {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
     const p = url.pathname;
@@ -451,12 +458,14 @@ export default {
     if (p === "/google/konto" || p === "/google/konto/") return googleKontoSide(req, env, url, ctx);
     if (p === "/api/post/avmeld") return bakVern(env, req, "post/avmeld", () => postAvmeld(req, env, url), { erFeil: (s) => s === 400 });
     if (p === "/koble" || p === "/koble/") return kobleSide(req, env, url, ctx);
+    // --- Skjold Stack: åpne Stack for boligen du er i (innlogget) ---
+    if ((p === "/stack" || p === "/stack/") && (req.method === "GET" || req.method === "HEAD")) return stackSide(req, env, url);
     // --- Skjold Nettleser: godkjenningssiden (innlogget) og synk-API-et (Bearer skn_…, CORS *) ---
     if (p === "/nettleser/koble" || p === "/nettleser/koble/") return nettleserSide(req, env, url, ctx);
     if (p.startsWith("/api/nettleser/")) return nettleserApi(req, env, url, ctx);
 
     // --- brukere (bak Access) ---
-    if (p === "/api/hjem" || p.startsWith("/api/hjem/") || p === "/api/valhalla" || p.startsWith("/api/valhalla/")) {
+    if (p === "/api/hjem" || p.startsWith("/api/hjem/") || p === "/api/valhalla" || p.startsWith("/api/valhalla/") || p.startsWith("/api/stack/")) {
       // CSRF: identiteten kommer fra cookies (Access, skjold_okt med SameSite=None), så kall som endrer noe må komme fra oss
       if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && !opphavOk(req, url, env)) return feil(403, "feil opphav");
       const epost = await bruker(req, env);
@@ -479,6 +488,10 @@ export default {
       const BEKREFT = ["/api/hjem/konto/2fa/bekreft", "/api/hjem/konto/passkey/login-start", "/api/hjem/konto/passkey/login", "/api/hjem/konto/godkjenn/start", "/api/hjem/konto/godkjenn/status"];
       if (BEKREFT.includes(p)) return medOkt(await bekreftApi(req, env, epost, url, okt));
       if (!okt.bekreftet) return medOkt(json({ error: "2fa", tofa: true, melding: "Bekreft at det er deg" }, 401));
+      if (p.startsWith("/api/stack/") || p.startsWith("/api/hjem/stack/")) {   // Stack per bolig
+        if (som && req.method !== "GET") return feil(403, "ikke tillatt mens du er logget inn som en annen konto");
+        return medOkt(await boligApi(req, env, som ? som.epost : epost, url));
+      }
       if (som && p.startsWith("/api/hjem")) {   // Valhalla: tjenesteeieren er logget inn som en annen konto
         if (somSperret(p, req.method)) return feil(403, "ikke tillatt mens du er logget inn som en annen konto");
         if (req.method !== "GET") await logg(env, "som_handling", som.epost, { av: epost, tekst: req.method + " " + p });
@@ -3974,7 +3987,25 @@ function serverInfo(b) {
   const sti = rensSti(r.path ?? r.sti);
   if (sti === null) return { feil: "ugyldig remote.path" };
   const fjernValg = { av: r.enabled === false, navn: r.name ? String(r.name).toLowerCase().trim().slice(0, 30) : "", sti };
-  return { kind, name, version, urls: { remote, local }, redirect_uris: redirects, port, upstream, fjernValg };
+  const bolig = lesBolig(b);
+  if (bolig && bolig.feil) return bolig;
+  return { kind, name, version, urls: { remote, local }, redirect_uris: redirects, port, upstream, fjernValg, ...(bolig ? { bolig } : {}) };
+}
+/** Boligen en Skjold Stack står i (Stack per bolig): `bolig: {navn, nett: ["192.168.1.0/24"]}`. null når den ikke er med. */
+function lesBolig(b) {
+  const x = b.bolig && typeof b.bolig === "object" ? b.bolig : typeof b.bolig === "string" ? { navn: b.bolig } : null;
+  if (!x) return null;
+  const navn = String(x.navn ?? x.name ?? "").replace(/[\u0000-\u001f<>]/g, "").replace(/\s+/g, " ").trim().slice(0, 40);
+  const nett = (Array.isArray(x.nett) ? x.nett : []).map((n) => String(n).trim()).slice(0, 8);
+  if (nett.some((n) => !gyldigCidr(n))) return { feil: "ugyldig nett i bolig.nett (bruk CIDR, f.eks. 192.168.1.0/24)" };
+  return { navn, nett };
+}
+/** IPv4- eller IPv6-nett i CIDR-form: 192.168.1.0/24, fd00::/64. */
+function gyldigCidr(n) {
+  const m = /^([^/]+)\/(\d{1,3})$/.exec(n);
+  if (!m) return false;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(m[1])) return m[1].split(".").every((x) => +x <= 255) && +m[2] <= 32;
+  return /^[0-9a-f:]{2,39}$/i.test(m[1]) && m[1].includes(":") && +m[2] <= 128;
 }
 /** Stien en tjeneste ligger under hos serveren («/kalender/»). Tom for roten, ellers /…/ med skråstrek til slutt; null er ugyldig. */
 function rensSti(v) {
@@ -4097,7 +4128,7 @@ async function cloudApi(req, env, url) {
   // Google-megleren (Google Kalender med ett klikk): egen blokk lenger ned.
   const gm = /^\/api\/cloud\/servers\/(srv_[a-z0-9]+)\/google\/(start|claim|token|konto-token|gr_[a-z2-7]{16})$/.exec(p);
   if (gm) return googleApi(req, env, url, gm[1], gm[2]);
-  const nabo = /^\/api\/cloud\/servers\/(srv_[a-z0-9]+)\/(naboer|tjenestetoken)$/.exec(p);
+  const nabo = /^\/api\/cloud\/servers\/(srv_[a-z0-9]+)\/(naboer|tjenestetoken|boliger)$/.exec(p);
   if (nabo) return naboApi(req, env, iss, nabo[1], nabo[2], url);
   if (p === "/api/cloud/epost/del") return postDel(req, env, url, reg, svar);
   if (p === "/api/cloud/epost/tilbakestill") return postTilbakestill(req, env, reg, svar);
@@ -4154,6 +4185,8 @@ async function cloudApi(req, env, url) {
       const urls = srv.remote && srv.remote.enabled ? { ...info.urls, remote: srv.remote.url } : info.urls;
       if (srv.remote && srv.remote.enabled && info.redirect_uris.length && !info.redirect_uris.includes(callback(srv.remote.url))) info.redirect_uris.unshift(callback(srv.remote.url));
       const ny = { ...srv, name: info.name, version: info.version, urls, port: info.port, upstream: info.upstream, sist: Math.floor(Date.now() / 1000) };
+      // Stack per bolig: navnet og nettene fra Stack, og boligens offentlige IP (bare en hash) med tidspunkt, hver gang.
+      if (srv.kind === "skjold-stack") ny.bolig = { ...flettBolig(srv.bolig, info.bolig), ...(await boligIp(req, ny.sist)) };
       // Flyttet serveren (ny port eller upstream, f.eks. fra Proxmox til Unraid), må tunnelen sende trafikken dit.
       // Ingress settes ellers bare når adressen lages, og da svarer adressen ikke etter flyttingen.
       const r = srv.remote;
@@ -4167,7 +4200,7 @@ async function cloudApi(req, env, url) {
       const k = (await (await intern(reg, "/oidc/klient-hent", { id: srv.client_id })).json()).klient;
       if (k && info.redirect_uris.length) await intern(reg, "/oidc/klient-lagre", { klient: { ...k, navn: info.name, redirects: info.redirect_uris } });
       await alleFliser(env, ny);
-      return svar({ ok: true, server_id: srv.id });
+      return svar({ ok: true, server_id: srv.id, ...(ny.bolig ? { bolig: { id: ny.bolig.id, navn: boligNavn(ny) } } : {}) });
     }
     if (req.method === "DELETE") {
       await fjerntilgangAv(env, reg, srv);
@@ -4286,6 +4319,8 @@ async function kobleServer(env, reg, iss, epost, d, valg = {}, tidligere = null)
   const srv = { id: "srv_" + tilfeldig(16, "abcdefghijklmnopqrstuvwxyz0123456789"), eier: epost, kind: d.kind, name: d.name, version: d.version, urls: d.urls,
     hemmelighet: await sha256hex(server_secret), laget: naa, sist: naa, client_id: "", port: d.port || 7979, upstream: d.upstream || "127.0.0.1", remote: { enabled: false },
     ...(d.instans ? { instans: d.instans } : {}), ...(d.fjernValg && d.fjernValg.sti ? { sti: d.fjernValg.sti } : {}) };
+  // Stack per bolig: boligen (id, navn fra Cloud, standard, offentlig IP) følger med når samme Stack kobles på nytt.
+  if (d.kind === "skjold-stack") srv.bolig = flettBolig(tidligere && tidligere.bolig, d.bolig);
   // Kobles samme server på nytt, flyttes tunnelen over (samme adresse, DNS og tunnel), så adressen virker hele tiden.
   // Bare hvis det feiler, slettes den gamle tunnelen og en ny lages under (med samme navn).
   let tunnelToken = null, flyttet = false;
@@ -4682,6 +4717,161 @@ async function servereApi(req, env, epost, del, b) {
     return json(await vis(srv));
   }
   return feil(405, "metode ikke støttet");
+}
+// ---------- Skjold Stack: én Stack per bolig ----------
+// Hver bolig (leiligheten, hytta, foreldrene …) har sin egen Skjold Stack. Stack melder boligens navn, lokale adresser
+// og nett (CIDR) i hjerteslaget (PUT /api/cloud/servers/<id>), og Cloud lagrer boligens offentlige IP (bare en hash) med
+// tidspunkt. /stack (og GET /api/stack/her) sammenligner den besøkendes IP med boligene og sender til riktig Stack:
+// først den lokale adressen (prøves fra nettleseren), ellers tunnelen. Uten treff: sist brukte bolig, så standard.
+const BOLIG_IP_SEK = 24 * 3600;   // en IP som ikke er meldt på et døgn, regnes ikke som «her»
+const BOLIG_COOKIE = "skjold_stack_bolig";
+/** Boligen etter et hjerteslag eller en ny kobling: id-en og valgene i Cloud blir stående, navn og nett kommer fra Stack. */
+function flettBolig(gml, inn) {
+  const b = { ...(gml || {}) };
+  if (!b.id) b.id = "bol_" + tilfeldig(12, "abcdefghijklmnopqrstuvwxyz0123456789");
+  if (inn) {
+    // Har eieren gitt boligen et navn i Cloud, gjelder det til navnet blir byttet i Stack igjen.
+    if (b.egetNavn && inn.navn && inn.navn !== b.navnVed) { delete b.egetNavn; delete b.navnVed; }
+    if (inn.navn) b.navn = inn.navn;
+    b.nett = inn.nett;
+  }
+  return b;
+}
+/** Hash av den offentlige IP-en (CF-Connecting-IP) og når den ble sett. Selve adressen lagres ikke. */
+async function boligIp(req, naa) {
+  const ip = req.headers.get("cf-connecting-ip") || "";
+  return ip ? { ip: (await sha256hex("skjold-bolig-ip:" + ip)).slice(0, 40), ipSett: naa } : {};
+}
+const besokIp = async (req) => (await boligIp(req, 0)).ip || "";
+/** Navnet brukerne ser: navnet fra Cloud, navnet fra Stack, servernavnet eller adressen. */
+function boligNavn(srv) {
+  const b = srv.bolig || {};
+  if (b.egetNavn || b.navn) return b.egetNavn || b.navn;
+  const n = String(srv.name || "").trim();
+  if (n && !/^skjold( stack)?$/i.test(n)) return n;
+  return srv.remote && srv.remote.enabled ? srv.remote.hostname.split(".")[0] : "Skjold Stack";
+}
+/** Én bolig slik appene og /stack ser den. `ip` er den besøkendes hash (tom = ukjent), `sist` er sist brukte bolig-id. */
+function visBolig(srv, ip, naa, sist) {
+  const b = srv.bolig || {};
+  const lokal = ((srv.urls && srv.urls.local) || []).filter((u) => { try { return !/^172\.(1[7-9]|2\d|3[01])\./.test(new URL(u).hostname); } catch { return false; } });
+  const url = srv.remote && srv.remote.enabled ? srv.remote.url : (srv.urls && srv.urls.remote) || "";
+  return { id: b.id || srv.id, server_id: srv.id, navn: boligNavn(srv), url, lokal, nett: b.nett || [],
+    standard: !!b.standard, sist_brukt: !!sist && sist === (b.id || srv.id),
+    her: !!ip && b.ip === ip && naa - (b.ipSett || 0) < BOLIG_IP_SEK,
+    ip_kjent: !!b.ipSett, sett: srv.sist || null, pa_nett: !!srv.sist && naa - srv.sist < 900 };
+}
+const boligRekke = (a, b) => (b.her - a.her) || (b.standard - a.standard) || String(a.navn).localeCompare(String(b.navn), "nb");
+/**
+ * Hvilken bolig skal /stack åpne? → {bolig, grunn, prov}. `prov` er boligene nettleseren skal prøve den lokale adressen til
+ * (i rekkefølge) før den bruker tunnelen. grunn: ip (én treff), delt-ip (flere boliger bak samme IP), sist, standard, nyest, ingen.
+ */
+export function velgBolig(boliger) {
+  if (!boliger.length) return { bolig: null, grunn: "ingen", prov: [] };
+  const treff = boliger.filter((b) => b.her);
+  const blant = (l) => l.find((b) => b.sist_brukt) || l.find((b) => b.standard);
+  const nyest = (l) => [...l].sort((a, b) => (b.sett || 0) - (a.sett || 0))[0];
+  if (treff.length === 1) return { bolig: treff[0], grunn: "ip", prov: treff };
+  if (treff.length > 1) { const v = blant(treff) || nyest(treff); return { bolig: v, grunn: "delt-ip", prov: [v, ...treff.filter((b) => b !== v)] }; }
+  const v = boliger.find((b) => b.sist_brukt) || boliger.find((b) => b.standard) || nyest(boliger);
+  // Reserve: boliger som aldri har meldt IP-en sin (eldre Stack), prøves lokalt fra nettleseren.
+  return { bolig: v, grunn: v.sist_brukt ? "sist" : v.standard ? "standard" : "nyest", prov: boliger.filter((b) => !b.ip_kjent && b.lokal.length) };
+}
+/**
+ * Boligene for en innlogget bruker (konto-appen, /stack og appene). Også under /api/stack/ (CORS for Stack-adressene).
+ *   GET    …/stack/boliger           → {boliger:[{id,server_id,navn,url,lokal,nett,standard,sist_brukt,her,ip_kjent,sett,pa_nett}], her}
+ *   GET    …/stack/her[?sist=<id>]   → {bolig, grunn, prov, boliger}
+ *   PUT    …/stack/boliger/<id>      {navn?, standard?} → nytt navn (tomt = navnet fra Stack) og standard bolig
+ *   DELETE …/stack/boliger/<id>      → fjerner Stack-en fra kontoen (som «Fjern fra kontoen» under Koblede servere)
+ */
+async function boligApi(req, env, epost, url) {
+  const reg = registerStub(env), m = req.method, naa = Math.floor(Date.now() / 1000);
+  const del = url.pathname.replace(/^\/api\/(hjem\/)?stack/, "");
+  const svar = (d, s = 200) => json(d, s, { "cache-control": "no-store" });
+  const mine = async () => (await (await intern(reg, "/cloud/servere", { eier: epost })).json()).servere.filter((x) => x.kind === "skjold-stack");
+  const sist = String(url.searchParams.get("sist") || cookie(req, BOLIG_COOKIE) || "").slice(0, 40);
+  const alle = async () => { const ip = await besokIp(req); return (await mine()).map((x) => visBolig(x, ip, naa, sist)).sort(boligRekke); };
+  if (del === "/boliger" && m === "GET") { const l = await alle(); return svar({ boliger: l, her: (l.find((b) => b.her) || {}).id || null }); }
+  if (del === "/her" && m === "GET") { const l = await alle(); return svar({ ...velgBolig(l), boliger: l }); }
+  const mb = /^\/boliger\/([a-z0-9_]{4,40})$/.exec(del);
+  if (!mb) return feil(404, "finnes ikke");
+  const liste = await mine();
+  const srv = liste.find((x) => (x.bolig && x.bolig.id) === mb[1] || x.id === mb[1]);
+  if (!srv) return feil(404, "ukjent bolig");
+  if (m === "PUT") {
+    const b = await lesJson(req);
+    srv.bolig = flettBolig(srv.bolig, null);
+    if (b.navn !== undefined) {
+      const navn = String(b.navn || "").replace(/[\u0000-\u001f<>]/g, "").replace(/\s+/g, " ").trim().slice(0, 40);
+      if (navn) { srv.bolig.egetNavn = navn; srv.bolig.navnVed = srv.bolig.navn || ""; } else { delete srv.bolig.egetNavn; delete srv.bolig.navnVed; }
+    }
+    if (b.standard !== undefined) {
+      for (const x of liste) if (x.id !== srv.id && x.bolig && x.bolig.standard) { delete x.bolig.standard; await intern(reg, "/cloud/server-lagre", { server: x }); }
+      if (b.standard) srv.bolig.standard = true; else delete srv.bolig.standard;
+    }
+    await intern(reg, "/cloud/server-lagre", { server: srv });
+    await logg(env, "stack_bolig_endret", epost, { tekst: boligNavn(srv) + (b.standard ? " (standard)" : "") });
+    return svar({ ok: true, bolig: visBolig(srv, await besokIp(req), naa, sist) });
+  }
+  if (m === "DELETE") return servereApi(req, env, epost, "/servere/" + srv.id, {});
+  return feil(405, "metode ikke støttet");
+}
+/** CORS for /api/stack/*: Stack-ene på Skjold-adressene (https://stack-….<sone>) kan lese svaret med innloggingen sin. */
+function stackCors(req, env, r) {
+  const o = req.headers.get("origin") || "";
+  let ok = false;
+  try {
+    const u = new URL(o), sone = tunnelSone(env);
+    ok = u.protocol === "https:" && (u.hostname === sone || u.hostname.endsWith("." + sone));
+  } catch {}
+  if (!ok && o && String(env.TILLATTE_OPPHAV || "").split(/[,\s]+/).includes(o)) ok = true;
+  const ny = new Response(r.body, r);
+  ny.headers.append("vary", "origin");
+  if (ok) {
+    ny.headers.set("access-control-allow-origin", o);
+    ny.headers.set("access-control-allow-credentials", "true");
+    ny.headers.set("access-control-allow-methods", "GET, OPTIONS");
+    ny.headers.set("access-control-max-age", "600");
+  }
+  return ny;
+}
+/**
+ * /stack: mellomsiden som åpner Stack for boligen du er i. ?velg=1 viser velgeren («Bytt bolig»), ?bolig=<id> åpner den
+ * boligen (og husker den som sist brukt). Lokale adresser prøves fra nettleseren (GET <lokal>/api/bolig/ping, 1,5 s).
+ */
+async function stackSide(req, env, url) {
+  if (!(await bruker(req, env))) return new Response(null, { status: 302, headers: { location: "/inn?neste=" + encodeURIComponent("/stack" + url.search), "cache-control": "no-store" } });
+  const js = `const Q=new URLSearchParams(location.search),$=(i)=>document.getElementById(i),C=${JSON.stringify(BOLIG_COOKIE)};
+const esc=(s)=>String(s??'').replace(/[&<>"']/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+const husk=(id)=>{document.cookie=C+'='+encodeURIComponent(id)+'; Path=/; Max-Age=31536000; SameSite=Lax'+(location.protocol==='https:'?'; Secure':'');};
+const siden=(t)=>{if(!t)return'aldri sett';const s=Math.max(0,Date.now()/1000-t);return s<120?'sett nå':s<3600?'sett for '+Math.floor(s/60)+' min siden':s<86400?'sett for '+Math.floor(s/3600)+' t siden':'sett for '+Math.floor(s/86400)+' d siden';};
+let D=null,avbrutt=false;
+async function ping(b){if(!b.lokal||!b.lokal.length)return'';const v=b.lokal.map((u)=>fetch(u.replace(/\\/+$/,'')+'/api/bolig/ping',{mode:'cors',cache:'no-store',credentials:'omit',targetAddressSpace:'local',signal:AbortSignal.timeout(1500)})
+.then((r)=>r.json()).then((j)=>{if(j&&j.bolig===b.id)return u.replace(/\\/+$/,'');throw 0;}));try{return await Promise.any(v);}catch{return'';}}
+async function gaa(b,prov){husk(b.id);$('t').textContent='Åpner Stack i '+b.navn+' …';$('s').textContent='Prøver adressen på hjemmenettet først.';
+for(const x of prov){const u=await ping(x);if(avbrutt)return;if(u){husk(x.id);location.replace(u+'/');return;}}
+if(avbrutt)return;if(b.url){location.replace(b.url);return;}
+vis('Stack i '+b.navn+' har ingen Skjold-adresse, og svarte ikke på hjemmenettet.');}
+function vis(melding){avbrutt=true;$('t').textContent='Bytt bolig';$('s').textContent=melding||'Velg hvilken Stack du vil åpne.';$('v').style.display='none';
+$('l').innerHTML=(D.boliger||[]).map((b)=>'<button class="bo" data-id="'+esc(b.id)+'"><b>'+esc(b.navn)+(b.standard?' <small>· standard</small>':'')+'</b><span class="'+(b.her?'her':'')+'">'+(b.her?'Her nå':siden(b.sett))+(b.url?'':' · bare hjemmenettet')+'</span></button>').join('')||'<p>Ingen Skjold Stack er koblet til kontoen ennå.</p>';
+for(const k of document.querySelectorAll('.bo'))k.onclick=()=>{const b=D.boliger.find((x)=>x.id===k.dataset.id);avbrutt=false;$('l').innerHTML='';$('v').style.display='';gaa(b,[b]);};}
+$('v').onclick=()=>vis();
+(async()=>{const r=await fetch('/api/hjem/stack/her',{credentials:'same-origin'});D=await r.json().catch(()=>({}));
+if(r.status===401){$('t').textContent='Bekreft at det er deg';$('s').innerHTML='Åpne <a href="/konto/">Skjold Cloud</a> og bekreft innloggingen, og prøv igjen.';$('v').style.display='none';return;}
+if(!r.ok){$('t').textContent='Det gikk ikke';$('s').textContent=D.feil||D.error||'Prøv igjen om litt.';$('v').style.display='none';return;}
+const valgt=Q.get('bolig')&&D.boliger.find((b)=>b.id===Q.get('bolig'));
+if(valgt)return gaa(valgt,[valgt]);
+if(Q.has('velg')||!D.bolig)return vis(D.bolig?'':'Ingen Skjold Stack er koblet til kontoen ennå.');
+const prov=D.prov.some((b)=>b.id===D.bolig.id)?D.prov:[...D.prov,D.bolig];
+gaa(D.bolig,D.grunn==='ip'||D.grunn==='delt-ip'||!D.bolig.url?prov:D.prov);})().catch((e)=>{$('t').textContent='Det gikk ikke';$('s').textContent=String(e.message||e);});`;
+  const innhold = `<span class="m">SKJOLD STACK</span><h1 id="t">Finner boligen din …</h1><p id="s">Ser hvor du er.</p><div id="l" class="r kol"></div>
+<button id="v">Bytt bolig</button><small><a href="/konto/?side=cloud" style="color:#8b8b86">Boligene styres i Skjold Cloud</a></small>
+<style>.bo{height:auto!important;padding:12px 16px!important;display:flex!important;flex-direction:column;align-items:flex-start!important;gap:2px;text-align:left}.bo span{font-weight:400;font-size:13px;color:#8b8b86}.bo span.her{color:#7fd69b}.bo small{color:#f0c46a}</style>
+<script>${js}</script>`;
+  const r = html(side("Skjold Stack", innhold));
+  // Mellomsiden må kunne spørre Stack på hjemmenettet (http://192.168.1.20:8080/api/bolig/ping).
+  r.headers.set("content-security-policy", r.headers.get("content-security-policy").replace("connect-src 'self'", "connect-src 'self' http: https:"));
+  return r;
 }
 /** Tjenestene med lagringsgrense per person (Drive og Bilder følger quota_bytes fra medlemslisten). */
 const MED_KVOTE = new Set(["skjold-drive", "skjold-bilder"]);
@@ -5087,6 +5277,12 @@ async function naboApi(req, env, iss, id, hva, url) {
   if (!fra.sist || naa - fra.sist > 300) { fra.sist = naa; await intern(reg, "/cloud/server-lagre", { server: fra }); }
   const alle = (await (await intern(reg, "/cloud/servere", { eier: fra.eier })).json()).servere.filter((x) => x.id !== fra.id);
 
+  if (hva === "boliger") {   // Stack per bolig: Stack-ene på kontoen («Bytt bolig» øverst i Stack)
+    if (req.method !== "GET") return svar({ error: "method_not_allowed" }, 405);
+    if (fra.kind !== "skjold-stack") return svar({ error: "invalid_request", error_description: "bare for Skjold Stack" }, 400);
+    const boliger = [fra, ...alle].filter((x) => x.kind === "skjold-stack").map((x) => visBolig(x, "", naa, null)).sort(boligRekke);
+    return svar({ boliger, denne: visBolig(fra, "", naa, null).id, velger: iss + "/stack?velg=1" });
+  }
   if (hva === "naboer") {
     if (req.method !== "GET") return svar({ error: "method_not_allowed" }, 405);
     const kinds = String(url.searchParams.get("kind") || "").split(",").map((x) => x.trim()).filter(Boolean);
