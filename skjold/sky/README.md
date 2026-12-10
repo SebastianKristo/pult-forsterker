@@ -381,6 +381,40 @@ om side: hver er en egen server (egen `instance_id`), og den første får `stack
 
 Konto-appen viser boligene under Skjold Cloud › Boliger: nytt navn, standardbolig og fjern, og knappen «Åpne Stack her».
 
+### Statusside for alle boligene
+
+Konto-appen (`/konto/?side=status`) viser alle serverne du eier eller er med på, gruppert per bolig: oppe eller nede, om
+tunnelen (den offentlige adressen) svarer, diskplass og siste backup.
+
+**Hjerteslaget** er `PUT /api/cloud/servers/<id>` (Basic, samme felt som før). Send det jevnlig, helst hvert 1.–5. minutt.
+Valgfrie felt i tillegg:
+
+```json
+{ "name": "Backup", "version": "2.3.0", "urls": { "remote": "", "local": ["http://192.168.1.30:8090"] },
+  "bolig": { "navn": "Foreldrene" },
+  "helse": { "disk": [{ "navn": "data", "brukt": 950000000000, "total": 1000000000000 }], "backup_sist": "2026-12-10T03:00:00Z" } }
+```
+
+- `helse.disk`: høyst 10 disker, `brukt` og `total` i byte. Over 90 % vises som nesten full.
+- `helse.backup_sist`: siste vellykkede backup, ISO 8601 eller sekunder/millisekunder siden 1970 (`null` = ingen ennå).
+- `bolig.navn` (valgfritt for andre enn Stack): boligen serveren står i. Uten det plasseres serveren i boligen til Skjold
+  Stack med samme offentlige IP (Cloud lagrer bare en hash av IP-en ved hvert hjerteslag), ellers under «Uten bolig».
+- Ugyldig `helse` gir 400. Uten `helse` er alt som før.
+
+**Oppe eller nede:** en server som har meldt seg minst hvert 10. minutt (to hjerteslag med høyst 10 minutters mellomrom),
+er *overvåket*, og den er **nede** når det har gått over 10 minutter siden forrige. Servere som bare melder seg ved oppstart,
+vises som **stille** og varsles aldri som nede.
+
+**Tunnelsjekk (cron hvert 5. minutt, `[triggers]` i `wrangler.toml`):** Cloud henter fjerntilgangsadressen (eller
+`urls.remote` når den er en offentlig https-adresse) med 5 sekunders tidsgrense, høyst 120 per runde, de eldste sjekkene først.
+Lokale og private adresser sjekkes aldri. 502 og 520–530 (Cloudflare: tunnelen er nede, 1033 …) eller ingen svar er feil.
+To feil på rad regnes som «tunnelen er nede». Resultatet lagres i registeret (`ts:<server-id>`).
+
+`GET /api/hjem/konto/status` (innlogget) → `{boliger: [{id, navn, servere: [{id, navn, kind, produkt, versjon, rolle, deltAv,
+sist, alder, tilstand: "oppe"|"nede"|"stille", overvaket, intervall, tunnel: {vert, ok, status, t, feil, ms}|null,
+disk: [{navn, brukt, total, andel}], backup_sist, backup_alder}]}], oppsummering: {servere, oppe, nede, stille, tunnelFeil,
+diskFull}, t}`. Varsel når en server har vært borte i over 10 minutter eller tunnelen feiler: se «Varslingssenter».
+
 ### Google Kalender med ett klikk (Google-megler)
 
 En koblet server (Skjoldlab og Skjold Kalender) kan koble brukerne sine til Google Kalender uten at eieren av serveren

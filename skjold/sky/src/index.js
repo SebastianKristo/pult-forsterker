@@ -306,7 +306,15 @@ export default {
     if (!new URL(req.url).pathname.startsWith("/api/stack/")) return hoved.fetch(req, env, ctx);
     return stackCors(req, env, req.method === "OPTIONS" ? new Response(null, { status: 204 }) : await hoved.fetch(req, env, ctx));
   },
+  // Cron (wrangler.toml [triggers]): statussjekken av tunnelene, varsler og e-postsammendrag
+  async scheduled(ev, env, ctx) { ctx.waitUntil(cronRunde(env, ev).catch((e) => console.log("cron", String(e && e.stack || e)))); },
 };
+/** Én cron-runde. Tiden er cron-ens planlagte tid (scheduledTime), så rundene blir like selv om de starter litt sent. */
+async function cronRunde(env, ev) {
+  const naa = Math.floor(((ev && ev.scheduledTime) || Date.now()) / 1000);
+  const r = await statusRunde(env, naa);
+  return r;
+}
 const hoved = {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
@@ -917,6 +925,7 @@ async function kontoApi(req, env, epost, url, okt) {
   }
   if (del === "/apper" || del.startsWith("/apper/")) return apperApi(req, env, epost, del, b);
   if (del === "/mine-tjenester" && m === "GET") return json(await mineTjenester(env, epost, utsteder(env, url)));
+  if (del === "/status" && m === "GET") return json(await statusApi(env, epost));
   if (del === "/google" || del.startsWith("/google/")) return googleKontoApi(req, env, epost, del, b, url);
   if (del === "/servere" || del.startsWith("/servere/")) return servereApi(req, env, epost, del, b);
   if (del === "/personer" || del.startsWith("/personer/")) return personerApi(req, env, epost, del, b, url);
@@ -4235,6 +4244,33 @@ function lesBolig(b) {
   if (nett.some((n) => !gyldigCidr(n))) return { feil: "ugyldig nett i bolig.nett (bruk CIDR, f.eks. 192.168.1.0/24)" };
   return { navn, nett };
 }
+/**
+ * Helse fra hjerteslaget: `helse: {disk: [{navn, brukt, total}], backup_sist}`. Byte som tall; backup_sist er ISO-tid,
+ * sekunder eller millisekunder siden 1970, eller null. → null (ikke med), {feil} eller {disk, backup_sist}.
+ */
+function lesHelse(h) {
+  if (h === undefined || h === null) return null;
+  if (typeof h !== "object" || Array.isArray(h)) return { feil: "helse må være et objekt" };
+  const ut = {};
+  if (h.disk !== undefined && h.disk !== null) {
+    if (!Array.isArray(h.disk) || h.disk.length > 10) return { feil: "helse.disk må være en liste med høyst 10 disker" };
+    ut.disk = [];
+    for (const d of h.disk) {
+      const brukt = Number(d && d.brukt), total = Number(d && d.total);
+      if (!d || typeof d !== "object" || !Number.isFinite(brukt) || !Number.isFinite(total) || brukt < 0 || total <= 0 || total > 1024 ** 6) return { feil: "helse.disk: brukt og total må være byte (tall), total > 0" };
+      ut.disk.push({ navn: String(d.navn ?? "").replace(/[\u0000-\u001f<>]/g, "").trim().slice(0, 40) || "Disk", brukt: Math.min(brukt, total), total });
+    }
+  }
+  if (h.backup_sist !== undefined) {
+    if (h.backup_sist === null || h.backup_sist === "") ut.backup_sist = null;
+    else {
+      const v = h.backup_sist, n = typeof v === "number" ? (v > 1e12 ? v / 1000 : v) : Date.parse(String(v)) / 1000;
+      if (!Number.isFinite(n) || n < 1e9 || n > Date.now() / 1000 + 86400) return { feil: "helse.backup_sist må være en tid (ISO 8601 eller sekunder)" };
+      ut.backup_sist = Math.floor(n);
+    }
+  }
+  return ut;
+}
 /** IPv4- eller IPv6-nett i CIDR-form: 192.168.1.0/24, fd00::/64. */
 function gyldigCidr(n) {
   const m = /^([^/]+)\/(\d{1,3})$/.exec(n);
@@ -4415,12 +4451,24 @@ async function cloudApi(req, env, url) {
       return svar(remoteSvar(srv.remote));
     }
     if (req.method === "PUT") {
-      const info = serverInfo({ kind: srv.kind, ...(await lesJson(req)) });
+      const inn = await lesJson(req);
+      const info = serverInfo({ kind: srv.kind, ...inn });
       if (info.feil) return svar({ error: "invalid_request", error_description: info.feil }, 400);
+      // Statussiden: diskplass og siste backup (valgfritt, se README «Statusside for alle boligene»)
+      const helse = lesHelse(inn.helse);
+      if (helse && helse.feil) return svar({ error: "invalid_request", error_description: helse.feil }, 400);
       // med fjerntilgang er tunneladressen den eksterne, og den må stå blant redirect-URI-ene
       const urls = srv.remote && srv.remote.enabled ? { ...info.urls, remote: srv.remote.url } : info.urls;
       if (srv.remote && srv.remote.enabled && info.redirect_uris.length && !info.redirect_uris.includes(callback(srv.remote.url))) info.redirect_uris.unshift(callback(srv.remote.url));
       const ny = { ...srv, name: info.name, version: info.version, urls, port: info.port, upstream: info.upstream, sist: Math.floor(Date.now() / 1000) };
+      // Hvor ofte serveren melder seg: bare servere som sender hjerteslag jevnlig (høyst hvert 10. minutt), overvåkes.
+      if (srv.sist && ny.sist > srv.sist) ny.intervall = ny.sist - srv.sist;
+      if (helse) ny.helse = { ...helse, t: ny.sist };
+      // Hvilken bolig serveren står i: samme offentlige IP (hash) som en Skjold Stack, eller navnet serveren melder selv.
+      if (srv.kind !== "skjold-stack") {
+        Object.assign(ny, await boligIp(req, ny.sist));
+        if (info.bolig && info.bolig.navn) ny.boligNavn = info.bolig.navn; else delete ny.boligNavn;
+      }
       // Stack per bolig: navnet og nettene fra Stack, og boligens offentlige IP (bare en hash) med tidspunkt, hver gang.
       if (srv.kind === "skjold-stack") ny.bolig = { ...flettBolig(srv.bolig, info.bolig), ...(await boligIp(req, ny.sist)) };
       // Flyttet serveren (ny port eller upstream, f.eks. fra Proxmox til Unraid), må tunnelen sende trafikken dit.
@@ -4687,7 +4735,14 @@ async function cloudRegister(st, sti, b) {
   }
   if (sti === "/cloud/server-hent") return json({ server: (await st.get("sv:" + String(b.id || ""))) || null });
   if (sti === "/cloud/server-lagre") { await st.put("sv:" + b.server.id, b.server); return json({ ok: true }); }
-  if (sti === "/cloud/server-slett") { await st.delete("sv:" + b.id); return json({ ok: true }); }
+  if (sti === "/cloud/server-slett") { await st.delete(["sv:" + b.id, "ts:" + b.id]); return json({ ok: true }); }
+  // Statussiden: tunnelsjekken og varselstatusen fra cron, per server
+  if (sti === "/cloud/status-hent") {
+    const ider = (b.ider || []).slice(0, 500).map((x) => "ts:" + x), ut = {};
+    for (let i = 0; i < ider.length; i += 128) for (const [k, v] of await st.get(ider.slice(i, i + 128))) ut[k.slice(3)] = v;
+    return json({ status: ut });
+  }
+  if (sti === "/cloud/status-sett") { await st.put("ts:" + b.id, b.status); return json({ ok: true }); }
   // Valhalla: alle servere og koblingsnøkler på tvers av kontoene (hashene av nøklene blir i registeret)
   if (sti === "/cloud/alle-servere") return json({ servere: [...(await st.list({ prefix: "sv:" })).values()] });
   if (sti === "/cloud/alle-autonokler") return json({ nokler: [...(await st.list({ prefix: "ak:" })).values()] });
@@ -4960,6 +5015,111 @@ async function servereApi(req, env, epost, del, b) {
   }
   return feil(405, "metode ikke støttet");
 }
+// ---------- Statusside for alle boligene (konto-appen › Status) ----------
+// Serverne melder seg med hjerteslaget (PUT /api/cloud/servers/<id>), gjerne med `helse` (disk og backup). Hvert 5. minutt
+// (cron) sjekker Cloud at den offentlige adressen svarer (tunnelen), med kort tidsgrense. Statusen grupperes per bolig:
+// Stack-boligen med samme offentlige IP, navnet serveren melder (`bolig: {navn}`), ellers «Uten bolig».
+const NEDE_SEK = 600;            // en server som sender hjerteslag jevnlig, er nede etter 10 minutter uten
+const OVERVAK_INTERVALL = 600;   // bare servere som melder seg minst hvert 10. minutt, overvåkes (eldre servere melder bare ved oppstart)
+const TUNNEL_TIMEOUT_MS = 5000;
+const TUNNEL_MAKS_PER_RUNDE = 120;
+/** Adressen Cloud sjekker for en server: tunnelen (fjerntilgang) eller serverens egen offentlige https-adresse. */
+function tunnelAdresse(srv, egenVert = "") {
+  const u = srv.remote && srv.remote.enabled && srv.remote.url ? srv.remote.url : srv.urls && srv.urls.remote;
+  return u && offentligHttps(u, egenVert) ? u : "";
+}
+/** Én sjekk: svarer adressen? 520–530 er Cloudflare-feil (tunnelen nede, 1033 osv.), og tidsavbrudd er nede. */
+async function sjekkTunnel(u) {
+  const start = Date.now();
+  try {
+    const r = await fetch(u, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(TUNNEL_TIMEOUT_MS), headers: { "user-agent": "SkjoldCloud-status/1" } });
+    r.body?.cancel?.();
+    return { ok: !(r.status >= 520 && r.status <= 530) && r.status !== 502, status: r.status, ms: Date.now() - start };
+  } catch (e) { return { ok: false, status: 0, ms: Date.now() - start, feil: /timeout|abort/i.test(String(e && e.name)) ? "tidsavbrudd" : "ingen kontakt" }; }
+}
+const overvaket = (srv) => !!srv.intervall && srv.intervall <= OVERVAK_INTERVALL;
+/** Tilstanden brukerne ser: oppe, nede (overvåket og borte > 10 min) eller stille (melder seg ikke jevnlig). */
+function serverTilstand(srv, naa) {
+  const alder = srv.sist ? naa - srv.sist : null;
+  if (alder !== null && alder <= NEDE_SEK) return "oppe";
+  return overvaket(srv) ? "nede" : "stille";
+}
+/** Én server i statusen. `st` er tunnelsjekken og varselstatusen fra cron (registeret, «ts:<id>»). */
+function statusServer(srv, st, epost, naa) {
+  const rolle = medlemmer(srv).find((x) => x.epost === epost)?.rolle || "member";
+  const h = srv.helse || {};
+  const tu = tunnelAdresse(srv);
+  return { id: srv.id, navn: srv.name || SERVERTYPER[srv.kind]?.navn || srv.kind, kind: srv.kind, produkt: SERVERTYPER[srv.kind]?.navn || srv.kind,
+    versjon: srv.version || "", rolle, deltAv: rolle === "owner" ? "" : srv.eier, sist: srv.sist || null, alder: srv.sist ? naa - srv.sist : null,
+    tilstand: serverTilstand(srv, naa), overvaket: overvaket(srv), intervall: srv.intervall || null,
+    tunnel: tu ? { vert: new URL(tu).host, ok: st && st.tunnel ? st.tunnel.ok : null, status: st && st.tunnel ? st.tunnel.status : null, t: st && st.tunnel ? st.tunnel.t : null,
+      feil: st && st.tunnel ? st.tunnel.feil || "" : "", ms: st && st.tunnel ? st.tunnel.ms : null } : null,
+    disk: (h.disk || []).map((d) => ({ ...d, andel: d.total ? Math.round((d.brukt / d.total) * 1000) / 1000 : 0 })),
+    backup_sist: h.backup_sist ?? null, backup_alder: h.backup_sist ? naa - h.backup_sist : null, helse_t: h.t || null };
+}
+/** Grupper serverne per bolig. → [{id, navn, servere: [...]}] */
+function statusBoliger(servere, naa) {
+  const boliger = new Map(), stacks = servere.filter((x) => x.kind === "skjold-stack");
+  const hent = (id, navn) => { if (!boliger.has(id)) boliger.set(id, { id, navn, servere: [] }); return boliger.get(id); };
+  for (const st of stacks) hent((st.bolig && st.bolig.id) || st.id, boligNavn(st));
+  for (const srv of servere) {
+    let b;
+    if (srv.kind === "skjold-stack") b = hent((srv.bolig && srv.bolig.id) || srv.id, boligNavn(srv));
+    else {
+      const st = srv.ip ? stacks.find((x) => x.bolig && x.bolig.ip === srv.ip && Math.abs((x.bolig.ipSett || 0) - (srv.ipSett || 0)) < BOLIG_IP_SEK) : null;
+      if (st) b = hent((st.bolig && st.bolig.id) || st.id, boligNavn(st));
+      else if (srv.boligNavn) b = [...boliger.values()].find((x) => x.navn.toLowerCase() === srv.boligNavn.toLowerCase()) || hent("navn:" + srv.boligNavn.toLowerCase(), srv.boligNavn);
+      else b = hent("", "Uten bolig");
+    }
+    b.servere.push(srv);
+  }
+  return [...boliger.values()].filter((b) => b.servere.length)
+    .sort((a, b) => (a.id === "") - (b.id === "") || a.navn.localeCompare(b.navn, "nb"));
+}
+/** GET /api/hjem/konto/status → {boliger: [{id, navn, servere: […]}], oppsummering} for serverne du eier eller er med på. */
+async function statusApi(env, epost) {
+  const reg = registerStub(env), naa = Math.floor(Date.now() / 1000);
+  const { servere } = await (await intern(reg, "/cloud/servere-for", { epost })).json();
+  const { status } = await (await intern(reg, "/cloud/status-hent", { ider: servere.map((x) => x.id) })).json();
+  const boliger = statusBoliger(servere, naa).map((b) => ({ ...b, servere: b.servere.map((x) => statusServer(x, status[x.id], epost, naa))
+    .sort((a, c) => a.produkt.localeCompare(c.produkt, "nb") || a.navn.localeCompare(c.navn, "nb")) }));
+  const alle = boliger.flatMap((b) => b.servere);
+  return { boliger, oppsummering: { servere: alle.length, oppe: alle.filter((x) => x.tilstand === "oppe").length, nede: alle.filter((x) => x.tilstand === "nede").length,
+    stille: alle.filter((x) => x.tilstand === "stille").length, tunnelFeil: alle.filter((x) => x.tunnel && x.tunnel.ok === false).length,
+    diskFull: alle.filter((x) => x.disk.some((d) => d.andel >= 0.9)).length }, t: naa };
+}
+/**
+ * Cron (hvert 5. minutt): sjekk tunnelene og finn servere som har gått ned eller kommet opp igjen. Endringene gir varsler
+ * (statusVarsler). Lagres i registeret som «ts:<id>» = {tunnel: {ok, status, ms, t, feil}, feilRad, nede, tunnelNede}.
+ */
+async function statusRunde(env, naa = Math.floor(Date.now() / 1000)) {
+  const reg = registerStub(env);
+  const { servere } = await (await intern(reg, "/cloud/alle-servere", {})).json();
+  const { status } = await (await intern(reg, "/cloud/status-hent", { ider: servere.map((x) => x.id) })).json();
+  const endringer = [];
+  const sjekkes = servere.filter((x) => tunnelAdresse(x)).sort((a, b) => ((status[a.id]?.tunnel?.t) || 0) - ((status[b.id]?.tunnel?.t) || 0)).slice(0, TUNNEL_MAKS_PER_RUNDE);
+  const tunneler = new Map();
+  for (let i = 0; i < sjekkes.length; i += 10) {
+    await Promise.all(sjekkes.slice(i, i + 10).map(async (x) => { tunneler.set(x.id, { ...(await sjekkTunnel(tunnelAdresse(x))), t: naa }); }));
+  }
+  for (const srv of servere) {
+    const gml = status[srv.id] || {}, ny = { ...gml };
+    if (tunneler.has(srv.id)) {
+      ny.tunnel = tunneler.get(srv.id);
+      ny.feilRad = ny.tunnel.ok ? 0 : (gml.feilRad || 0) + 1;
+      // To feil på rad før varsel (én treg sjekk skal ikke vekke noen)
+      const tunnelNede = ny.feilRad >= 2;
+      if (tunnelNede !== !!gml.tunnelNede) endringer.push({ srv, hva: tunnelNede ? "tunnel_nede" : "tunnel_oppe", tunnel: ny.tunnel });
+      ny.tunnelNede = tunnelNede;
+    } else if (!tunnelAdresse(srv)) { delete ny.tunnel; delete ny.feilRad; ny.tunnelNede = false; }
+    const nede = serverTilstand(srv, naa) === "nede";
+    if (nede !== !!gml.nede) endringer.push({ srv, hva: nede ? "server_nede" : "server_oppe" });
+    ny.nede = nede;
+    if (JSON.stringify(ny) !== JSON.stringify(gml)) await intern(reg, "/cloud/status-sett", { id: srv.id, status: ny });
+  }
+  return { sjekket: sjekkes.length, endringer };
+}
+
 // ---------- Skjold Stack: én Stack per bolig ----------
 // Hver bolig (leiligheten, hytta, foreldrene …) har sin egen Skjold Stack. Stack melder boligens navn, lokale adresser
 // og nett (CIDR) i hjerteslaget (PUT /api/cloud/servers/<id>), og Cloud lagrer boligens offentlige IP (bare en hash) med
