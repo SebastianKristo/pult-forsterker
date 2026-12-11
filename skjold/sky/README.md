@@ -250,6 +250,33 @@ Skjoldlab …) deg inn uten nytt passord. Passkey virker som før: den er innlog
   `initiate_login_uri?iss=<Cloud>&target_link_uri=<adressen>` når tjenesten har meldt den (OIDC Core 4, tredjeparts-startet
   innlogging); tjenesten starter da `prompt=none` og du er inne med ett klikk. Ellers er `apne` adressen til tjenesten.
 
+### Finn serveren (appene slipper å skrive adressen)
+
+Appene (Drive, Kontor, Bilder, Media …) spør Cloud om adressen til serveren kontoen har:
+
+`GET /finn-tjeneste?tjeneste=<kind>&redirect_uri=<uri>&state=<s>`
+
+- `tjeneste`: serverens `kind`, med eller uten `skjold-` foran (`drive` = `skjold-drive`). Kjente: `media`, `musikk`,
+  `skriv`, `notat`, `bilder`, `stack`, `drive`, `backup`, `kontor`, `lab`, `kalender`, `glimt`. Kontor-appene bruker
+  `drive`, fordi Kontor ligger i Drive.
+- `redirect_uri`: bare app-skjemaer som starter med `skjold` og ender på `://finn`, f.eks. `skjolddokument://finn` eller
+  `skjolddrive://finn`. Alt annet (http, https, `javascript:`, andre skjemaer, sti, spørring) avvises med en feilside, så
+  stien kan ikke brukes til åpen viderekobling.
+- Uten økt i nettleseren: innloggingssiden (passkeyen starter med en gang; `login_hint=` noe annet enn `passkey` slår det
+  av), og så tilbake hit. Totrinn som ikke er bekreftet, må bekreftes først.
+- Serverne er de kontoen **eier eller har tilgang til** (delt for hånd eller fra familien). Adressen er den offentlige
+  (`urls.remote`, eller tunnelen når fjerntilgang er på), og bare `https`. En server uten https-adresse teller ikke.
+  - **Én:** `302` til `<redirect_uri>?server=<https-adresse>&navn=<navn>&state=<s>`.
+  - **Flere:** en velger med navn og adresse. Valget sender tilbake som over.
+  - **Ingen:** en side som forklarer det, med «Tilbake til appen» → `<redirect_uri>?error=ingen&state=<s>`.
+  - **Avbryt** (i velgeren): `<redirect_uri>?error=avbrutt&state=<s>`.
+- Aktivitetsloggen får `finn_tjeneste` med produktet og servernavnet (aldri adressen).
+- Liste for konto-appen og andre (innlogget): `GET /api/hjem/konto/tjenesteadresser` →
+  `{tjenester: [{kind, produkt, navn, adresse, eier}]}`. `adresse` er `""` når serveren ikke har en https-adresse.
+
+**Access:** legg `finn-tjeneste` til i Bypass-applikasjonen «Skjold-hjem OIDC» (sammen med `oauth/authorize`). Workeren
+leser identiteten selv (Access-JWT eller passkey-økten). Uten regelen virker det fortsatt, men Access spør om e-postkoden først.
+
 ### Felles utlogging
 
 | Hvordan | Hva skjer |
