@@ -277,6 +277,14 @@ Appene (Drive, Kontor, Bilder, Media …) spør Cloud om adressen til serveren k
 **Access:** legg `finn-tjeneste` til i Bypass-applikasjonen «Skjold-hjem OIDC» (sammen med `oauth/authorize`). Workeren
 leser identiteten selv (Access-JWT eller passkey-økten). Uten regelen virker det fortsatt, men Access spør om e-postkoden først.
 
+**Workeren først:** `/finn-tjeneste` står i `run_worker_first` i `wrangler.toml`. Uten det svarte Cloudflare med web-appen
+(SPA-fallback), og Android-appene havnet på høyttaler-appen med «Får ikke kontakt med hjem.skjold-lab.com».
+`test/ruter.test.mjs` sjekker at alle stiene Workeren svarer på, står der.
+
+**Android:** etter passkeyen går innloggingssiden videre med `location.replace`. Ender det i appens skjema, kan Chrome
+Custom Tabs stoppe overgangen, fordi den ikke kommer rett fra et trykk. Står siden fortsatt etter 2,5 sekunder, vises
+«Fortsett» (en vanlig lenke til samme adresse). Et trykk på den slipper gjennom til appen.
+
 ### Felles utlogging
 
 | Hvordan | Hva skjer |
