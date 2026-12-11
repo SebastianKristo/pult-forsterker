@@ -445,6 +445,8 @@ const hoved = {
       return html(innSide({ tittel: "Logg inn på Skjold", tekst: "Med passkeyen din, eller med en engangskode på e-post.", neste, auto: url.searchParams.get("passkey") === "1", epostLenke: "/epost-inn?neste=" + encodeURIComponent(neste) }));
     }
     if (p.startsWith("/api/inn/")) return innApi(req, env, url, ctx);
+    // «Logg inn med Skjold» uten serveradresse: appen får adressen til serveren kontoen har (slipper forbi Access som /oauth/authorize)
+    if (p === "/finn-tjeneste" || p === "/finn-tjeneste/") return finnTjeneste(req, env, url, ctx);
     if (p.startsWith("/inviter/") && (req.method === "GET" || req.method === "HEAD")) return invitasjonSide(env, url);
     // E-postkoden (Access): denne stien ligger alltid bak Access, også om resten slipper forbi
     if (p === "/epost-inn") {
@@ -928,6 +930,7 @@ async function kontoApi(req, env, epost, url, okt) {
   }
   if (del === "/apper" || del.startsWith("/apper/")) return apperApi(req, env, epost, del, b);
   if (del === "/mine-tjenester" && m === "GET") return json(await mineTjenester(env, epost, utsteder(env, url)));
+  if (del === "/tjenesteadresser" && m === "GET") return json({ tjenester: (await tjenesteAdresser(env, epost)).map(({ id, ...x }) => x) });
   if (del === "/status" && m === "GET") return json(await statusApi(env, epost));
   if (del === "/varsler" || del.startsWith("/varsler/")) return varslerApi(req, env, epost, del, b);
   if (del === "/google" || del.startsWith("/google/")) return googleKontoApi(req, env, epost, del, b, url);
@@ -4158,6 +4161,89 @@ async function mineTjenester(env, epost, iss) {
   }
   ut.sort((a, b) => a.produkt.localeCompare(b.produkt, "nb") || a.navn.localeCompare(b.navn, "nb"));
   return { tjenester: ut, utlogging: iss + "/oauth/logout" };
+}
+
+// ---------- «Logg inn med Skjold» uten serveradresse: /finn-tjeneste ----------
+// Appene (Drive, Kontor, Bilder, Media …) spør Cloud om adressen til serveren kontoen har, i stedet for å be brukeren
+// skrive den. Cloud sender appen tilbake til `<redirect_uri>?server=<https-adresse>&navn=<navn>&state=<s>`.
+// Bare app-skjemaer (skjold…://finn) godtas, så stien kan aldri bli en åpen viderekobling til et nettsted.
+const FINN_REDIRECT = /^skjold[a-z0-9+.-]*:\/\/finn\/?$/;
+/** «drive» og «skjold-drive» er det samme. Gir nøkkelen i SERVERTYPER, eller "". */
+function tjenesteKind(t) {
+  const x = String(t || "").trim().toLowerCase();
+  const kind = x.startsWith("skjold-") ? x : "skjold-" + x;
+  return /^[a-z0-9-]{2,30}$/.test(x) && SERVERTYPER[kind] ? kind : "";
+}
+/** Den offentlige adressen til en koblet server (tunnelen hvis den er på, ellers urls.remote). Bare https, ellers "". */
+function offentligAdresse(srv) {
+  const u = String((srv.remote && srv.remote.enabled ? srv.remote.url : srv.urls?.remote) || "");
+  try { const x = new URL(u); return x.protocol === "https:" && !x.username && !x.password ? u.replace(/\/+$/, "") : ""; } catch { return ""; }
+}
+/** Tjenestene kontoen eier eller har fått tilgang til (deling, familie), med offentlig adresse. */
+async function tjenesteAdresser(env, epost) {
+  const { servere } = await (await intern(registerStub(env), "/cloud/servere-for", { epost })).json();
+  return servere.map((srv) => ({ id: srv.id, kind: srv.kind, produkt: SERVERTYPER[srv.kind]?.navn || srv.kind,
+    navn: srv.name || SERVERTYPER[srv.kind]?.navn || srv.kind, adresse: offentligAdresse(srv), eier: srv.eier === epost }))
+    .sort((a, b) => a.produkt.localeCompare(b.produkt, "nb") || Number(b.eier) - Number(a.eier) || a.navn.localeCompare(b.navn, "nb"));
+}
+const appLenke = (redirect, verdier) => {
+  const u = new URL(redirect);
+  for (const [k, v] of Object.entries(verdier)) if (v !== undefined && v !== null && v !== "") u.searchParams.set(k, v);
+  return u.toString();
+};
+
+/**
+ * GET /finn-tjeneste?tjeneste=<kind>&redirect_uri=<skjold…://finn>&state=<s>
+ * Uten økt: innloggingen (passkey) og så tilbake hit. Én server: rett tilbake. Flere: en velger. Ingen: forklaring.
+ */
+async function finnTjeneste(req, env, url, ctx) {
+  if (req.method !== "GET" && req.method !== "HEAD") return feil(405, "bruk GET");
+  const q = url.searchParams, redirect = q.get("redirect_uri") || "", state = q.get("state") || "";
+  if (!FINN_REDIRECT.test(redirect)) return feilside("Adressen appen vil sende deg tilbake til (redirect_uri), er ikke godkjent. Den må være en Skjold-app (skjold…://finn).");
+  const kind = tjenesteKind(q.get("tjeneste"));
+  if (!kind) return feilside("Appen ba om en tjeneste Skjold Cloud ikke kjenner.");
+  const produkt = SERVERTYPER[kind].navn;
+  const herfra = "/finn-tjeneste?" + new URLSearchParams([...q.entries()].filter(([n]) => n !== "valg")).toString();
+  const epost = await bruker(req, env);
+  const auto = !q.get("login_hint") || q.get("login_hint") === "passkey";
+  if (!epost) {
+    return html(innSide({ tittel: "Logg inn med Skjold", merke: "FINN SERVEREN", neste: herfra, auto, epostLenke: "/epost-inn?neste=" + encodeURIComponent(herfra),
+      tekst: `Logg inn, så finner Skjold Cloud ${esc(produkt)}-serveren din.` }), 401);
+  }
+  const rolle = await kontoRolle(env, epost);
+  if (rolle.sperret) return feilside("Skjold-kontoen er sperret. Kontakt Skjold Lab.", 403);
+  const okt = await hentOkt(req, env, epost, rolle, ctx);
+  const medOkt = (r) => { if (okt.cookie) r.headers.append("set-cookie", okt.cookie); return r; };
+  if (!okt.bekreftet) {
+    return medOkt(html(innSide({ tittel: "Bekreft at det er deg", merke: "FINN SERVEREN", neste: herfra, auto, epostLenke: "",
+      tekst: `Kontoen din har totrinnsbekreftelse. Bekreft først, så finner Skjold Cloud ${esc(produkt)}-serveren din. <a style="color:#f0c46a" href="/konto/?neste=${esc(encodeURIComponent(herfra))}">Andre måter</a>` })));
+  }
+  const alle = (await tjenesteAdresser(env, epost)).filter((x) => x.kind === kind);
+  const treff = alle.filter((x) => x.adresse);
+  const avbryt = appLenke(redirect, { error: "avbrutt", state });
+  const velg = async (x) => {
+    await logg(env, "finn_tjeneste", epost, { ...kilde(req), tekst: produkt + (x.navn !== produkt ? " («" + x.navn + "»)" : "") });
+    return medOkt(tilbake(redirect, { server: x.adresse, navn: x.navn, state }));
+  };
+  if (q.has("valg")) {
+    const x = treff.find((t) => t.id === q.get("valg"));
+    if (!x) return medOkt(feilside("Fant ikke serveren. Gå tilbake til appen og prøv igjen.", 404));
+    return velg(x);
+  }
+  if (treff.length === 1) return velg(treff[0]);
+  if (!treff.length) {
+    await logg(env, "finn_tjeneste", epost, { ...kilde(req), tekst: "ingen " + produkt });
+    const uten = alle.length ? ` Serveren er koblet til, men har ingen offentlig adresse (https) ennå. Slå på fjerntilgang for den i Skjold Cloud.` : "";
+    return medOkt(html(side("Finn serveren", `<span class="m">FINN SERVEREN</span><h1>Ingen ${esc(produkt)}-server</h1>
+<p>Kontoen din har ikke en ${esc(produkt)}-server koblet til Skjold Cloud.${uten}</p>
+<small>Eier du en, kobler du den til fra serveren eller i Skjold Cloud. Har noen andre en, kan de gi deg tilgang.</small>
+<a class="b" href="${esc(appLenke(redirect, { error: "ingen", state }))}">Tilbake til appen</a>`)));
+  }
+  const valg = treff.map((x) => `<a class="b" style="height:auto;min-height:58px;flex-direction:column;align-items:flex-start;gap:2px;padding:10px 18px;border-radius:16px" href="${esc(herfra + "&valg=" + encodeURIComponent(x.id))}">`
+    + `<span>${esc(x.navn)}${x.eier ? "" : ' <small style="font-weight:400">· delt med deg</small>'}</span><small style="font:12px/1.4 'IBM Plex Mono',monospace;color:#8b8b86">${esc(new URL(x.adresse).host)}</small></a>`).join("");
+  return medOkt(html(side("Velg server", `<span class="m">FINN SERVEREN</span><h1>Velg ${esc(produkt)}-server</h1>
+<p>Kontoen din har flere. Velg den appen skal koble til.</p><div class="r kol">${valg}</div>
+<a class="b" href="${esc(avbryt)}">Avbryt</a>`)));
 }
 
 /** Registeret: nøkkelen, klientene, engangskodene og samtykkene. */
