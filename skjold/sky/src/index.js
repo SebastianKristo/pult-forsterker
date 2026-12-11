@@ -836,18 +836,22 @@ const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.feil||'Det gik
  *   1Password …) foreslår passkeyen i feltet som på andre nettsteder (betinget innlogging, mediation: "conditional").
  * - «Logg inn med passkey» åpner valget med en gang. `auto`: start det med en gang (appene ber om det med login_hint=passkey).
  * - Passkeys laget for vertsnavnet (før rpId ble hoveddomenet) tilbys med en egen knapp når den vanlige ikke finner noen.
+ * - Etter innloggingen går siden videre til `neste` med location.replace. Ender det i en app (skjold…://), kan Chrome
+ *   Custom Tabs på Android stoppe overgangen fordi den ikke kommer fra et trykk. Da vises «Fortsett» (en vanlig lenke),
+ *   og et trykk på den slipper gjennom.
  */
 function innSide({ tittel, tekst, neste, auto, epostLenke, merke = "SKJOLD CLOUD" }) {
   const js = `const N=${JSON.stringify(neste).replace(/</g, "\\u003c")},A=${auto ? 1 : 0};
 const u=(b)=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');
 const f=(s)=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'==='.slice((s.length+3)%4)),(c)=>c.charCodeAt(0));
 const $=(i)=>document.getElementById(i),k=$('pk'),m=$('f'),el=$('el'),bn=$('bn'),pd=$('pd'),pa=$('pa');let ac=null,eldre=null;
+function videre(){location.replace(N);setTimeout(()=>{if(document.visibilityState!=='visible')return;m.textContent='Du er logget inn. Kom du ikke videre? Trykk på «Fortsett».';$('vi').style.display='';},2500);}
 const p=(s,b)=>fetch(s,{method:'POST',headers:{'content-type':'application/json'},credentials:'same-origin',body:JSON.stringify(b)}).then(async(r)=>{const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.feil||'Innloggingen virket ikke');return j;});
 async function hent(betinget,rp){if(ac)ac.abort();const a=ac=new AbortController();const o=await p('/api/inn/passkey/start',{});eldre=o.eldre;
 const c=await navigator.credentials.get({publicKey:{challenge:f(o.challenge),rpId:rp||o.rpId,timeout:o.timeout,userVerification:'required',allowCredentials:[]},signal:a.signal,...(betinget?{mediation:'conditional'}:{})});
 if(!c)throw new Error('Avbrutt');k.disabled=true;m.textContent='Logger inn …';const r=c.response;
 await p('/api/inn/passkey',{id:c.id,clientDataJSON:u(r.clientDataJSON),authenticatorData:u(r.authenticatorData),signature:u(r.signature),userHandle:r.userHandle?u(r.userHandle):''});
-location.replace(N);}
+videre();}
 function feil(e,rp){if(e.name==='AbortError')return;k.disabled=false;
 m.textContent=e.name==='NotAllowedError'?'Fant ingen passkey, eller valget ble avbrutt. Trykk på knappen for å prøve igjen.':e.name==='SecurityError'?'Passkeyen hører til et annet domene.':e.message;
 if(e.name==='NotAllowedError'&&eldre&&!rp){el.textContent='Prøv en eldre passkey (laget for '+eldre+')';el.style.display='';}betinget();}
@@ -858,7 +862,7 @@ if(!window.PublicKeyCredential){k.disabled=true;m.textContent='Nettleseren støt
 const pf=$('pf'),pv=$('pv');const visPassord=()=>{pd.style.display='flex';pa.style.display='none';k.className='';(bn.value?$('pw'):bn).focus();};pa.onclick=visPassord;
 pf.onsubmit=async(e)=>{e.preventDefault();if(pd.style.display==='none'){visPassord();return;}const s=pd.querySelector('button');s.disabled=true;pv.textContent='';try{
 const r=await fetch('/api/inn/passord',{method:'POST',headers:{'content-type':'application/json'},credentials:'same-origin',body:JSON.stringify({bruker:bn.value,passord:$('pw').value})});
-const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.feil||'Innloggingen virket ikke');location.replace(N);}catch(x){pv.textContent=x.message;s.disabled=false;}};`;
+const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.feil||'Innloggingen virket ikke');videre();}catch(x){pv.textContent=x.message;s.disabled=false;}};`;
   const felt = "height:46px;border-radius:12px;border:1px solid #2e2e30;background:#101011;color:#f2f2ee;padding:0 14px;font:15px Sora,system-ui";
   return side(tittel, `<span class="m">${esc(merke)}</span><h1>${esc(tittel)}</h1><p>${tekst}</p>
 <form id="pf" style="display:flex;flex-direction:column;gap:10px" novalidate>
@@ -868,6 +872,7 @@ const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.feil||'Innlogg
 <button class="g" id="pk" type="button">Logg inn med passkey</button>
 <button id="el" type="button" style="display:none"></button>
 <button id="pa" type="button">Logg inn med passord</button></form>${epostLenke ? `<a class="b" href="${esc(epostLenke)}">Logg inn med e-postkode</a>` : ""}
+<a class="b" id="vi" href="${esc(neste)}" style="display:none">Fortsett</a>
 <small id="f" style="color:#ff9a8a" role="status"></small><small>Passkeyen dukker opp i feltet over, eller trykk på knappen. Den låses opp med Face ID, Touch ID, fingeren eller PIN, og den samme passkeyen virker i alle Skjold-tjenestene.</small>
 <script>${js}</script>`);
 }
