@@ -21,6 +21,7 @@ Cloudflare Access står foran hele `hjem.skjold-lab.com`, unntatt stiene i Bypas
 | `/api/hjem/*`, `/api/valhalla/*`, `/koble`, `/nettleser/koble`, `/epost-inn` | nei | innloggede | Access-JWT (eller `__Host-skjold_id`), økt med totrinn, roller, CSRF (Origin) |
 | statiske filer (`/`, `/konto/`, `/valhalla/`) | nei | innloggede | Access; sikkerhetshoder fra `skjold/app/public/_headers` |
 
+Workeren har ingen `*.workers.dev`-adresse (`workers_dev = false`), så ingen kan gå utenom Access og WAF-reglene den veien.
 Uten Access (bypass-stiene, eller om Access er feilsatt) er Workeren selv siste forsvarslinje: alt over sjekkes i
 Workeren, ikke bare i Access.
 
