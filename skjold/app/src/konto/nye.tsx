@@ -1,7 +1,8 @@
 // Konto-siden: passkeys og sikkerhetsnøkler (WebAuthn), påloggede enheter, godkjenning fra en annen enhet og profilbilde.
 import { ringStil } from '../ring';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { kall, S, visMelding, tid } from './felles';
+import { render } from 'preact';
+import { kall, S, visMelding, tid, type NyBekreftelse } from './felles';
 import { Filter, IK, Kort, Logo, Pille, Prikkmeny, Rad, Status, Tabell, Td, Tr, spor, type Valg } from './ui';
 
 // ---------- WebAuthn ----------
@@ -30,6 +31,44 @@ export async function loggInnMedNokkel() {
   if (!c) throw new Error('avbrutt');
   const r = c.response as AuthenticatorAssertionResponse;
   return kall('POST', '/api/hjem/konto/passkey/login', { id: c.id, clientDataJSON: tilB64u(r.clientDataJSON), authenticatorData: tilB64u(r.authenticatorData), signature: tilB64u(r.signature) });
+}
+/** «Bekreft at det er deg» før en viktig endring (passord, totrinn, passkeys …). Gir true når økten er bekreftet. */
+export function nyBekreftelseDialog(d: NyBekreftelse): Promise<boolean> {
+  return new Promise((ferdig) => {
+    const rot = document.createElement('div');
+    document.body.appendChild(rot);
+    const lukk = (ok: boolean) => { render(null, rot); rot.remove(); ferdig(ok); };
+    render(<NyBekreftelseVindu d={d} lukk={lukk} />, rot);
+  });
+}
+function NyBekreftelseVindu({ d, lukk }: { d: NyBekreftelse; lukk: (ok: boolean) => void }) {
+  const nokkel = d.metoder.includes('passkey') && harWebauthn();
+  const [modus, setModus] = useState<'passkey' | 'kode' | 'passord'>(nokkel ? 'passkey' : d.metoder.includes('kode') ? 'kode' : 'passord');
+  const [v, setV] = useState(''), [feil, setFeil] = useState(''), [opptatt, setOpptatt] = useState(false);
+  useEffect(() => { const tast = (e: KeyboardEvent) => { if (e.key === 'Escape') lukk(false); }; addEventListener('keydown', tast); return () => removeEventListener('keydown', tast); }, []);
+  const kjor = async (f: () => Promise<unknown>) => {
+    setOpptatt(true); setFeil('');
+    try { await f(); lukk(true); } catch (e) { setFeil((e as Error).name === 'NotAllowedError' ? 'Avbrutt – prøv igjen eller velg en annen måte' : (e as Error).message); }
+    setOpptatt(false);
+  };
+  const send = () => void kjor(() => modus === 'kode' ? kall('POST', '/api/hjem/konto/2fa/bekreft', { kode: v.trim() }, false) : kall('POST', '/api/hjem/konto/bekreft/passord', { passord: v }, false));
+  const andre = (['passkey', 'kode', 'passord'] as const).filter((x) => x !== modus && d.metoder.includes(x) && (x !== 'passkey' || harWebauthn()));
+  const navn = { passkey: 'Bruk passkey', kode: 'Bruk kode', passord: 'Bruk passord' };
+  return (
+    <div class="k-spor-bak" onClick={(e) => { if (e.target === e.currentTarget) lukk(false); }}>
+      <form class="k-spor" role="dialog" aria-modal="true" aria-label="Bekreft at det er deg" onSubmit={(e) => { e.preventDefault(); if (modus === 'passkey') void kjor(loggInnMedNokkel); else send(); }}>
+        <b class="k-spor-t">Bekreft at det er deg</b>
+        <span class="k-spor-l">{d.melding || 'Bekreft før du endrer dette.'} Du slipper å bekrefte igjen de neste ti minuttene.</span>
+        {modus === 'kode' && <input class="k-felt" value={v} onInput={(e) => setV(e.currentTarget.value)} autoFocus inputMode="numeric" autocomplete="one-time-code" placeholder="Kode fra kodeappen eller en reservekode" />}
+        {modus === 'passord' && <input class="k-felt" type="password" value={v} onInput={(e) => setV(e.currentTarget.value)} autoFocus autocomplete="current-password" placeholder="Passordet ditt" />}
+        {feil && <span style="color:var(--rod2);font-size:13px">ⓘ {feil}</span>}
+        {andre.length > 0 && <span style="display:flex;gap:8px;flex-wrap:wrap">{andre.map((x) => <button key={x} type="button" class="k-knapp liten" onClick={() => { setModus(x); setV(''); setFeil(''); }}>{navn[x]}</button>)}</span>}
+        <div class="k-spor-k">
+          <button type="button" class="k-knapp" onClick={() => lukk(false)}>Avbryt</button>
+          <button type="submit" class="k-knapp gull" disabled={opptatt || (modus !== 'passkey' && !v.trim())}>{opptatt ? 'Sjekker …' : modus === 'passkey' ? 'Bruk passkey' : 'Bekreft'}</button>
+        </div>
+      </form>
+    </div>);
 }
 const webauthnFeil = (e: unknown) => { const n = (e as Error).name; return n === 'NotAllowedError' ? 'Avbrutt eller tidsavbrudd' : n === 'InvalidStateError' ? 'Denne nøkkelen er allerede lagt til' : (e as Error).message; };
 
