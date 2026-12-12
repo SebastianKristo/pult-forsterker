@@ -214,6 +214,10 @@ Appene (Skjold Drive, Skjold Bilder, senere Media og Musikk) kan svare på «Er 
 som `/konto` og `/koble`. Appserveren ber om `skjold.godkjenn` ved «Logg inn med Skjold». Samtykkesiden sier «å godkjenne
 innlogginger på dine andre enheter». Et eldre samtykke uten scopet gir samtykkesiden én gang til.
 
+- **Bare apper kontoen kan stole på** får scopet: apper kontoen har registrert selv, apper tjenesteeieren (`OWNER_EMAILS`)
+  har registrert (Skjold Lab sine), og innloggingsappen til en koblet server kontoen eier eller er medlem av. Ber en app
+  en annen bruker har laget om `skjold.godkjenn`, fjernes scopet stille: innloggingen virker, men uten `refresh_token`, og
+  samtykkesiden sier at appen er laget av en annen Skjold-bruker. `/oauth/app/*` sjekker det samme for innlogginger fra før.
 - Bare innlogginger fra en **bekreftet** Skjold-økt (totrinn eller godkjent) får koder, så bare de får `refresh_token`.
 - Hver innlogging er en *familie* (`fid`) knyttet til Skjold-økten den kom fra. Den økten kan ikke godkjennes av
   appen (`av` = økten), og den vises ikke i listen.

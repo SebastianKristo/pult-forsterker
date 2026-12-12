@@ -42,7 +42,9 @@ Workeren, ikke bare i Access.
    delings-e-poster (lenker bare til egne adresser) og tjenestetoken til de andre serverne på kontoen. Typen (`kind`)
    melder serveren selv: derfor sier `/koble` tydelig fra når typen gir tilgang til andre servere (Backup).
 5. **Apper (OIDC-klienter).** Alle innloggede kan registrere en klient. Samtykkesiden viser navn, vert og hva appen får;
-   `skjold.godkjenn` lar appen svare på «Er det deg?» og koble servere.
+   `skjold.godkjenn` lar appen svare på «Er det deg?» og koble servere, og gis bare til apper kontoen selv har laget,
+   Skjold Lab sine apper (`OWNER_EMAILS`) og innloggingen til servere kontoen eier eller er medlem av (`klientTillit`).
+   Apper andre brukere har laget, merkes på samtykkesiden.
 6. **Valhalla.** Tjenesteeieren (`OWNER_EMAILS`) > administratorer > brukere. Administratorer kan ikke endre
    tjenesteeieren eller andre administratorer. «Logg inn som» er bare for tjenesteeieren og sperrer sikkerhetsinnstillingene.
 
@@ -93,7 +95,8 @@ Ingen hemmeligheter logges. Hendelsesloggen (Valhalla) har e-post, IP, by og lan
 - En koblet server kan sende delings-e-poster med lenker til adressene den selv har meldt inn (grenser per time).
 - En server du kobler til med kode, får e-posten og navnet ditt og en flis; typen bestemmer tjenestetoken. Koble bare
   servere du kjenner (siden viser hvor koden ble bedt om fra).
-- Hvem som helst med en konto kan registrere en OIDC-klient; samtykket er grensen.
+- Hvem som helst med en konto kan registrere en OIDC-klient; samtykket er grensen. En slik app kan få navn, e-post og
+  bilde (med et ja), men aldri `skjold.godkjenn`, og samtykkesiden sier at den er laget av en annen bruker.
 - `skjold_okt` har ikke `__Host-`-prefiks (å bytte navn ville logget ut alle og krevd totrinn på nytt).
 - TOTP-hemmeligheten ligger i klartekst i Konto-objektet.
 
