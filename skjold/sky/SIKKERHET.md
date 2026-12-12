@@ -44,7 +44,7 @@ Workeren, ikke bare i Access.
 5. **Apper (OIDC-klienter).** Alle innloggede kan registrere en klient. Samtykkesiden viser navn, vert og hva appen får;
    `skjold.godkjenn` lar appen svare på «Er det deg?» og koble servere.
 6. **Valhalla.** Tjenesteeieren (`OWNER_EMAILS`) > administratorer > brukere. Administratorer kan ikke endre
-   tjenesteeieren eller andre administratorer. «Logg inn som» er bare for tjenesteeieren og sperrer sikkerhetsinnstillingene.
+   tjenesteeieren eller andre administratorer. «Logg inn som» er bare for tjenesteeieren og sperrer sikkerhetsinnstillingene (totrinn, passkeys, passord og brukernavn, økter, koblingsnøkler, Google Kalender, apper og sletting).
 
 ## Hemmeligheter
 

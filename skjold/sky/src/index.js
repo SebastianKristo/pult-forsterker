@@ -1229,7 +1229,10 @@ async function lesSom(req, env, admin) {
   if (!mål || !(Number(exp) > Date.now() / 1000) || !likTid(sig || "", await oktSign(env, "som|" + admin + "|" + mål + "|" + exp))) return null;
   return { epost: mål, utloper: Number(exp) };
 }
-const somSperret = (p, m) => /^\/api\/hjem\/konto\/(2fa|passkey|godkjenn)\b/.test(p) || /^\/api\/hjem\/post\b/.test(p) || (/^\/api\/hjem\/nettleser\b/.test(p) && m !== "GET") || (/^\/api\/hjem\/konto\/personer\b/.test(p) && m !== "GET") || p === "/api/hjem/konto/logg-ut-overalt"
+// Også passord og brukernavn, koblingsnøkler (kobler servere inn på kontoen), Google Kalender og apper (OIDC-klienter):
+// endringer der kan gi varig tilgang til kontoen, så de gjøres bare av kontoen selv.
+const somSperret = (p, m) => /^\/api\/hjem\/konto\/(2fa|passkey|godkjenn)\b/.test(p)
+  || (/^\/api\/hjem\/konto\/(passord|autokobling|google|apper)\b/.test(p) && m !== "GET") || /^\/api\/hjem\/post\b/.test(p) || (/^\/api\/hjem\/nettleser\b/.test(p) && m !== "GET") || (/^\/api\/hjem\/konto\/personer\b/.test(p) && m !== "GET") || p === "/api/hjem/konto/logg-ut-overalt"
   || (p.startsWith("/api/hjem/konto/okter/") && m === "DELETE") || (p === "/api/hjem/konto" && m === "DELETE");
 
 const gyldigEpost = (e) => /^[^@\s]{1,64}@[^@\s]{1,190}\.[a-z]{2,}$/i.test(String(e || ""));
