@@ -47,7 +47,7 @@ Workeren, ikke bare i Access.
    Skjold Lab sine apper (`OWNER_EMAILS`) og innloggingen til servere kontoen eier eller er medlem av (`klientTillit`).
    Apper andre brukere har laget, merkes på samtykkesiden.
 6. **Valhalla.** Tjenesteeieren (`OWNER_EMAILS`) > administratorer > brukere. Administratorer kan ikke endre
-   tjenesteeieren eller andre administratorer. «Logg inn som» er bare for tjenesteeieren og sperrer sikkerhetsinnstillingene.
+   tjenesteeieren eller andre administratorer. «Logg inn som» er bare for tjenesteeieren og sperrer sikkerhetsinnstillingene (totrinn, passkeys, passord og brukernavn, økter, koblingsnøkler, Google Kalender, apper og sletting).
 
 ## Hemmeligheter
 

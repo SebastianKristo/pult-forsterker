@@ -275,6 +275,13 @@ test("Logg inn som: bare tjenesteeieren, sikkerhet sperret, alt loggføres", asy
   assert.equal(steder.data[0].navn, "Kundens hjem");
   assert.equal((await medCookie("POST", "/api/hjem/konto/2fa/start", "sjef@skjold.no", {}, start.ck)).status, 403);
   assert.equal((await medCookie("POST", "/api/hjem/konto/logg-ut-overalt", "sjef@skjold.no", {}, start.ck)).status, 403);
+  // passord, koblingsnøkler, Google Kalender og apper kan gi varig tilgang: bare kontoen selv
+  assert.equal((await medCookie("POST", "/api/hjem/konto/passord", "sjef@skjold.no", { brukernavn: "kunde", passord: "et-langt-passord-1" }, start.ck)).status, 403);
+  assert.equal((await medCookie("DELETE", "/api/hjem/konto/passord", "sjef@skjold.no", null, start.ck)).status, 403);
+  assert.equal((await medCookie("POST", "/api/hjem/konto/autokobling", "sjef@skjold.no", { navn: "Støtte" }, start.ck)).status, 403);
+  assert.equal((await medCookie("POST", "/api/hjem/konto/google/tjenester", "sjef@skjold.no", { server: "srv_x" }, start.ck)).status, 403);
+  assert.equal((await medCookie("POST", "/api/hjem/konto/apper", "sjef@skjold.no", { navn: "App", redirects: ["https://app.eksempel.no/cb"] }, start.ck)).status, 403);
+  assert.equal((await medCookie("GET", "/api/hjem/konto/passord", "sjef@skjold.no", null, start.ck)).status, 200, "lese går fortsatt");
   assert.equal((await medCookie("PATCH", "/api/hjem/konto", "sjef@skjold.no", { navn: "Endret av støtte" }, start.ck)).status, 200);
   // cookien virker ikke for en annen bruker
   assert.equal((await medCookie("GET", "/api/hjem/meg", "hjelper@test.no", null, start.ck)).data.epost, "hjelper@test.no");
