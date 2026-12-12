@@ -20,7 +20,8 @@ export function lagMiniflare(ekstra = {}) {
       DELINGER: { className: "Delinger", useSQLite: true },
       REGISTER: { className: "Register", useSQLite: true },
     },
-    bindings: { DEV_INSECURE: "1", ...(bindings || {}) },
+    // PASSORD_LEKKASJESJEKK: testene går ikke ut på nettet (passord.test.mjs slår den på med et falskt svar)
+    bindings: { DEV_INSECURE: "1", PASSORD_LEKKASJESJEKK: "av", ...(bindings || {}) },
     ...(outboundService ? { outboundService } : {}),
   });
 }

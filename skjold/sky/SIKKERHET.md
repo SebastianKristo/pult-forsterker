@@ -77,6 +77,10 @@ Ingen hemmeligheter logges. Hendelsesloggen (Valhalla) har e-post, IP, by og lan
   i timen, 20 koblinger per IP i timen og grensene for e-post og tjenestetoken.
 - `/oauth/token` låses ikke per klient (klient-ID-en er offentlig, så det ville latt hvem som helst stenge en app).
 
+- Passord: minst 10 tegn, ikke likt brukernavnet eller e-posten, og ikke et passord fra kjente datalekkasjer
+  (Pwned Passwords med k-anonymitet: bare de fem første tegnene av SHA-1 sendes, med `Add-Padding`). Det er de
+  passordene som prøves først ved spraying. Svarer tjenesten ikke innen tre sekunder, godtas passordet.
+
 ## Sikkerhetshoder
 
 - HTML fra Workeren: CSP med nonce (`script-src 'nonce-…'`, `default-src 'none'`, `frame-ancestors 'none'`),
