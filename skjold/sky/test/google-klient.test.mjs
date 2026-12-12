@@ -27,6 +27,13 @@ after(async () => { await mf.dispose(); await cf.dispose(); });
 const helse = async (m) => (await api(m, "GET", "/api/valhalla/helse", EIER)).data.google;
 const lab = { kind: "skjold-lab", name: "Skjoldlab", version: "5.0.0", port: 3000, urls: { remote: "https://lab.eksempel.no", local: [] }, redirect_uris: [] };
 
+/** Mellomsiden /google/fortsett → lenken «Fortsett til Google» (og sidens tekst). */
+async function tilGoogle(m, url) {
+  const side = await (await m.dispatchFetch(url)).text();
+  const href = /id="videre" href="([^"]+)"/.exec(side);
+  return { side, url: href ? href[1].replace(/&amp;/g, "&") : "" };
+}
+
 test("ikke-eier og vanlige brukere avvises, ugyldige verdier avvises", async () => {
   assert.equal((await api(mf, "PUT", "/api/valhalla/google-klient", ADMIN, { id: ID, secret: HEMMELIG })).status, 403, "administrator er ikke tjenesteeier");
   assert.equal((await api(mf, "DELETE", "/api/valhalla/google-klient", ADMIN)).status, 403);
@@ -59,11 +66,11 @@ test("megleren virker med klienten fra Valhalla, og fjerning slår den av", asyn
     const r = await mf.dispatchFetch(B + `/api/cloud/servers/${p.server_id}/google/${hva}`, { method: "POST", headers: { "content-type": "application/json", authorization: auth }, body: JSON.stringify(kropp) });
     return { status: r.status, data: await r.json() };
   };
-  const s = await kall("start", { return_url: "https://lab.eksempel.no/cb", scopes: ["openid", "https://www.googleapis.com/auth/calendar.events"] });
+  const s = await kall("start", { return_url: "https://lab.eksempel.no/cb", scopes: ["openid", "https://www.googleapis.com/auth/calendar.events"], mellomside: true });
   assert.equal(s.status, 200, JSON.stringify(s.data));
-  const g = new URL(s.data.url);
+  const g = new URL((await tilGoogle(mf, s.data.url)).url);
   assert.equal(g.searchParams.get("client_id"), ID);
-  assert.ok(!s.data.url.includes(HEMMELIG));
+  assert.ok(!g.toString().includes(HEMMELIG));
   const cb = await mf.dispatchFetch(B + `/google/callback?state=${g.searchParams.get("state")}&code=k`, { redirect: "manual" });
   const kode = new URL(cb.headers.get("location")).searchParams.get("google_code");
   assert.ok(kode, cb.headers.get("location"));
