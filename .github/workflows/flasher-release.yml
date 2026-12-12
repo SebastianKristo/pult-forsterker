@@ -72,7 +72,7 @@ jobs:
         run: |
           ls -la artefakter
           [ -n "$(ls artefakter 2>/dev/null)" ] || { echo "::error::Ingen installasjonsfiler ble bygget"; exit 1; }
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           name: Skjold Flasher ${{ github.ref_name }}
           generate_release_notes: true

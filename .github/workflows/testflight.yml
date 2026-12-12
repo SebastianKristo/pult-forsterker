@@ -17,6 +17,10 @@ on:
   workflow_dispatch:
   workflow_call:
 
+# Bare lesetilgang for GITHUB_TOKEN.
+permissions:
+  contents: read
+
 jobs:
   ios:
     name: iOS til TestFlight
