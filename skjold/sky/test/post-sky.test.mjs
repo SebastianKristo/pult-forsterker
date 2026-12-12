@@ -3,6 +3,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import net from "node:net";
+import { createHmac } from "node:crypto";
 import { lagMiniflare, api, B } from "./hjelp.mjs";
 
 const post = [];   // mottatte e-poster: {fra, til[], data}
@@ -258,4 +259,60 @@ test("Valhalla: testsending til deg selv, e-post til en konto og status under He
   assert.ok(h.post.siste.some((x) => x.type === "admin_epost" && x.epost === "kunde@eksempel.no"));
   assert.ok(!JSON.stringify(h).includes("test-token"), "SMTP-tokenet lekker");
   assert.equal(h.innstillinger.find((x) => x.navn === "SMTP_TOKEN").satt, true);
+});
+
+function totp(h32, steg = Math.floor(Date.now() / 30000)) {
+  const A = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"; let bits = 0, v = 0; const b = [];
+  for (const c of h32) { v = (v << 5) | A.indexOf(c); bits += 5; if (bits >= 8) { b.push((v >>> (bits - 8)) & 255); bits -= 8; } }
+  const buf = Buffer.alloc(8); buf.writeUInt32BE(Math.floor(steg / 2 ** 32), 0); buf.writeUInt32BE(steg >>> 0, 4);
+  const h = createHmac("sha1", Buffer.from(b)).update(buf).digest(); const o = h[19] & 15;
+  return String((((h[o] & 127) << 24) | (h[o + 1] << 16) | (h[o + 2] << 8) | h[o + 3]) % 1000000).padStart(6, "0");
+}
+const emner = (adr) => til(adr).map((e) => tekstdel(e.data));
+
+test("sikkerhetsvarsler: e-post og varsel i kontoen ved passord, totrinn, ny server og når en administrator slår av totrinn", async () => {
+  const u = "trygg@test.no", ip = { "cf-connecting-ip": "203.0.113.31" };
+  const kall = async (metode, sti, bruker, kropp) => {
+    const r = await mf.dispatchFetch(B + sti, { method: metode, headers: { "x-skjold-user": bruker, "content-type": "application/json", ...ip }, body: kropp ? JSON.stringify(kropp) : undefined });
+    return { status: r.status, data: await r.json().catch(() => ({})) };
+  };
+  await kall("GET", "/api/hjem/meg", u);
+  // passord satt og fjernet
+  assert.equal((await kall("POST", "/api/hjem/konto/passord", u, { passord: "Lang-og-trygg-frase-2027" })).status, 200);
+  assert.match((await ventPa(u, 1)) && tekstdel(til(u).at(-1).data), /Passordet på Skjold-kontoen er endret/);
+  assert.equal((await kall("DELETE", "/api/hjem/konto/passord", u)).status, 200);
+  await ventPa(u, 2);
+  assert.ok(emner(u).some((t) => /Passordet på Skjold-kontoen er fjernet/.test(t)));
+  // totrinn på
+  const st = await kall("POST", "/api/hjem/konto/2fa/start", u, {});
+  assert.equal((await kall("POST", "/api/hjem/konto/2fa/aktiver", u, { kode: totp(st.data.hemmelighet) })).status, 200);
+  await ventPa(u, 3);
+  assert.ok(emner(u).some((t) => /Totrinnsbekreftelse med kodeapp er slått på/.test(t)));
+  // en administrator slår av totrinn (mistet telefonen)
+  assert.equal((await kall("POST", "/api/valhalla/kontoer/" + encodeURIComponent(u), "sjef@skjold.no", { tofaAv: true })).status, 200);
+  await ventPa(u, 4);
+  const admin = emner(u).find((t) => /En administrator har slått av totrinnsbekreftelsen/.test(t));
+  assert.ok(admin, emner(u).join("\n---\n"));
+  assert.match(admin, /\/konto\/\?side=sikkerhet/);
+  // ny server
+  const srv = await lagServer(mf, u);
+  assert.ok(srv.server_id);
+  await ventPa(u, 5);
+  assert.ok(emner(u).some((t) => /Ny server koblet til Skjold-kontoen/.test(t) && /Drive hjemme/.test(t)));
+  // varslene står i kontoen, også om varslene er skrudd ned til «kritisk»
+  await kall("PUT", "/api/hjem/konto/varsler/innstillinger", u, { nivaa: "kritisk" });
+  await kall("POST", "/api/hjem/konto/passord", u, { passord: "Enda-en-lang-frase-2028" });
+  const v = (await kall("GET", "/api/hjem/konto/varsler", u)).data;
+  const titler = v.varsler.map((x) => x.tittel);
+  for (const t of ["Passordet på Skjold-kontoen er endret", "Passordet på Skjold-kontoen er fjernet", "Totrinnsbekreftelse med kodeapp er slått på",
+    "En administrator har slått av totrinnsbekreftelsen", "Ny server koblet til Skjold-kontoen"]) assert.ok(titler.includes(t), t + " mangler i " + titler.join(", "));
+  assert.equal(titler.filter((t) => t === "Passordet på Skjold-kontoen er endret").length, 2, "også med nivået skrudd ned");
+  assert.ok(v.varsler.every((x) => x.tjeneste === "Skjold-konto" && x.lenke.endsWith("/konto/?side=sikkerhet")));
+});
+
+test("sikkerhetsvarsler uten Skjold Post: varselet i kontoen kommer, og endringen virker", async () => {
+  const u = "utenpost@test.no";
+  assert.equal((await api(mfAv, "POST", "/api/hjem/konto/passord", u, { passord: "Lang-og-trygg-frase-2027" })).status, 200);
+  const v = (await api(mfAv, "GET", "/api/hjem/konto/varsler", u)).data;
+  assert.ok(v.varsler.some((x) => x.tittel === "Passordet på Skjold-kontoen er endret"));
 });

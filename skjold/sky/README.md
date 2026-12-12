@@ -837,6 +837,7 @@ Hva som sendes:
 |---|---|---|
 | «Du har fått tilgang til …» | En server (Drive nå; Notat, Skriv og Bilder senere) deler med en e-postadresse | Mottakeren, også uten Skjold-konto |
 | «Ny innlogging på kontoen» | En ny nettleser eller telefon logger inn (ikke den aller første gangen) | Kontoens e-post. Kan slås av under Sikkerhet |
+| Sikkerhetsvarsel (f.eks. «Ny passkey på Skjold-kontoen») | Passkey lagt til eller fjernet, passord eller brukernavn endret, passord fjernet, kodeapp slått på eller av, nye reservekoder, en administrator slo av totrinn, ny server koblet til | Kontoens e-post (høyst 20 i timen), og alltid et varsel under Varsler i kontoen. Kan ikke slås av |
 | Brev fra «Send e-post» | Tjenesteeieren sender fra `/konto/?side=post` | Hvem som helst (høyst 10 per e-post) |
 | «Tilbakestill passordet» og «Passordet ditt er endret» | En bruker på en koblet server (Drive og Bilder nå) trykker «Glemt passordet?», eller administratoren sender lenken | Brukerens e-post på serveren |
 | «Kode for innlogging», «Bekreft e-postadressen» | Malene finnes, men brukes ikke ennå: innloggingen er Cloudflare Access, og Access sender kodene selv. Skjold-kontoen har ikke passord | – |
