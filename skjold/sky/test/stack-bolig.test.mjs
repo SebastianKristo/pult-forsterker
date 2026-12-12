@@ -104,6 +104,11 @@ test("CORS: Stack på Skjold-adressen kan lese /api/stack/*, andre opphav får i
   assert.equal(r.headers.get("access-control-allow-credentials"), "true");
   const ond = await som(EIER, "/api/stack/boliger", { origin: "https://ond.eksempel.no" });
   assert.equal(ond.headers.get("access-control-allow-origin"), null);
+  // Andre Skjold-adresser (fjerntilgang til andres servere) får ikke lese med innloggingen
+  for (const o of ["https://media-ond.skjold-lab.com", "https://drive-x.skjold-lab.com", "https://skjold-lab.com", "https://stackx.skjold-lab.com",
+    "http://stack-hytta.skjold-lab.com", "https://stack-hytta.skjold-lab.com:8443", "https://stack-hytta.skjold-lab.com.ond.no"]) {
+    assert.equal((await som(EIER, "/api/stack/boliger", { origin: o })).headers.get("access-control-allow-origin"), null, o);
+  }
   const pre = await mf.dispatchFetch(B + "/api/stack/her", { method: "OPTIONS", headers: { origin: "https://stack.skjold-lab.com" } });
   assert.equal(pre.status, 204);
   assert.equal(pre.headers.get("access-control-allow-origin"), "https://stack.skjold-lab.com");
