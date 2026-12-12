@@ -6870,9 +6870,10 @@ async function googleRegister(st, sti, b) {
 //     DELETE /google                      → trekker tilbake hos Google og glemmer koblingen (og alle tilgangene)
 //     POST   /google/tjenester {server}   → gir tjenesten tilgang (bare tjenester du eier, er medlem av eller har logget inn på med Skjold)
 //     DELETE /google/tjenester/<srv_id>   → «Fjern tilgang» (huskes i avslatt, så tjenesten ikke får tilgang av seg selv igjen)
-//   Av seg selv («auto-synk»): tjenester kontoen eier, eller har logget inn på med «Logg inn med Skjold» (OIDC-samtykke til
-//     serverens innloggingsklient), får tilgang første gang de ber om token, uten samtykkesiden. Ikke når brukeren har fjernet
-//     tilgangen for tjenesten (avslatt); gir brukeren tilgang selv igjen (kontosiden eller samtykkesiden), slettes merket.
+//   Av seg selv («auto-synk»): bare tjenester kontoen selv eier får tilgang første gang de ber om token, uten samtykkesiden.
+//     Ikke når brukeren har fjernet tilgangen for tjenesten (avslatt); gir brukeren tilgang selv igjen (kontosiden eller
+//     samtykkesiden), slettes merket. Tjenester andre eier (også dem du har logget inn på med Skjold) må alltid få et ja på
+//     samtykkesiden: «Logg inn med Skjold» gir navn og e-post, ikke kalenderen.
 //   Samtykkesiden: GET /google/konto?server=<srv_id>&retur=<url> (innlogget). Tjenesten sender brukeren hit; svaret går til
 //     retur?google_konto=ok|avvist. retur må ligge på en adresse serveren har meldt (googleRetur), som hos megleren.
 //   Tjenesten (Basic server_id:server_secret):
@@ -6926,6 +6927,7 @@ async function googleKontoApi(req, env, epost, del, b, url) {
     const tjenester = [];
     for (const [id, t] of Object.entries((rec && rec.tjenester) || {})) {
       const srv = await hentSrv(id);
+      if (srv && !gaHarTilgang(rec, srv)) continue;   // gitt av seg selv av en eldre versjon, men kontoen eier ikke tjenesten: står som forslag
       tjenester.push({ id, navn: srv ? srv.name : t.navn, kind: srv ? srv.kind : "", gitt: t.gitt, sist: t.sist || null, finnes: !!srv, auto: !!t.auto });
     }
     // Forslag: tjenester du eier eller har logget inn på med Skjold, som ikke har tilgang ennå
@@ -6970,8 +6972,10 @@ async function googleKontoApi(req, env, epost, del, b, url) {
     if (!t[srv.id] && Object.keys(t).length >= GA_MAKS_TJENESTER) return feil(409, "du har nådd grensen på " + GA_MAKS_TJENESTER + " tjenester");
     const avslatt = { ...(rec.avslatt || {}) }, varAvslatt = !!avslatt[srv.id];
     delete avslatt[srv.id];   // gitt med vilje: tjenesten er ikke lenger avslått
-    if (!t[srv.id] || varAvslatt) {
-      if (!t[srv.id]) t[srv.id] = { navn: srv.name, gitt: Math.floor(Date.now() / 1000) };
+    if (!t[srv.id] || varAvslatt || t[srv.id].auto) {
+      // gitt med vilje: en tilgang som før kom av seg selv (auto), blir en vanlig tilgang
+      if (!t[srv.id] || t[srv.id].auto) t[srv.id] = { ...(t[srv.id] || {}), navn: srv.name, gitt: Math.floor(Date.now() / 1000) };
+      delete t[srv.id].auto;
       await lagre({ ...rec, tjenester: t, avslatt });
       await logg(env, "google_konto_tilgang", epost, { ...kilde(req), tekst: srv.name + " kan bruke Google Kalender fra Skjold-kontoen" });
     }
@@ -7015,14 +7019,16 @@ async function googleKontoCallback(req, env, url, st) {
   return tilbake("google", "ok");
 }
 
-/** Kan tjenesten få tilgang av seg selv? Kontoen eier serveren, eller har logget inn der med «Logg inn med Skjold»
- *  (OIDC-samtykke til serverens innloggingsklient), og brukeren har ikke fjernet tilgangen for den før. → "eier" | "innlogget" | "" */
-async function gaAutoTilgang(reg, rec, srv) {
+/** Kan tjenesten få tilgang av seg selv? Bare når kontoen selv eier serveren, og brukeren ikke har fjernet tilgangen for
+ *  den før. → "eier" | "". En server noen andre eier (også en du har logget inn på med Skjold, eller er medlem av), må få
+ *  et eget ja på samtykkesiden: innloggingen med Skjold sier ingenting om Google Kalender. */
+function gaAutoTilgang(rec, srv) {
   if (rec.avslatt && rec.avslatt[srv.id]) return "";
-  if (srv.eier && srv.eier === rec.epost) return "eier";
-  if (srv.client_id && (await (await intern(reg, "/oidc/samtykke", { epost: rec.epost, klient: srv.client_id })).json()).ja) return "innlogget";
-  return "";
+  return srv.eier && srv.eier === rec.epost ? "eier" : "";
 }
+/** Har tjenesten tilgang nå? En tilgang som ble gitt av seg selv før (auto) gjelder bare så lenge kontoen eier serveren.
+ *  Eldre versjoner ga tilgang av seg selv til tjenester man hadde logget inn på; de må nå få et ja fra brukeren. */
+const gaHarTilgang = (rec, srv) => { const t = rec.tjenester && rec.tjenester[srv.id]; return !!t && (!t.auto || srv.eier === rec.epost); };
 
 /** POST /api/cloud/servers/<id>/google/konto-token: tilgangstoken fra kontoens kobling, bare når kontoen har gitt serveren tilgang. */
 async function googleKontoToken(env, reg, iss, srv, b, svar) {
@@ -7040,15 +7046,15 @@ async function googleKontoToken(env, reg, iss, srv, b, svar) {
     error_description: connected ? "Brukeren har ikke gitt denne tjenesten tilgang til Google Kalender fra Skjold-kontoen." : "Brukeren har ikke koblet Google Kalender til Skjold-kontoen.",
     url: iss + "/google/konto?" + new URLSearchParams({ server: srv.id, ...(retur ? { retur } : {}) }) }, 403);
   if (!rec || (await oidcSub(env, rec.epost)) !== sub) return samtykke(false);
-  const harTilgang = !!(rec.tjenester && rec.tjenester[srv.id]);
-  // Uten tilgang: gi den av seg selv når kontoen eier tjenesten eller har logget inn der med Skjold (ellers samtykkesiden)
-  const auto = harTilgang ? "" : await gaAutoTilgang(reg, rec, srv);
-  if (!harTilgang && (!auto || Object.keys(rec.tjenester || {}).length >= GA_MAKS_TJENESTER)) return samtykke(true);
+  const harTilgang = gaHarTilgang(rec, srv);
+  // Uten tilgang: gi den av seg selv bare når kontoen eier tjenesten (ellers samtykkesiden)
+  const auto = harTilgang ? "" : gaAutoTilgang(rec, srv);
+  if (!harTilgang && (!auto || (!rec.tjenester?.[srv.id] && Object.keys(rec.tjenester || {}).length >= GA_MAKS_TJENESTER))) return samtykke(true);
   if ((await kontoRolle(env, rec.epost)).sperret) return svar({ error: "access_denied", error_description: "kontoen er sperret" }, 403);
   if (!harTilgang) {
     rec = { ...rec, tjenester: { ...(rec.tjenester || {}), [srv.id]: { navn: srv.name, gitt: Math.floor(Date.now() / 1000), auto: true } } };
     await intern(reg, "/google/sett", { nokkel: "ga:" + sub, verdi: rec });
-    await logg(env, "google_konto_tilgang", rec.epost, { tekst: srv.name + " kan bruke Google Kalender fra Skjold-kontoen (gitt av seg selv: " + (auto === "eier" ? "du eier tjenesten" : "du har logget inn der med Skjold") + ")" });
+    await logg(env, "google_konto_tilgang", rec.epost, { tekst: srv.name + " kan bruke Google Kalender fra Skjold-kontoen (gitt av seg selv: du eier tjenesten)" });
   }
   const refresh = await gaApne(env, sub, rec);
   if (!refresh) return svar({ error: "invalid_grant", error_description: "Koblingen kan ikke åpnes lenger. Koble Google Kalender til Skjold-kontoen på nytt." }, 400);
@@ -7090,7 +7096,7 @@ async function googleKontoSide(req, env, url, ctx) {
   if (!(await gaKanGi(reg, epost, srv))) return ugyldig("Du kan bare gi tilgang til tjenester du eier, er med i eller har logget inn på med Skjold.");
   const { rec } = await gaHent(env, epost);
   const navn = esc(srv.name || "Tjenesten");
-  const harTilgang = !!(rec && rec.tjenester && rec.tjenester[srv.id]);
+  const harTilgang = !!rec && gaHarTilgang(rec, srv);
   const data = JSON.stringify({ S: srv.id, R: retur, H: herfra }).replace(/</g, "\\u003c");
   const js = `const D=${data},m=document.getElementById('f'),v=document.getElementById('v');
 const tilbake=(x)=>{if(!D.R)return false;const u=new URL(D.R);u.searchParams.set('google_konto',x);location.href=u.toString();return true;};
