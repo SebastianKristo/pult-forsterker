@@ -411,6 +411,7 @@ nøkkel (Basic `server_id:server_secret`):
 - `GET /api/cloud/servers/<id>/naboer[?kind=skjold-musikk,skjold-drive]` → `{servers: [{server_id, kind, navn, produkt,
   version, urls: {remote, local[], tailscale[]}, sist_sett}]}`. Bare de andre serverne til eieren, aldri hemmeligheter.
   `tailscale` er adressene i `100.64.0.0/10` eller `*.ts.net`. `sist_sett` er siste gang serveren snakket med Skjold Cloud.
+  For Skjold Backup har hver server også `scopes`: de valgte scopene (`backup.les`) Backup kan få til den serveren nå.
 - `POST /api/cloud/servers/<id>/tjenestetoken {til, scope}` → `{token, expires_in: 300, scope, aud, til}`. Tokenet er en
   JWT (ES256) signert med OIDC-nøkkelen (JWKS på `/.well-known/jwks.json`): `iss` = Skjold Cloud, `aud` =
   `skjold-server:<til>`, `sub` = `skjold-server:<fra>`, `typ` = `skjold-tjeneste`, `kind_fra`, `kind_til`, `konto`
@@ -418,6 +419,13 @@ nøkkel (Basic `server_id:server_secret`):
   - Faste scopes, og bare mellom bestemte typer: `backup.les` (Backup → alle), `musikk.klynge` (Musikk → Musikk),
     `drive.snarvei` (Notat/Skriv → Drive). Annet gir 400/403.
   - En server på en annen konto (eller som ikke finnes) gir 404. Høyst 240 tokens per server i timen (429).
+  - `backup.les` gis bare til servere eieren har valgt. Typen er det serveren sier om seg selv, så en server som kaller seg
+    Skjold Backup, får ikke lese noe før eieren velger. Eieren velger på `/koble` (avhaking per server, og «Også servere
+    jeg kobler til senere») eller under Skjold Cloud → «Tilgang mellom serverne»
+    (`PUT /api/hjem/konto/servere/<id>/tilgang {scope: "backup.les", til: [server-id-er] | "*"}`). Ellers gir det
+    403 `access_denied`. En Backup som kobles automatisk (koblingsnøkkel), starter uten tilgang. Kobles en server til
+    på nytt (ny id), følger valget med. En Backup koblet før dette (uten valg) beholder tilgangen til alle serverne til
+    eieren velger. `BACKUP_ARV=av` fjerner den arvede tilgangen.
   - Aktivitetsloggen til kontoen får én linje per par og scope i timen (`cloud_tjenestetoken`).
   - `typ` og `aud` gjør at tokenet aldri kan brukes som et OIDC-token, og omvendt.
 

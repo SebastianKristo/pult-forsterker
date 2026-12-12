@@ -11,7 +11,9 @@ import { FamilieKort, type Familie } from './familie';
 
 export interface Tjeneste { id: string; navn: string; url: string; type: string; notat: string; sted: string; server?: boolean; deltAv?: string }
 interface Medlem { epost: string; navn: string; bilde: string; rolle: 'owner' | 'admin' | 'member'; lagtTil: number }
-interface Server { id: string; name: string; kind: string; version: string; urls?: { remote?: string; local?: string[] }; remote: { hostname: string; url: string } | null; sist: number; medlemmer: Medlem[] }
+/** Tilgang til de andre serverne som eieren velger (f.eks. at Skjold Backup kan lese dem). «arvet» = koblet før valget fantes: alle. */
+interface Valgt { scope: string; tekst: string; til: string[] | '*' | 'arvet' }
+interface Server { id: string; name: string; kind: string; version: string; urls?: { remote?: string; local?: string[] }; remote: { hostname: string; url: string } | null; sist: number; medlemmer: Medlem[]; tilgang?: Valgt[] }
 interface Klient { id: string; navn: string; redirects: string[]; opprettet: number }
 interface Samtykke { klient: string; navn: string; t: number; vert: string; scopes: string[] }
 interface StedKort { id: string; navn: string; rolle: string; enheter: number; online: number }
@@ -413,6 +415,43 @@ function StackBoliger({ endret }: { endret: () => void }) {
       </Tabell></div>
     </Widget>);
 }
+/** Servere (f.eks. Skjold Backup) som kan lese de andre serverne: eieren haker av hvilke. Typen er det serveren sier selv. */
+function ServerTilgang({ servere, endret }: { servere: Server[]; endret: (s: Server) => void }) {
+  const lesere = servere.filter((s) => s.tilgang?.length);
+  if (!lesere.length) return null;
+  const lagre = async (s: Server, scope: string, til: string[] | '*', melding: string) => {
+    try { endret(await kall<Server>('PUT', `/api/hjem/konto/servere/${s.id}/tilgang`, { scope, til })); visMelding(melding); } catch (e) { visMelding((e as Error).message); }
+  };
+  return (
+    <Widget kl="span12 flat" tittel="Tilgang mellom serverne" ik={IKS.server} farge="#8b8b86"
+      hjelp="Hvilke servere Skjold Backup kan lese status og databasekopier fra. Bare servere du haker av. Typen er det serveren sier om seg selv, så hak bare av for servere du kjenner.">
+      <div style="display:flex;flex-direction:column;gap:14px">
+        {lesere.map((s) => s.tilgang!.map((v) => {
+          const andre = servere.filter((x) => x.id !== s.id);
+          const alle = v.til === '*' || v.til === 'arvet';
+          const valgt = (id: string) => alle || (Array.isArray(v.til) && v.til.includes(id));
+          const liste = (): string[] => (Array.isArray(v.til) ? v.til : v.til === 'arvet' ? andre.map((x) => x.id) : []);
+          return (
+            <fieldset key={s.id + v.scope} style="border:1px solid var(--linje);border-radius:14px;padding:12px 14px;margin:0">
+              <legend style="padding:0 6px"><b>{s.name}</b> kan {v.tekst} fra:</legend>
+              {v.til === 'arvet' && <p style={S.liten + ';margin:0 0 8px;color:var(--gull)'}>Koblet til før du kunne velge, så den kan lese alle serverne dine. Hak av for å velge selv.</p>}
+              <div style="display:flex;flex-direction:column;gap:6px">
+                {andre.map((x) => (
+                  <label key={x.id} style="display:flex;gap:10px;align-items:center">
+                    <input type="checkbox" checked={valgt(x.id)} disabled={v.til === '*'} style="width:18px;height:18px;accent-color:var(--gull)"
+                      onChange={(e) => { const p = e.currentTarget.checked; const ny = p ? [...new Set([...liste(), x.id])] : liste().filter((y) => y !== x.id); void lagre(s, v.scope, ny, p ? `${s.name} kan lese ${x.name}` : `${s.name} kan ikke lese ${x.name} lenger`); }} />
+                    <span>{x.name}</span></label>))}
+                {!andre.length && <span style={S.liten}>Du har ingen andre servere koblet til.</span>}
+                <label style="display:flex;gap:10px;align-items:center;margin-top:4px">
+                  <input type="checkbox" checked={v.til === '*'} style="width:18px;height:18px;accent-color:var(--gull)"
+                    onChange={(e) => void lagre(s, v.scope, e.currentTarget.checked ? '*' : andre.map((x) => x.id), e.currentTarget.checked ? `${s.name} kan lese alle serverne, også nye` : 'Nye servere må velges her')} />
+                  <span>Også servere jeg kobler til senere</span></label>
+              </div>
+            </fieldset>);
+        }))}
+      </div>
+    </Widget>);
+}
 /** Serverens egen offentlige https-adresse (vertsnavn og lenke), eller null. */
 function egenAdresse(u?: string): { url: string; vert: string } | null {
   if (!u) return null;
@@ -683,6 +722,8 @@ export function CloudDashbord({ konto, steder, familie, utenHjem = 0, admin, til
             handl={<><a href="/konto/?side=personer" class="k-knapp liten">Alle personer</a><button onClick={() => setInviter(true)} class="k-knapp liten gull">+ Inviter person</button></>}>
             <TilgangTabell utenKnapp inviter={inviter} lukkInviter={() => setInviter(false)} endret={() => void kall<{ servere: Server[] }>('GET', '/api/hjem/konto/servere').then((r) => setServere(r.servere)).catch(() => undefined)} />
           </Widget>}
+
+          <ServerTilgang servere={servere} endret={(ny) => setServere(servere.map((x) => (x.id === ny.id ? { ...x, tilgang: ny.tilgang } : x)))} />
 
           {servere.some((x) => x.kind === 'skjold-stack') && <StackBoliger endret={() => void kall<{ servere: Server[] }>('GET', '/api/hjem/konto/servere').then((r) => setServere(r.servere)).catch(() => undefined)} />}
 
