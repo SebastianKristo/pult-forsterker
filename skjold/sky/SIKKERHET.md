@@ -32,7 +32,8 @@ Workeren, ikke bare i Access.
 2. **Underdomener av skjold-lab.com.** Fjerntilgangen deler ut `media-…`, `musikk-…` osv. til andres servere. De er
    *ikke* klarert: passkey-signaturer derfra godtas ikke (`opphavTillatt`), CSRF-sjekken godtar dem ikke, og
    identitets-cookien har `__Host-`-prefiks. (`skjold_okt` har ikke prefikset; en cookie derfra kan bare forstyrre, ikke
-   overta en økt, fordi signaturen er knyttet til e-posten.)
+   overta en økt, fordi signaturen er knyttet til e-posten.) CORS med cookies for `/api/stack/*` gis bare til
+   `https://stack.<sone>` og `https://stack-<navn>.<sone>` (`stackOpphav`), ikke til andre underdomener.
 3. **Skjold-enheter ↔ Cloud.** En enhet er bare klarert for sitt eget hjem. Svar fra en enhet gjennom reléet vises på
    Cloud sin adresse, så de får `Content-Security-Policy: sandbox` og `nosniff` (ingen skript fra enheter).
    Medlemmer kan koble enheter, og enheter på samme LAN kan meldes inn automatisk (`autoLegg`).
