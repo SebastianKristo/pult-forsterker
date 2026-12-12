@@ -194,4 +194,8 @@ test("maler: alle gir emne, tekst og HTML i Skjold-design, og brukertekst escape
   }
   assert.match(MALER.kode({ kode: "482 913" }).emne, /482 913/);
   assert.match(MALER.ny_innlogging({ enhet: "Safari på iPhone", lenke: "https://x.no" }).tekst, /Safari på iPhone/);
+  const sik = MALER.sikkerhet({ tittel: "Ny passkey på Skjold-kontoen", tekst: "Navn: <b>iPhone</b>\r\nBcc: x@y.no", enhet: "Safari på iPhone", lenke: "https://x.no/konto/?side=sikkerhet" });
+  assert.equal(sik.emne, "Ny passkey på Skjold-kontoen");
+  assert.match(sik.tekst, /Safari på iPhone/); assert.match(sik.tekst, /kan ikke slås av/);
+  assert.ok(!sik.html.includes("<b>iPhone</b>")); assert.ok(!/\r\nBcc:/.test(sik.tekst));
 });

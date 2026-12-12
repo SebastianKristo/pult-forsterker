@@ -530,6 +530,21 @@ export const MALER = {
       bunn: ["Du får denne e-posten fordi noen logget inn på Skjold-kontoen din. Varselet kan slås av under Sikkerhet på kontosiden.", BUNN_KONTO] });
     return { emne: "Ny innlogging på Skjold-kontoen din", ...r };
   },
+  /**
+   * Sikkerhetsendring på kontoen (passkey, passord, totrinn, ny server): {tittel, tekst?, enhet?, sted?, tid?, lenke, notis?}.
+   * Kan ikke slås av.
+   */
+  sikkerhet(d) {
+    const tittel = utenLinjeskift(d.tittel).slice(0, 120) || "Sikkerheten på kontoen er endret";
+    const linjer = [...(d.tekst ? [utenLinjeskift(d.tekst).slice(0, 300)] : []), ...(d.enhet ? [`Enhet: ${utenLinjeskift(d.enhet).slice(0, 80)}`] : []),
+      ...(d.sted ? [`Sted (omtrent): ${utenLinjeskift(d.sted).slice(0, 80)}`] : []), `Tid: ${fmtTid(d.tid)}`];
+    const r = ramme({ merkelapp: "Skjold-konto · sikkerhet", tittel, forhånd: tittel + ".",
+      avsnitt: ["Sikkerheten på Skjold-kontoen din er endret.", ...linjer, "Var dette deg, trenger du ikke gjøre noe."],
+      knapp: { tekst: "Se sikkerhet", url: d.lenke },
+      notis: d.notis || "Var det ikke deg? Gå til Sikkerhet med en gang: bytt passord, fjern ukjente passkeys og servere, og velg «Logg ut overalt».",
+      bunn: ["Du får denne e-posten fordi sikkerheten på Skjold-kontoen din ble endret. Slike varsler kan ikke slås av.", BUNN_KONTO] });
+    return { emne: tittel, ...r };
+  },
   /** {lenke, minutter?} */
   bekreft(d) {
     const r = ramme({ merkelapp: "Skjold-konto", tittel: "Bekreft e-postadressen", forhånd: "Ett trykk, så er du i gang.",

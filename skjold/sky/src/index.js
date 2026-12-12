@@ -1009,11 +1009,16 @@ async function kontoApi(req, env, epost, url, okt) {
       if (!r.ok) return r;
     }
     await logg(env, "passord_endret", epost, { tekst: [navn !== undefined ? "brukernavn: " + (navn || "fjernet") : "", b.passord !== undefined ? "nytt passord" : ""].filter(Boolean).join(", ") });
+    const nyttNavn = navn !== undefined && navn !== naavaerende;
+    if (b.passord !== undefined || nyttNavn) await sikkerhetsVarsel(env, utsteder(env, url), epost, { req,
+      tittel: b.passord !== undefined ? "Passordet på Skjold-kontoen er endret" : "Brukernavnet på Skjold-kontoen er endret",
+      tekst: nyttNavn ? (navn ? "Nytt brukernavn: " + navn : "Brukernavnet er fjernet.") : "" });
     return json({ ok: true });
   }
   if (del === "/passord" && m === "DELETE") {
     await intern(k, "/konto/passord/fjern", {});
     await logg(env, "passord_fjernet", epost);
+    await sikkerhetsVarsel(env, utsteder(env, url), epost, { req, tittel: "Passordet på Skjold-kontoen er fjernet", tekst: "Du logger nå inn med passkey eller e-post." });
     return json({ ok: true });
   }
   if (del === "/2fa/start" && m === "POST") return intern(k, "/konto/2fa/start", { epost });
@@ -1024,6 +1029,9 @@ async function kontoApi(req, env, epost, url, okt) {
     await tofaFlagg(svar);
     await oktBekreftet(env, epost, okt, "kode");
     await logg(env, del === "/2fa/aktiver" ? "kodeapp_pa" : del === "/2fa/av" ? "kodeapp_av" : "nye_reservekoder", epost);
+    await sikkerhetsVarsel(env, utsteder(env, url), epost, { req,
+      tittel: del === "/2fa/aktiver" ? "Totrinnsbekreftelse med kodeapp er slått på" : del === "/2fa/av" ? "Totrinnsbekreftelse med kodeapp er slått av" : "Nye reservekoder er laget",
+      tekst: del === "/2fa/nye-koder" ? "De gamle reservekodene virker ikke lenger." : del === "/2fa/av" && !svar.tofaAktiv ? "Kontoen har ikke totrinnsbekreftelse lenger." : "" });
     return json(svar);
   }
   // passkeys og sikkerhetsnøkler (WebAuthn)
@@ -1042,6 +1050,7 @@ async function kontoApi(req, env, epost, url, okt) {
     }
     await tofaFlagg(svar);
     await logg(env, "passkey_ny", epost, { tekst: String(b.navn || "") });
+    await sikkerhetsVarsel(env, utsteder(env, url), epost, { req, tittel: "Ny passkey på Skjold-kontoen", tekst: b.navn ? "Navn: " + String(b.navn).slice(0, 60) : "" });
     return json(svar);
   }
   if (del.startsWith("/passkey/") && m === "DELETE") {
@@ -1051,6 +1060,7 @@ async function kontoApi(req, env, epost, url, okt) {
     await intern(reg, "/pk-slett", { id, epost });
     const svar = await r.json(); await tofaFlagg(svar);
     await logg(env, "passkey_fjernet", epost);
+    await sikkerhetsVarsel(env, utsteder(env, url), epost, { req, tittel: "En passkey er fjernet fra Skjold-kontoen", tekst: svar.tofaAktiv === false ? "Kontoen har ikke totrinnsbekreftelse lenger." : "" });
     return json(svar);
   }
   // godkjenn innlogging på en annen enhet
@@ -1394,6 +1404,9 @@ async function valhalla(req, env, epost, rolle, url) {
       await intern(reg, "/bruker-sett", { epost: mål, tofa: false });
       ROLLE_CACHE.delete(mål);
       await logg(env, "admin_totrinn_tilbakestilt", mål, { av: epost });
+      await sikkerhetsVarsel(env, utsteder(env, url), mål, { tittel: "En administrator har slått av totrinnsbekreftelsen",
+        tekst: "Kodeapp, passkeys og reservekoder er fjernet fra kontoen, slik at du kan logge inn igjen. Slå på totrinnsbekreftelse på nytt under Sikkerhet.",
+        notis: "Ba du ikke om dette? Svar Skjold Lab på en annen måte enn e-post med en gang, og bytt passord." });
       return json({ epost: mål, tofa: false });
     }
     const r = await intern(reg, "/bruker-sett", { epost: mål, ...("sperret" in b ? { sperret: !!b.sperret } : {}), ...("admin" in b ? { admin: !!b.admin } : {}) });
@@ -4979,6 +4992,8 @@ async function kobleServer(env, reg, iss, epost, d, valg = {}, tidligere = null)
   const sub = await oidcSub(env, epost);
   await intern(reg, "/oidc/sub-sett", { sub, epost });
   const konto = await oidcClaims(env, epost, sub, iss, ["profile", "email"]);
+  if (!tidligere) await sikkerhetsVarsel(env, iss, epost, { tittel: "Ny server koblet til Skjold-kontoen",
+    tekst: `${String(d.name || "Server").slice(0, 60)} (${SERVERTYPER[d.kind]?.navn || String(d.kind || "ukjent type").slice(0, 40)}) kan nå bruke «Logg inn med Skjold» og fjerntilgang.` });
   return { srv, oidcSvar, svar: { server_id: srv.id, server_secret, oidc: oidcSvar, account: { sub, email: konto.email, name: konto.name, picture: konto.picture || null }, remote: remoteSvar(srv.remote, tunnelToken) } };
 }
 
@@ -5520,13 +5535,13 @@ Konto.prototype.varsel = async function (sti, b) {
   const abo = (await st.get("pushAbo")) || [];
   if (sti === "/ny") {
     const v = b.varsel, naa = Number(b.naa) || Date.now();
-    if (!varselSlippes(valg, v)) return json({ lagret: false });
+    if (!b.tving && !varselSlippes(valg, v)) return json({ lagret: false });
     const ny = { ...v, id: "vs_" + tilfeldig(16, "abcdefghijklmnopqrstuvwxyz0123456789"), lest: false };
     varsler.unshift(ny);
     await st.put("varsler", varsler.slice(0, VARSEL_MAKS));
     const stille = v.nivå !== "kritisk" && iStilleTid(valg, naa);
     let epost = false;
-    if (valg.epost === "sammendrag" && VARSEL_NIVAA[v.nivå] >= VARSEL_NIVAA.advarsel) {
+    if (!b.utenPost && valg.epost === "sammendrag" && VARSEL_NIVAA[v.nivå] >= VARSEL_NIVAA.advarsel) {
       const ko = (await st.get("varselPost")) || { sist: 0, ko: [] };
       ko.ko = [...ko.ko, ny.id].slice(-VARSEL_MAKS);
       await st.put("varselPost", ko);
@@ -5599,13 +5614,15 @@ async function sendWebhook(wh, v) {
 /**
  * Lever ett varsel til mottakerne: lagre i kontoen, push til enhetene, webhook og kø for e-postsammendraget.
  * v = {nivå, tittel, tekst, lenke, tjeneste, kind, server, serverNavn, t}. → {mottakere, push, webhook, epost}
+ * tving: lagres selv om mottakeren har skrudd ned nivået eller slått av tjenesten (sikkerhetsvarsler).
+ * utenPost: ikke med i e-postsammendraget (sikkerhetsvarsler får sin egen e-post).
  */
-async function leverVarsel(env, v, mottakere) {
+async function leverVarsel(env, v, mottakere, { tving = false, utenPost = false } = {}) {
   const reg = registerStub(env), ut = { mottakere: 0, push: 0, webhook: 0, epost: 0 };
   const pushKlar = webpush.vapidKlar(env);
   await Promise.all([...new Set(mottakere)].slice(0, VARSEL_MOTTAKERE).map(async (epost) => {
     const k = kontoStub(env, epost);
-    const r = await (await intern(k, "/varsel/ny", { varsel: v })).json();
+    const r = await (await intern(k, "/varsel/ny", { varsel: v, tving, utenPost })).json();
     if (!r.lagret) return;
     ut.mottakere++;
     const innhold = { id: r.varsel.id, nivå: v.nivå, tittel: v.tittel, tekst: v.tekst || "", lenke: v.lenke || "", tjeneste: v.tjeneste, tag: v.server || "skjold" };
@@ -6229,6 +6246,7 @@ async function personerApi(req, env, epost, del, b, url) {
 const POST_DEL_PER_SERVER = 30;     // delings-e-poster per server per time
 const POST_DEL_PER_MOTTAKER = 5;    // per mottaker per time, fra alle servere til sammen
 const POST_INNLOGGING_PER_TIME = 6; // «Ny innlogging» per konto per time
+const POST_SIKKERHET_PER_TIME = 20; // sikkerhetsvarsler på e-post per konto per time (varselet i kontoen kommer alltid)
 const POST_BREV_PER_TIME = 30;      // «Send e-post» per tjenesteeier per time
 const POST_PASSORD_PER_SERVER = 30;   // «Tilbakestill passord» og «Passordet er endret» per server per time
 const POST_PASSORD_PER_MOTTAKER = 5;  // per mottaker per time, fra alle servere til sammen
@@ -6253,6 +6271,26 @@ async function varsleInnlogging(req, env, epost, enhet, venter) {
   const m = post.MALER.ny_innlogging({ enhet: enhet.navn, sted: enhet.sted, tid: Date.now(), lenke, venter });
   const r = await post.send(env, connect, { til: epost, ...m, mal: "ny_innlogging" });
   await logg(env, "post_innlogging", epost, { tekst: r.sendt ? "e-post sendt" : "e-post ikke sendt: " + r.grunn });
+}
+
+/**
+ * Sikkerhetsvarsel når noe viktig endres på kontoen (passkey, passord, totrinn, ny server): varsel i kontoen (og push)
+ * og e-post med Skjold Post. Kan ikke slås av. Feil stopper aldri handlingen.
+ * d = {tittel, tekst?, req? (enheten som gjorde endringen), notis?}
+ */
+async function sikkerhetsVarsel(env, iss, epost, d) {
+  try {
+    const lenke = iss + "/konto/?side=sikkerhet";
+    await leverVarsel(env, { nivå: "advarsel", tittel: d.tittel, tekst: d.tekst || "", lenke, tjeneste: "Skjold-konto", kind: "skjold-konto",
+      server: "", serverNavn: "", t: Math.floor(Date.now() / 1000) }, [epost], { tving: true, utenPost: true });
+    if (!post.postOppsett(env).aktiv || !post.gyldigAdresse(epost)) return;
+    const rl = await (await intern(registerStub(env), "/cloud/tell", { nokkel: "ps|" + (await sha256hex(epost)), maks: POST_SIKKERHET_PER_TIME })).json();
+    if (!rl.ok) { console.log("Skjold Post: for mange sikkerhetsvarsler til " + post.maskert(epost) + " – hopper over"); return; }
+    const e = d.req ? enhetsnavn(d.req) : {};
+    const m = post.MALER.sikkerhet({ tittel: d.tittel, tekst: d.tekst, enhet: e.navn, sted: e.sted, tid: Date.now(), lenke, notis: d.notis });
+    const r = await post.send(env, connect, { til: epost, ...m, mal: "sikkerhet" });
+    await logg(env, "post_sikkerhet", epost, { tekst: (r.sendt ? "e-post sendt: " : "e-post ikke sendt (" + r.grunn + "): ") + String(d.tittel).slice(0, 80) });
+  } catch (e) { console.log("Skjold Post: sikkerhetsvarsel feilet", String(e && e.message || e)); }
 }
 
 const avmeldSig = async (env, adresse) => (await oktSign(env, "avmeld|" + adresse)).replace(/\+/g, "-").replace(/\//g, "_").slice(0, 32);
@@ -6450,7 +6488,9 @@ async function postApi(req, env, epost, rolle, url) {
   const mal = /^\/mal\/([a-z_]+)$/.exec(del);
   if (mal && req.method === "GET") {
     if (!post.MALER[mal[1]]) return feil(404, "ukjent mal");
-    return html(post.MALER[mal[1]]({ ...EKSEMPEL, lenke: mal[1] === "ny_innlogging" ? utsteder(env, url) + "/konto/?side=sikkerhet" : EKSEMPEL.lenke }).html);
+    const sik = mal[1] === "ny_innlogging" || mal[1] === "sikkerhet";
+    return html(post.MALER[mal[1]]({ ...EKSEMPEL, ...(mal[1] === "sikkerhet" ? { tittel: "Ny passkey på Skjold-kontoen", tekst: "Navn: iPhone" } : {}),
+      lenke: sik ? utsteder(env, url) + "/konto/?side=sikkerhet" : EKSEMPEL.lenke }).html);
   }
   if (del === "/send" && req.method === "POST") {
     if (!o.aktiv) return feil(503, "Skjold Post er ikke satt opp (SMTP_TOKEN mangler)");

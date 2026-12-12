@@ -154,7 +154,10 @@ test("server sender varsel: lagres, push er kryptert og signert med VAPID", asyn
   assert.equal(innhold.tjeneste, "Skjold Drive");
   assert.equal(innhold.lenke, "https://drive.eksempel.no/innstillinger");
   const l = await api(mf, "GET", "/api/hjem/konto/varsler", OLA);
-  assert.equal(l.data.ulest, 1);
+  // sikkerhetsvarslene «Ny server koblet til» (fra koblingen over) står også i kontoen
+  const fraKonto = l.data.varsler.filter((x) => x.tjeneste === "Skjold-konto");
+  assert.ok(fraKonto.every((x) => x.tittel === "Ny server koblet til Skjold-kontoen"));
+  assert.equal(l.data.ulest - fraKonto.filter((x) => !x.lest).length, 1);
   assert.equal(l.data.varsler[0].nivå, "advarsel");
   assert.equal(l.data.varsler[0].server, drive.server_id);
   // Kari er medlem, men standard er bare kontoen (eieren)
