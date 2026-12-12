@@ -103,6 +103,8 @@ PASSKEY_RP_ID = "skjold-lab.com"
 #   VAPID_SUBJECT      – (valgfri) mailto:… eller https://… som push-tjenestene kan kontakte, standard https://skjold-lab.com
 #   TILLATTE_OPPHAV    – (valgfri) andre opphav (https://…) som får sende endrende kall med cookies til /api/hjem
 #                        (CSRF-vern, se SIKKERHET.md). Cloud selv, lokale adresser og appene er alltid tillatt.
+#   PASSORD_LEKKASJESJEKK – (valgfri) «av» slår av sjekken mot kjente datalekkasjer når passord settes (Pwned Passwords,
+#                        bare de fem første tegnene av SHA-1 sendes). Standard: på.
 # DEV_INSECURE skal aldri settes i produksjon (den virker uansett bare over http).
 # Når begge er satt verifiseres JWT-en fra Access (Cf-Access-Jwt-Assertion). Uten dem avvises alle /api/hjem-kall,
 # med mindre DEV_INSECURE = "1" (bare lokalt: «npx wrangler dev --var DEV_INSECURE:1», godtar headeren X-Skjold-User).
