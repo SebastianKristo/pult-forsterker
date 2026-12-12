@@ -179,7 +179,7 @@ test("eier: tjenesten får tilgang av seg selv, og «Fjern tilgang» huskes til 
   assert.equal((await kontoToken(srv, { sub })).status, 403);
 });
 
-test("logget inn med Skjold: tjenesten får tilgang av seg selv; uten innlogging eller eierskap: samtykke som før", async () => {
+test("logget inn med Skjold gir ikke kalenderen av seg selv: tjenesten må få et ja på samtykkesiden", async () => {
   const srv = await kobleLab("eier3@test.no", "eier3-lab", "Hyttelab");
   const sub = subFor("jon@test.no");
   await kobleGoogle("jon@test.no");
@@ -187,14 +187,46 @@ test("logget inn med Skjold: tjenesten får tilgang av seg selv; uten innlogging
   assert.equal(t.status, 403, "verken eier eller innlogget");
   assert.equal(t.data.connected, true);
   await loggInnMedSkjold("jon@test.no", srv);
+  // Innloggingen gir navn og e-post, ikke Google Kalender: fortsatt samtykke
+  t = await kontoToken(srv, { sub });
+  assert.equal(t.status, 403, JSON.stringify(t.data));
+  assert.equal(t.data.error, "consent_required");
+  assert.equal(t.data.connected, true);
+  let k = await api(mf, "GET", "/api/hjem/konto/google", "jon@test.no");
+  assert.deepEqual(k.data.tjenester, []);
+  assert.deepEqual(k.data.forslag.map((x) => [x.id, x.grunn]), [[srv.id, "innlogget"]]);
+  // Brukeren sier ja selv: da virker det
+  assert.equal((await api(mf, "POST", "/api/hjem/konto/google/tjenester", "jon@test.no", { server: srv.id })).status, 200);
   t = await kontoToken(srv, { sub });
   assert.equal(t.status, 200, JSON.stringify(t.data));
-  const k = await api(mf, "GET", "/api/hjem/konto/google", "jon@test.no");
-  assert.deepEqual(k.data.tjenester.map((x) => [x.id, x.auto]), [[srv.id, true]]);
+  k = await api(mf, "GET", "/api/hjem/konto/google", "jon@test.no");
+  assert.deepEqual(k.data.tjenester.map((x) => [x.id, x.auto]), [[srv.id, false]]);
   // Uten Google på kontoen: fortsatt connected:false
   const t2 = await kontoToken(srv, { sub: subFor("uten@test.no") });
   assert.equal(t2.status, 403);
   assert.equal(t2.data.connected, false);
+});
+
+test("en eldre tilgang som kom av seg selv til en tjeneste andre eier, gjelder ikke lenger", async () => {
+  const srv = await kobleLab("eier4@test.no", "eier4-lab", "Naboens lab");
+  const sub = subFor("kari@test.no");
+  await kobleGoogle("kari@test.no");
+  await loggInnMedSkjold("kari@test.no", srv);
+  // Slik eldre versjoner lagret den: tilgang med auto, uten at Kari eier serveren
+  const reg = (await mf.getDurableObjectNamespace("REGISTER")).get((await mf.getDurableObjectNamespace("REGISTER")).idFromName("register"));
+  const i = (sti, b) => reg.fetch("https://do/i" + sti, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) }).then((r) => r.json());
+  const rec = (await i("/google/hent", { nokkel: "ga:" + sub })).verdi;
+  await i("/google/sett", { nokkel: "ga:" + sub, verdi: { ...rec, tjenester: { [srv.id]: { navn: "Naboens lab", gitt: 1, auto: true } } } });
+  let t = await kontoToken(srv, { sub });
+  assert.equal(t.status, 403, JSON.stringify(t.data));
+  assert.equal(t.data.error, "consent_required");
+  const k = await api(mf, "GET", "/api/hjem/konto/google", "kari@test.no");
+  assert.deepEqual(k.data.tjenester, [], "vises ikke som gitt");
+  assert.ok(k.data.forslag.some((x) => x.id === srv.id), "står som forslag");
+  // Et ja fra Kari gjør den til en vanlig tilgang
+  assert.equal((await api(mf, "POST", "/api/hjem/konto/google/tjenester", "kari@test.no", { server: srv.id })).status, 200);
+  t = await kontoToken(srv, { sub });
+  assert.equal(t.status, 200, JSON.stringify(t.data));
 });
 
 test("tjenester brukeren har logget inn på med Skjold kan få tilgang", async () => {

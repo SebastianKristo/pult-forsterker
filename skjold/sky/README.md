@@ -678,10 +678,13 @@ calendar.events calendar.readonly`. Én Google-konto per Skjold-konto («Bytt Go
 Skjold» (samtykke for serverens OIDC-klient). Tilgangen gis med ett klikk i tjenesten («Bruk Google Kalender fra
 Skjold-kontoen», som sender til samtykkesiden) eller med «Gi tilgang» på kontosiden. «Fjern tilgang» stopper den med en gang.
 
-**Av seg selv:** tjenester brukeren eier, eller har logget inn på med «Logg inn med Skjold», får tilgang automatisk første
-gang de ber om token (`konto-token`), uten samtykkesiden. Tilgangen lagres med `auto: true` og står i aktivitetsloggen.
+**Av seg selv:** bare tjenester brukeren selv **eier**, får tilgang automatisk første gang de ber om token
+(`konto-token`), uten samtykkesiden. Tilgangen lagres med `auto: true` og står i aktivitetsloggen. Tjenester andre eier
+(også dem du har logget inn på med «Logg inn med Skjold», og dem du er medlem av) må alltid få et ja på samtykkesiden:
+innloggingen gir navn og e-post, ikke kalenderen. Eldre versjoner ga tilgang av seg selv også etter innlogging; slike
+tilganger (`auto: true` på en tjeneste kontoen ikke eier) gjelder ikke lenger, og tjenesten får `consent_required`.
 Har brukeren trykket «Fjern tilgang» for en tjeneste, huskes det (`avslatt`), og tjenesten får ikke tilgang av seg selv
-igjen før brukeren gir den selv (kontosiden eller samtykkesiden). Medlemmer får ikke tilgang av seg selv.
+igjen før brukeren gir den selv (kontosiden eller samtykkesiden).
 
 - Kontosiden (innlogget): `GET /api/hjem/konto/google` → `{klar, koblet:{email, scopes, laget, sist}|null, tjenester, forslag}`,
   `POST …/google/start {neste?}` → `{url}`, `DELETE …/google` (trekker tilbake hos Google), `POST …/google/tjenester {server}`,
