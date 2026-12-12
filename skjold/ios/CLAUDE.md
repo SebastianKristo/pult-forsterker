@@ -9,7 +9,7 @@ Fjernkontroll-app for Skjold-lydsystemet: forsterkeren **Skjold S1** (Pi Zero 2 
 ## Bygg og kjør
 
 - Xcode-prosjekt: `Skjold.xcodeproj`, scheme `Skjold`, ett mål (iPhone).
-- iOS **26.0+** (Liquid Glass-API-ene krever iOS 26), bare iPhone, bare stående modus, bare mørk modus.
+- iOS **26.0+** (Liquid Glass-API-ene krever iOS 26), iPhone og iPad, alle retninger (ikke låst: brettbare iPhone som iPhone Duo og iPad skal kunne rotere og endre størrelse), bare mørk modus. Layouten velges etter `horizontalSizeClass` (compact = telefonoppsett, regular = iPad-oppsett med sidemeny), aldri etter enhet eller skjermstørrelse. Bruk vinduets mål (`GeometryReader`, `keyWindow.bounds`), ikke `UIScreen.main`.
 - Mappen `Skjold/` er synkronisert med målet, så nye `.swift`-filer der kommer automatisk med i bygget.
 - Swift 5-modus med `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`. Rene hjelpetyper uten UI er derfor merket `nonisolated` (for eksempel `SVGPathParser`, `RadioBrowser` og `PlexAPI`).
 - Signering: bundle-id `no.kristo.skjold` (widgets `no.kristo.skjold.Widgets`, klokke `no.kristo.skjold.watchkitapp`), app-gruppe `group.no.kristo.skjold`. For TestFlight: det betalte teamet `23A28PYU2U` (`sh lag_xcodeproj.sh 23A28PYU2U`). Automatisk: hver app-utgivelse (app-v*) laster opp til TestFlight via `.github/workflows/testflight.yml` når Secrets `ASC_KEY_ID`, `ASC_ISSUER_ID` og `ASC_KEY_P8` (App Store Connect API-nøkkel, rolle Admin) finnes; byggnummer fra taggen (0.1.262 → 1262).
