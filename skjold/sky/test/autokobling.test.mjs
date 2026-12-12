@@ -142,3 +142,19 @@ test("Skjold Kontor kobler seg selv: kontor.skjold-lab.com, tunnelen til motoren
   const etter = (await api(mf, "GET", "/api/hjem/konto/servere", "sjef@skjold.no")).data.servere.find((x) => x.id === r2.data.server_id);
   assert.equal(etter.remote.url, "https://kontor.skjold-lab.com");
 });
+
+test("en server med mange app-adresser (Skjold Drive: ti) får alle registrert, også de siste", async () => {
+  const { nokkel } = (await api(mf, "POST", "/api/hjem/konto/autokobling", "sjef@skjold.no", { navn: "Mange" })).data;
+  const apper = ["drive", "kontor", "dokument", "regneark", "presentasjon"].flatMap((a) => [`skjold${a}://auth`, `skjold${a}-desktop://auth`]);
+  const uris = ["http://192.168.1.20:8484/api/auth/skjold/callback", "http://drive.lan:8484/api/auth/skjold/callback", ...apper];
+  const r = await auto(nokkel, { kind: "skjold-drive", name: "Skjold Drive", port: 8484, instance_id: "instans-mange-1", urls: { remote: "", local: ["http://192.168.1.20:8484"] }, redirect_uris: uris });
+  assert.equal(r.status, 200);
+  const id = r.data.oidc?.client_id ?? r.data.client_id;
+  assert.ok(id, "fikk ingen client_id: " + JSON.stringify(Object.keys(r.data)));
+  const qs = (ru) => new URLSearchParams({ response_type: "code", client_id: id, redirect_uri: ru, scope: "openid", state: "s", code_challenge: "x".repeat(43), code_challenge_method: "S256" });
+  for (const ru of ["skjoldpresentasjon://auth", "skjoldpresentasjon-desktop://auth"]) {
+    const svar = await mf.dispatchFetch(B + "/oauth/authorize?" + qs(ru), { redirect: "manual" });
+    const tekst = await svar.text();
+    assert.ok(!/ikke registrert/.test(tekst), ru + " ble avvist");
+  }
+});
