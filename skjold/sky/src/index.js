@@ -10,6 +10,10 @@ import { connect } from "cloudflare:sockets";
 import * as post from "./post.js";
 import * as webpush from "./webpush.js";
 
+// Høyst så mange innloggingsadresser (redirect-URI-er) per tjeneste. Skjold Drive alene har ti app-adresser
+// (Drive, Kontor, Dokument, Regneark og Presentasjon, med og uten -desktop) i tillegg til serveradressene.
+const MAKS_REDIRECTS = 32;
+
 const KODE_TEGN = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // uten I, O, 0, 1
 const KODE_TTL_MS = 10 * 60 * 1000;
 // Automatisk innmelding av nye enheter på LAN-et: første forsøk straks, deretter dobles pausen opp til et døgn
@@ -3967,7 +3971,7 @@ async function apperApi(req, env, epost, del, b) {
   if (valg.feil && (m === "POST" || m === "PATCH")) return feil(400, valg.feil);
   const sjekk = (navn, redirects) => {
     if (!String(navn || "").trim()) return "appen må ha et navn";
-    if (!Array.isArray(redirects) || !redirects.length || redirects.length > 10) return "oppgi 1–10 redirect-URI-er";
+    if (!Array.isArray(redirects) || !redirects.length || redirects.length > MAKS_REDIRECTS) return `oppgi 1–${MAKS_REDIRECTS} redirect-URI-er`;
     const feilaktig = redirects.find((r) => !gyldigRedirect(r));
     return feilaktig ? "ugyldig redirect-URI: " + feilaktig + " (https, eller http til en lokal adresse)" : "";
   };
@@ -4422,7 +4426,7 @@ function serverInfo(b) {
   if (remote && !gyldigUrl(remote)) return { feil: "ugyldig urls.remote" };
   const local = (Array.isArray(urls.local) ? urls.local : []).map(String).slice(0, 5);
   if (local.some((u) => !gyldigUrl(u))) return { feil: "ugyldig adresse i urls.local" };
-  const redirects = (Array.isArray(b.redirect_uris) ? b.redirect_uris : []).map(String).slice(0, 10);
+  const redirects = (Array.isArray(b.redirect_uris) ? b.redirect_uris : []).map(String).filter((r, i, a) => a.indexOf(r) === i).slice(0, MAKS_REDIRECTS);
   const ugyldig = redirects.find((r) => !gyldigRedirect(r));
   if (ugyldig) return { feil: "ugyldig redirect_uri: " + ugyldig };
   const port = b.port === undefined || b.port === null || b.port === "" ? 7979 : Number(b.port);
@@ -4875,7 +4879,7 @@ async function kobleServer(env, reg, iss, epost, d, valg = {}, tidligere = null)
   let oidcSvar = null;
   if (d.redirect_uris.length) {
     // Adressen til den flyttede tunnelen må stå blant redirect-URI-ene, ellers virker ikke «Logg inn med Skjold» der.
-    if (flyttet && !d.redirect_uris.includes(callback(srv.remote.url))) d = { ...d, redirect_uris: [callback(srv.remote.url), ...d.redirect_uris].slice(0, 10) };
+    if (flyttet && !d.redirect_uris.includes(callback(srv.remote.url))) d = { ...d, redirect_uris: [callback(srv.remote.url), ...d.redirect_uris].slice(0, MAKS_REDIRECTS) };
     const client_secret = "skh_" + tilfeldig(40, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
     const klient = medOidcValg({ id: "skjold_" + tilfeldig(16, "abcdefghijklmnopqrstuvwxyz0123456789"), navn: d.name, eier: epost, redirects: d.redirect_uris,
       hemmelighet: await sha256hex(client_secret), opprettet: naa, server: srv.id }, d.oidcValg);
@@ -5116,7 +5120,7 @@ async function fjerntilgangNyttNavn(env, reg, srv, navn) {
   srv.urls = { ...srv.urls, remote: srv.remote.url };
   if (srv.client_id) {
     const k = (await (await intern(reg, "/oidc/klient-hent", { id: srv.client_id })).json()).klient;
-    if (k) await intern(reg, "/oidc/klient-lagre", { klient: { ...k, redirects: [callback(srv.remote.url), ...k.redirects.filter((x) => !x.startsWith(gml.url))].filter((x, i, a) => a.indexOf(x) === i).slice(0, 10) } });
+    if (k) await intern(reg, "/oidc/klient-lagre", { klient: { ...k, redirects: [callback(srv.remote.url), ...k.redirects.filter((x) => !x.startsWith(gml.url))].filter((x, i, a) => a.indexOf(x) === i).slice(0, MAKS_REDIRECTS) } });
   }
 }
 async function fjerntilgangPa(env, reg, srv, navn) {
@@ -5134,7 +5138,7 @@ async function fjerntilgangPa(env, reg, srv, navn) {
   if (srv.client_id) {
     const k = (await (await intern(reg, "/oidc/klient-hent", { id: srv.client_id })).json()).klient;
     if (k) {
-      const redirects = [callback(ny.lagret.url), ...k.redirects.filter((r) => !gml || !r.startsWith(gml.url))].filter((r, i, a) => a.indexOf(r) === i).slice(0, 10);
+      const redirects = [callback(ny.lagret.url), ...k.redirects.filter((r) => !gml || !r.startsWith(gml.url))].filter((r, i, a) => a.indexOf(r) === i).slice(0, MAKS_REDIRECTS);
       await intern(reg, "/oidc/klient-lagre", { klient: { ...k, redirects } });
     }
   }
