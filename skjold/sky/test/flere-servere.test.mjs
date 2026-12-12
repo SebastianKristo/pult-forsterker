@@ -146,3 +146,22 @@ test("pair/auto med servers: kobler alle med ett kall, respekterer enabled=false
   for (const x of r1.data.servers) assert.ok(!servere.some((s) => s.id === x.server_id), "den gamle koblingen er erstattet");
   assert.equal((await auto({ servers: [] })).status, 400);
 });
+
+test("/koble: eieren velger hvilke servere Skjold Backup kan lese, og bare de gjelder", async () => {
+  const bruker = "velger@test.no";
+  const mus = (await godkjenn(await (await send("/api/cloud/pair/start", { kropp: { kind: "skjold-musikk", name: "Musikk hjemme", urls: { remote: "", local: [] }, remote: { enabled: false } } })).json(), bruker)).svar;
+  const drv = (await godkjenn(await (await send("/api/cloud/pair/start", { kropp: { kind: "skjold-drive", name: "Drive hjemme", urls: { remote: "", local: [] }, remote: { enabled: false } } })).json(), bruker)).svar;
+  const start = await (await send("/api/cloud/pair/start", { kropp: { kind: "skjold-backup", name: "Backup", urls: { remote: "", local: [] }, remote: { enabled: false } } })).json();
+  const g = await godkjenn(start, bruker, { "tilgang|backup.les": mus.server_id });
+  // siden viser serverne med hake, og valget for nye servere uten hake
+  assert.match(g.side, /Skjold Backup kan lese status og databasekopier fra de andre serverne dine/);
+  assert.match(g.side, new RegExp(`name="tilgang\\|backup\\.les" value="${mus.server_id}" checked`));
+  assert.match(g.side, new RegExp(`name="tilgang\\|backup\\.les" value="${drv.server_id}" checked`));
+  assert.match(g.side, /name="tilgang\|backup\.les" value="\*" form/);
+  const bk = g.svar;
+  assert.ok(bk.server_secret);
+  const tok = (til) => send("/api/cloud/servers/" + bk.server_id + "/tjenestetoken", { kropp: { til, scope: "backup.les" },
+    headers: { authorization: "Basic " + Buffer.from(bk.server_id + ":" + bk.server_secret).toString("base64") } });
+  assert.equal((await tok(mus.server_id)).status, 200);
+  assert.equal((await tok(drv.server_id)).status, 403, "Drive ble ikke valgt");
+});

@@ -211,6 +211,7 @@ test("tjenestetoken kan ikke brukes som access_token (typ og aud)", async () => 
   };
   const backup = await kobl({ kind: "skjold-backup", name: "Backup", urls: { remote: "", local: [] } });
   const musikk = await kobl({ kind: "skjold-musikk", name: "Musikk", urls: { remote: "", local: [] } });
+  assert.equal((await api(mf, "PUT", "/api/hjem/konto/servere/" + backup.server_id + "/tilgang", "jwt@test.no", { scope: "backup.les", til: [musikk.server_id] })).status, 200);
   const t = await send("/api/cloud/servers/" + backup.server_id + "/tjenestetoken", { kropp: { til: musikk.server_id, scope: "backup.les" },
     headers: { authorization: "Basic " + Buffer.from(backup.server_id + ":" + backup.server_secret).toString("base64") } });
   const { token } = await t.json();

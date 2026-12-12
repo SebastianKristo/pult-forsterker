@@ -109,6 +109,8 @@ PASSKEY_RP_ID = "skjold-lab.com"
 #                        bare de fem første tegnene av SHA-1 sendes). Standard: på.
 #   GOOGLE_MELLOMSIDE  – (valgfri) «alltid»: alle servere får mellomsiden /google/fortsett før Google, også eldre som ikke
 #                        ber om den (mellomside: true). Sett den når alle Skjoldlab-ene er oppdatert.
+#   BACKUP_ARV         – (valgfri) «av»: en Skjold Backup koblet før eieren kunne velge servere, mister den arvede
+#                        tilgangen (backup.les) til alle serverne til eieren velger under Skjold Cloud.
 # DEV_INSECURE skal aldri settes i produksjon (den virker uansett bare over http).
 # Når begge er satt verifiseres JWT-en fra Access (Cf-Access-Jwt-Assertion). Uten dem avvises alle /api/hjem-kall,
 # med mindre DEV_INSECURE = "1" (bare lokalt: «npx wrangler dev --var DEV_INSECURE:1», godtar headeren X-Skjold-User).
