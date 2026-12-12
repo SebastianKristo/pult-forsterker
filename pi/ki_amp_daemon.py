@@ -3680,12 +3680,71 @@ def _origin_ok(r):
         return False
 
 
+# Vern mot DNS-rebinding: en fremmed nettside kan la sitt eget navn (ond.example.com) peke til enhetens IP. Da er
+# Origin og Host like, og nettleseren tror den snakker med samme side. Derfor må Host i nettleser-forespørsler være et
+# navn vi kjenner: IP-adresse, localhost, *.local og navn uten punktum, vanlige navn på hjemmenettet (.lan, .home,
+# .home.arpa, .internal, .localdomain, .ts.net), maskinens eget navn, Skjold-hjem, fjernstyringsdomenet og det som står i
+# KI_AMP_HOSTS eller KI_AMP_CORS_ORIGINS. Apper, Home Assistant, Homey og curl sender verken Origin eller Sec-Fetch-Site
+# og berøres ikke.
+HOSTS_EXTRA = {h.strip().lower().rstrip(".") for h in os.environ.get("KI_AMP_HOSTS", "").split(",") if h.strip()}
+LAN_ENDELSER = (".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".ts.net")
+
+
+def _vertsnavn(host):
+    """«navn:8765» → «navn», «[fe80::1]:8765» → «fe80::1» (små bokstaver, uten punktum til slutt)."""
+    h = str(host or "").strip().lower()
+    if h.startswith("["):
+        h = h[1:].split("]", 1)[0]
+    elif h.count(":") == 1:
+        h = h.split(":", 1)[0]
+    return h.rstrip(".")
+
+
+def _host_ok(r):
+    """Er Host et navn enheten kan nås på uten at det er en fremmed nettside (DNS-rebinding)? Se over.
+    Forespørsler fra maskinen selv (cloudflared-tunnelen for fjernstyring, skjermen) godtas alltid."""
+    if str(getattr(r, "remote", "") or "") in ("127.0.0.1", "::1"):
+        return True
+    h = _vertsnavn(getattr(r, "host", "") or r.headers.get("Host", ""))
+    if not h:
+        return False
+    try:
+        import ipaddress
+        ipaddress.ip_address(h)
+        return True
+    except ValueError:
+        pass
+    if h == "localhost" or ("." not in h) or h.endswith(LAN_ENDELSER) or h in HOSTS_EXTRA:
+        return True
+    egne = {_vertsnavn(urllib.parse.urlsplit(o).netloc) for o in CORS_EXTRA}
+    try:
+        egne |= {socket.gethostname().lower(), socket.getfqdn().lower()}
+    except Exception:
+        pass
+    try:
+        egne.add(_vertsnavn(urllib.parse.urlsplit(str(getattr(sky, "url", "") or "")).netloc))
+    except Exception:
+        pass
+    try:
+        egne.add(_vertsnavn(_remote_cfg().get("host", "")))
+    except Exception:
+        pass
+    return h in egne - {""}
+
+
+def _fra_nettleser(r):
+    """Kommer forespørselen fra en nettleser? (Origin eller Sec-Fetch-Site; apper og curl sender ingen av dem.)"""
+    return bool(r.headers.get("Origin") or r.headers.get("Sec-Fetch-Site"))
+
+
 @web.middleware
 async def cors_mw(r, handler):
     """CORS for /api/*: appen (capacitor://localhost / https://localhost) og web-UI fra en annen enhet på hjemmenettet.
     Origin speiles bare for kjente avsendere (_origin_ok); fremmede nettsider får 403."""
     if not r.path.startswith("/api/"):
         return await handler(r)
+    if _fra_nettleser(r) and not _host_ok(r):
+        return web.json_response({"error": "ukjent vertsnavn (Host) – legg det til i KI_AMP_HOSTS om det er ditt"}, status=403)
     if not _origin_ok(r):
         return web.json_response({"error": "ukjent opphav (Origin) – legg det til i KI_AMP_CORS_ORIGINS om det er ditt"}, status=403)
     if r.method == "OPTIONS":
