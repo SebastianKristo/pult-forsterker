@@ -997,6 +997,7 @@ async function kontoApi(req, env, epost, url, okt) {
     if (b.passord !== undefined) {
       const pf = passordFeil(String(b.passord), navn ?? naavaerende, epost);
       if (pf) return feil(400, pf);
+      if (await passordLekket(env, String(b.passord))) return feil(400, "passordet finnes i kjente datalekkasjer, og blir prøvd først av dem som gjetter – velg et annet");
     }
     if (navn !== undefined && navn !== naavaerende) {
       const r = await (await intern(reg, "/bn-sett", { navn, epost })).json();
@@ -2042,6 +2043,28 @@ function passordFeil(p, brukernavn, epost) {
   if (l === String(brukernavn || "").toLowerCase() || l === String(epost || "").toLowerCase() || l === String(epost || "").split("@")[0]) return "passordet kan ikke være likt brukernavnet eller e-posten";
   if (/^(.)\1+$/.test(p) || /^(0123456789|1234567890|passord|password)/i.test(p)) return "velg et passord som er vanskeligere å gjette";
   return null;
+}
+
+/**
+ * Finnes passordet i kjente datalekkasjer (Have I Been Pwned, Pwned Passwords)? Bare de fem første tegnene av SHA-1
+ * sendes (k-anonymitet), aldri passordet eller hele hashen. Svaret fylles opp med falske linjer (Add-Padding).
+ * Angripere prøver nettopp slike passord først (passord-spraying, ofte med KI-verktøy). Svarer tjenesten ikke innen tre
+ * sekunder, godtas passordet (sjekken skal aldri stenge noen ute). PASSORD_LEKKASJESJEKK = "av" slår den av.
+ * → true (lekket), false (ikke funnet) eller null (ikke sjekket).
+ */
+export async function passordLekket(env, passord) {
+  if (String(env.PASSORD_LEKKASJESJEKK || "").toLowerCase() === "av") return null;
+  try {
+    const h = hex(await crypto.subtle.digest("SHA-1", new TextEncoder().encode(String(passord)))).toUpperCase();
+    const r = await fetch("https://api.pwnedpasswords.com/range/" + h.slice(0, 5), { headers: { "add-padding": "true", "user-agent": "SkjoldCloud-passord/1" }, signal: AbortSignal.timeout(3000) });
+    if (!r.ok) return null;
+    const rest = h.slice(5);
+    for (const linje of (await r.text()).split("\n")) {
+      const [suffiks, antall] = linje.trim().split(":");
+      if (suffiks === rest && Number(antall) > 0) return true;
+    }
+    return false;
+  } catch { return null; }
 }
 
 export class Konto extends DurableObject {
