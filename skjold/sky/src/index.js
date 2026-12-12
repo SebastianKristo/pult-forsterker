@@ -471,6 +471,7 @@ const hoved = {
     // --- Skjold Post: avmelding fra delings-e-poster (lenken i e-posten, uten innlogging) ---
     // --- Google-megleren: Google sender nettleseren hit (uten innlogging; tilstanden er engangs og bundet til serveren) ---
     if (p === "/google/callback" && req.method === "GET") return googleCallback(req, env, url);
+    if (p === "/google/fortsett" || p === "/google/fortsett/") return googleFortsett(req, env, url);
     // Google Kalender på Skjold-kontoen: samtykkesiden en tjeneste sender brukeren til (innlogget)
     if (p === "/google/konto" || p === "/google/konto/") return googleKontoSide(req, env, url, ctx);
     if (p === "/api/post/avmeld") return bakVern(env, req, "post/avmeld", () => postAvmeld(req, env, url), { erFeil: (s) => s === 400 });
@@ -6785,11 +6786,14 @@ async function googleApi(req, env, url, id, hva) {
     if (hint && (hint.length > 200 || /[\s<>"']/.test(hint))) return svar({ error: "invalid_request", error_description: "ugyldig login_hint" }, 400);
     const state = tilfeldig(32, ALFANUM), verifier = tilfeldig(64, ALFANUM);
     const naa = Math.floor(Date.now() / 1000);
-    await intern(reg, "/google/sett", { nokkel: "gs:" + state, verdi: { server: srv.id, retur, verifier, scopes, exp: naa + G_STATE_SEK } });
-    const challenge = b64u(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
-    const qs = new URLSearchParams({ client_id: (await googleKlient(env)).id, redirect_uri: iss + "/google/callback", response_type: "code", scope: scopes.join(" "),
-      access_type: "offline", prompt: "consent", include_granted_scopes: "true", code_challenge: challenge, code_challenge_method: "S256", state, ...(hint ? { login_hint: hint } : {}) });
-    return svar({ url: G_AUTH + "?" + qs, expires_in: G_STATE_SEK });
+    await intern(reg, "/google/sett", { nokkel: "gs:" + state, verdi: { server: srv.id, retur, verifier, scopes, hint, exp: naa + G_STATE_SEK } });
+    // Først en mellomside på Cloud (/google/fortsett) som viser hvilken server og hvilken eier som ber om kalenderen.
+    // Google-samtykket sier bare «Skjold», så uten den kunne hvem som helst med en koblet server sende lenken til andre.
+    // Servere som sier `mellomside: true`, får alltid mellomsiden. Eldre servere (Skjoldlab før 2026-12) godtar bare en
+    // Google-adresse: de får den direkte til eieren setter GOOGLE_MELLOMSIDE = "alltid" (da får alle mellomsiden).
+    const mellom = iss + "/google/fortsett?" + new URLSearchParams({ state });
+    if (b.mellomside === true || String(env.GOOGLE_MELLOMSIDE || "").toLowerCase() === "alltid") return svar({ url: mellom, mellomside: true, expires_in: G_STATE_SEK });
+    return svar({ url: await googleAuthUrl(env, iss, state, { verifier, scopes, hint }), mellomside: false, mellomside_url: mellom, expires_in: G_STATE_SEK });
   }
 
   if (hva === "claim") {
@@ -6833,6 +6837,40 @@ async function googleApi(req, env, url, id, hva) {
   await intern(reg, "/google/slett", { nokkel: "gg:" + hid[1] });
   await logg(env, "cloud_google_fjernet", srv.eier, { tekst: srv.name + ": en Google Kalender-kobling er fjernet" });
   return svar({ ok: true });
+}
+
+/** Googles samtykkeside for en tilstand (gs:) fra megleren. */
+async function googleAuthUrl(env, iss, state, st) {
+  const challenge = b64u(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(st.verifier))));
+  return G_AUTH + "?" + new URLSearchParams({ client_id: (await googleKlient(env)).id, redirect_uri: iss + "/google/callback", response_type: "code", scope: st.scopes.join(" "),
+    access_type: "offline", prompt: "consent", include_granted_scopes: "true", code_challenge: challenge, code_challenge_method: "S256", state, ...(st.hint ? { login_hint: st.hint } : {}) });
+}
+/** E-post der det meste er skjult: o***@eksempel.no. Nok til å kjenne igjen eieren, uten å røpe adressen til alle. */
+const skjultEpost = (e) => { const [a, d] = String(e || "").split("@"); return a && d ? a[0] + "***@" + d : ""; };
+/**
+ * GET /google/fortsett?state=… – mellomsiden før Google: hvilken tjeneste, hvem som eier den, og hvor du sendes tilbake.
+ * Først når brukeren trykker «Fortsett til Google», går nettleseren til Google. «Avbryt» sender google_error=access_denied
+ * tilbake til tjenesten. Tilstanden brukes ikke opp her (bare i /google/callback).
+ */
+async function googleFortsett(req, env, url) {
+  if (req.method !== "GET" && req.method !== "HEAD") return feil(405, "bruk GET");
+  const reg = registerStub(env), iss = utsteder(env, url), M = "GOOGLE KALENDER";
+  const state = String(url.searchParams.get("state") || "");
+  const st = /^[A-Za-z0-9]{32}$/.test(state) ? (await (await intern(reg, "/google/hent", { nokkel: "gs:" + state })).json()).verdi : null;
+  const srv = st && st.server && st.exp >= Math.floor(Date.now() / 1000) ? (await (await intern(reg, "/cloud/server-hent", { id: st.server })).json()).server : null;
+  if (!srv || !(await googleKlar(env))) return html(side("Google Kalender", `<span class="m">${M}</span><h1>Lenken virker ikke lenger</h1><p>Gå tilbake til tjenesten og trykk «Koble til Google Kalender» på nytt.</p>`), 400);
+  const info = await (await intern(kontoStub(env, srv.eier), "/konto/info", { epost: srv.eier })).json();
+  const skjoldLab = eierListe(env).includes(srv.eier);
+  const eier = skjoldLab ? "Skjold Lab" : `${esc(info.navn || "En Skjold-bruker")} (${esc(skjultEpost(srv.eier))})`;
+  const produkt = SERVERTYPER[srv.kind]?.navn || srv.kind;
+  const vert = new URL(st.retur).host;
+  const lesOgSkriv = st.scopes.some((x) => /calendar(\.events)?$/.test(x) && !/readonly/.test(x));
+  const avbryt = medParam(st.retur, "google_error", "access_denied");
+  return html(side("Google Kalender", `<span class="m">${M} · SKJOLD CLOUD</span><h1>«${esc(srv.name)}» vil bruke Google Kalender</h1>
+<p>${esc(produkt)} som eies av <b style="color:#f2f2ee">${eier}</b> ber om å ${lesOgSkriv ? "lese og endre" : "lese"} kalenderen din hos Google. Etterpå sendes du tilbake til <b style="color:#f2f2ee">${esc(vert)}</b>.</p>
+${skjoldLab ? "" : `<div class="feil" role="note">ⓘ <span>Tjenesten drives av en Skjold-bruker, ikke av Skjold Lab. Fortsett bare hvis du kjenner den og har bedt om dette selv.</span></div>`}
+<small>Google spør deg om samtykke på neste side. Du kan trekke tilgangen tilbake i Google-kontoen din når som helst.</small>
+<div class="r"><a class="b" href="${esc(avbryt)}">Avbryt</a><a class="b g" style="background:#f0c46a;border:none;color:#0b0b0c" id="videre" href="${esc(await googleAuthUrl(env, iss, state, st))}">Fortsett til Google</a></div>`), 200, { "referrer-policy": "no-referrer" });
 }
 
 /** GET /google/callback: Google sender nettleseren hit etter samtykket. */

@@ -612,7 +612,12 @@ lager sin egen OAuth-klient i Google Cloud. Skjold Cloud har **én** Google-klie
 Klienthemmeligheten og refresh-tokenene forlater aldri Skjold Cloud. Serveren får et håndtak (`gr_…`) per Google-konto og
 henter korte tilgangstokens med det. Alle kallene bruker serverens nøkkel (Basic `server_id:server_secret`):
 
-- `POST /api/cloud/servers/<id>/google/start {return_url, scopes:[…], login_hint?}` → `{url, expires_in: 600}`. `url` er
+- `POST /api/cloud/servers/<id>/google/start {return_url, scopes:[…], login_hint?, mellomside?}` → `{url, mellomside, expires_in: 600}`.
+  Med `mellomside: true` er `url` **mellomsiden på Cloud** (`/google/fortsett?state=…`): den viser tjenesten, eieren (navn og
+  skjult e-post, eller «Skjold Lab») og adressen brukeren sendes tilbake til, med «Fortsett til Google» og «Avbryt»
+  (`return_url?google_error=access_denied`). Så kan ingen bruke Skjolds Google-klient til å be fremmede om kalenderen uten at
+  det står hvem som spør. Eldre servere uten `mellomside` får Google-adressen direkte (og `mellomside_url`), til eieren setter
+  `GOOGLE_MELLOMSIDE = "alltid"`. Google-adressen er
   samtykkesiden hos Google (PKCE S256, `access_type=offline`, `prompt=consent`, `include_granted_scopes=true`) med
   omdirigering til `<Cloud>/google/callback`. `return_url` må ligge på en av adressene serveren har meldt (`urls.remote`,
   `urls.local` eller Skjold-adressen), så Cloud kan ikke brukes til å sende noen videre til en annen side. `scopes` må

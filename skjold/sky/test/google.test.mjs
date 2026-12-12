@@ -46,12 +46,37 @@ const kall = async (m, srv, metode, hva, kropp, auth = srv.auth) => {
 const SCOPES = ["openid", "email", "https://www.googleapis.com/auth/calendar.events", "https://www.googleapis.com/auth/calendar.readonly"];
 const RETUR = "https://lab.eksempel.no/api/birthdays/google/cloud-callback?state=abc";
 
+/** Mellomsiden /google/fortsett → lenken «Fortsett til Google» (og sidens tekst). */
+async function tilGoogle(m, url) {
+  const side = await (await m.dispatchFetch(url)).text();
+  const href = /id="videre" href="([^"]+)"/.exec(side);
+  return { side, url: href ? href[1].replace(/&amp;/g, "&") : "" };
+}
+
 test("hele flyten: start, samtykke, callback, claim, token og fjern", async () => {
   const srv = await kobleLab(mf);
-  const s = await kall(mf, srv, "POST", "start", { return_url: RETUR, scopes: SCOPES, login_hint: "ola@gmail.com" });
+  const s = await kall(mf, srv, "POST", "start", { return_url: RETUR, scopes: SCOPES, login_hint: "ola@gmail.com", mellomside: true });
   assert.equal(s.status, 200, JSON.stringify(s.data));
-  const g = new URL(s.data.url);
+  // Først mellomsiden på Cloud: hvilken server, hvilken eier og hvor du sendes tilbake
+  const fu = new URL(s.data.url);
+  assert.equal(fu.origin + fu.pathname, B + "/google/fortsett");
+  const mellom = await tilGoogle(mf, s.data.url);
+  assert.match(mellom.side, /«Skjoldlab» vil bruke Google Kalender/);
+  assert.match(mellom.side, /e\*\*\*@test\.no/, "eieren vises, med skjult e-post");
+  assert.doesNotMatch(mellom.side, /eier@test\.no/);
+  assert.match(mellom.side, /lab\.eksempel\.no/);
+  assert.match(mellom.side, /ikke av Skjold Lab/);
+  assert.match(mellom.side, /google_error=access_denied/, "Avbryt går tilbake til tjenesten");
+  const g = new URL(mellom.url);
   assert.equal(g.origin + g.pathname, "https://accounts.google.com/o/oauth2/v2/auth");
+  assert.equal(g.searchParams.get("state"), fu.searchParams.get("state"));
+  // Eldre servere (uten mellomside: true) får Google-adressen direkte, som før, og lenken til mellomsiden ved siden av
+  const gml = await kall(mf, srv, "POST", "start", { return_url: RETUR, scopes: SCOPES });
+  assert.equal(new URL(gml.data.url).origin, "https://accounts.google.com");
+  assert.equal(gml.data.mellomside, false);
+  assert.match(gml.data.mellomside_url, /\/google\/fortsett\?state=/);
+  // ukjent eller ugyldig tilstand: ingen lenke videre
+  assert.equal((await mf.dispatchFetch(B + "/google/fortsett?state=" + "x".repeat(32))).status, 400);
   assert.equal(g.searchParams.get("client_id"), "g-klient.apps.googleusercontent.com");
   assert.equal(g.searchParams.get("redirect_uri"), B + "/google/callback");
   assert.equal(g.searchParams.get("access_type"), "offline");
@@ -59,7 +84,7 @@ test("hele flyten: start, samtykke, callback, claim, token og fjern", async () =
   assert.equal(g.searchParams.get("include_granted_scopes"), "true");
   assert.equal(g.searchParams.get("code_challenge_method"), "S256");
   assert.equal(g.searchParams.get("login_hint"), "ola@gmail.com");
-  assert.ok(!s.data.url.includes("g-hemmelig"), "klienthemmeligheten står aldri i adressen");
+  assert.ok(!mellom.url.includes("g-hemmelig") && !mellom.side.includes("g-hemmelig"), "klienthemmeligheten står aldri i adressen");
   const state = g.searchParams.get("state");
 
   // Google sender nettleseren tilbake
@@ -162,4 +187,14 @@ test("uten GOOGLE_CLIENT_ID/SECRET: 503 med norsk melding", async () => {
   assert.equal(s.status, 503);
   assert.match(s.data.error_description, /ikke satt opp i Skjold Cloud/);
   assert.equal((await kall(uten, srv, "POST", "token", { refresh_handle: "gr_aaaaaaaaaaaaaaaa." + "A".repeat(40) })).status, 503);
+});
+
+test("GOOGLE_MELLOMSIDE=alltid: også eldre servere får mellomsiden", async () => {
+  const m = lagMiniflare({ bindings: { GOOGLE_CLIENT_ID: "g-klient.apps.googleusercontent.com", GOOGLE_CLIENT_SECRET: "g-hemmelig", GOOGLE_MELLOMSIDE: "alltid" }, outboundService: googleFalsk });
+  try {
+    const srv = await kobleLab(m, "alltid@test.no", "alltid-lab");
+    const s = await kall(m, srv, "POST", "start", { return_url: RETUR, scopes: SCOPES });
+    assert.equal(s.status, 200, JSON.stringify(s.data));
+    assert.equal(new URL(s.data.url).pathname, "/google/fortsett");
+  } finally { await m.dispose(); }
 });
