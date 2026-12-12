@@ -38,7 +38,7 @@ jobs:
           for i in $(seq 1 20); do curl -sf localhost:8765/api/status >/dev/null && break; sleep 1; done
           curl -s localhost:8765/api/status | head -c 200; echo
       - name: Ta skjermbilder i emulatoren
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 34
           target: google_apis

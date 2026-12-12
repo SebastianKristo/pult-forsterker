@@ -9,6 +9,10 @@ on:
     branches: [main]
     paths: ["skjold/ios/Skjold/**", "skjold/ios/ci-project.yml", "skjold/ios/project.yml", ".github/workflows/mac-app.yml"]
 
+# Bare lesetilgang for GITHUB_TOKEN.
+permissions:
+  contents: read
+
 jobs:
   mac:
     runs-on: macos-latest
