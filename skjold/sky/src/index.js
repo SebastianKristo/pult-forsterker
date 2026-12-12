@@ -5926,14 +5926,21 @@ async function boligApi(req, env, epost, url) {
   if (m === "DELETE") return servereApi(req, env, epost, "/servere/" + srv.id, {});
   return feil(405, "metode ikke støttet");
 }
-/** CORS for /api/stack/*: Stack-ene på Skjold-adressene (https://stack-….<sone>) kan lese svaret med innloggingen sin. */
+/**
+ * CORS for /api/stack/*: Stack-ene på Skjold-adressene (https://stack.<sone> og https://stack-<navn>.<sone>) kan lese svaret
+ * med innloggingen sin. Andre underdomener godtas ikke: fjerntilgangen gir dem ut til andres servere (media-…, drive-… med
+ * innhold brukerne laster opp), og cookiene sendes til dem fordi de er samme nettsted (se SIKKERHET.md).
+ */
+export function stackOpphav(o, sone) {
+  let u;
+  try { u = new URL(String(o || "")); } catch { return false; }
+  if (u.protocol !== "https:" || u.port || u.username || u.password) return false;
+  const s = String(sone || "").toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp("^stack(-[a-z0-9](?:[a-z0-9-]{0,28}[a-z0-9])?)?\\." + s + "$").test(u.hostname.toLowerCase());
+}
 function stackCors(req, env, r) {
   const o = req.headers.get("origin") || "";
-  let ok = false;
-  try {
-    const u = new URL(o), sone = tunnelSone(env);
-    ok = u.protocol === "https:" && (u.hostname === sone || u.hostname.endsWith("." + sone));
-  } catch {}
+  let ok = stackOpphav(o, tunnelSone(env));
   if (!ok && o && String(env.TILLATTE_OPPHAV || "").split(/[,\s]+/).includes(o)) ok = true;
   const ny = new Response(r.body, r);
   ny.headers.append("vary", "origin");
