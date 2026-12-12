@@ -8,6 +8,10 @@ on:
     branches: [main]
     paths: ["skjold/ios/project.yml", "skjold/ios/SkjoldWatch/**", ".github/workflows/ios-prosjekt.yml"]
 
+# Bare lesetilgang for GITHUB_TOKEN.
+permissions:
+  contents: read
+
 jobs:
   bygg:
     runs-on: macos-latest
