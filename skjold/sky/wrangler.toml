@@ -2,7 +2,9 @@
 name = "skjold-hjem"
 main = "src/index.js"
 compatibility_date = "2025-09-01"
-workers_dev = true
+# Ingen *.workers.dev-adresse: den ville gått utenom Cloudflare Access og WAF-reglene for sonen (bare Workeren selv
+# ville vernet den). Alt går via hjem.skjold-lab.com.
+workers_dev = false
 keep_vars = true
 
 # Egen adresse. custom_domain = true lager DNS-posten og sertifikatet automatisk (sonen skjold-lab.com ligger i samme
