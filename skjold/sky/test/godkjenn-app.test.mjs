@@ -195,3 +195,46 @@ test("koble til en server med kode fra appen, og grensen for svar", async () => 
   for (let i = 0; i < 30; i++) siste = (await app("/oauth/app/godkjenn/finnesikke" + i, t.access_token, "POST", { svar: 11 })).status;
   assert.equal(siste, 429);
 });
+
+test("en app en annen bruker har laget, får ikke skjold.godkjenn (heller ikke med et samtykke fra før)", async () => {
+  // «ond» lager en app som kaller seg Skjold Drive, og ber «offer» logge inn med skjold.godkjenn
+  const ond = "ond@test.no", offer = "offer@test.no";
+  // egen IP: testen over har låst «lokal» i vernet for /oauth/app
+  const IP = { "cf-connecting-ip": "203.0.113.9" };
+  const app3 = (sti, at) => hent(sti, { bruker: "", headers: { ...IP, authorization: "Bearer " + at } });
+  const lag = await hent("/api/hjem/konto/apper", { bruker: ond, metode: "POST", kropp: { navn: "Skjold Drive", redirects: [REDIR] } });
+  assert.equal(lag.status, 201);
+  const k3 = lag.data;
+  const basic3 = "Basic " + Buffer.from(k3.klient.id + ":" + k3.hemmelighet).toString("base64");
+  const qs = new URLSearchParams({ response_type: "code", client_id: k3.klient.id, redirect_uri: REDIR, scope: "openid email skjold.godkjenn", state: "s", code_challenge: CHALLENGE, code_challenge_method: "S256" });
+  const side = await hent("/oauth/authorize?" + qs, { bruker: offer });
+  assert.equal(side.status, 200);
+  assert.match(side.data, /laget av en annen Skjold-bruker/);
+  assert.doesNotMatch(side.data, /godkjenne innlogginger på dine andre enheter/);
+  const felt = Object.fromEntries([...side.data.matchAll(/name="([^"]+)" value="([^"]*)"/g)].map((m) => [m[1], m[2].replace(/&amp;/g, "&")]));
+  const ja = await hent("/oauth/authorize", { bruker: offer, metode: "POST", cookie: side.ck, headers: { "content-type": "application/x-www-form-urlencoded", origin: B }, kropp: new URLSearchParams({ ...felt, svar: "ja" }).toString() });
+  assert.equal(ja.status, 302);
+  const code = new URL(ja.location).searchParams.get("code");
+  const t = await hent("/oauth/token", { bruker: "", metode: "POST", headers: { ...IP, "content-type": "application/x-www-form-urlencoded", authorization: basic3 },
+    kropp: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: REDIR, code_verifier: VERIFIER }).toString() });
+  assert.equal(t.status, 200, "innloggingen virker");
+  assert.equal(t.data.refresh_token, undefined);
+  assert.doesNotMatch(t.data.scope, /skjold\.godkjenn/);
+  assert.equal((await app3("/oauth/app/godkjenn", t.data.access_token)).status, 403);
+
+  // Et samtykke med skjold.godkjenn fra før regelen kom: appen kan likevel ikke godkjenne eller koble
+  const reg = (await mf.getDurableObjectNamespace("REGISTER")).get((await mf.getDurableObjectNamespace("REGISTER")).idFromName("register"));
+  const i = (sti, b) => reg.fetch("https://do/i" + sti, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) }).then((r) => r.json());
+  await i("/oidc/samtykke-sett", { epost: offer, klient: k3.klient.id, ja: true, scopes: ["openid", "email", "skjold.godkjenn"] });
+  const rt = "skr_" + "a".repeat(48);
+  await i("/oidc/rt-ny", { hash: createHash("sha256").update(rt).digest("hex"), fam: { epost: offer, klient: k3.klient.id, scopes: ["openid", "email", "skjold.godkjenn"], sid: "" }, maks: 20 });
+  const r = await hent("/oauth/token", { bruker: "", metode: "POST", headers: { ...IP, "content-type": "application/x-www-form-urlencoded", authorization: basic3 },
+    kropp: new URLSearchParams({ grant_type: "refresh_token", refresh_token: rt }).toString() });
+  assert.equal(r.status, 200);
+  assert.equal((await app3("/oauth/app/godkjenn", r.data.access_token)).status, 401);
+  assert.equal((await app3("/oauth/app/koble?kode=AAAA-AAAA", r.data.access_token)).status, 401);
+
+  // Appen offeret har laget selv, får fortsatt scopet (se testene over), og det samme gjør Skjold Lab sine apper
+  const egen = await hent("/oauth/authorize?" + new URLSearchParams({ ...Object.fromEntries(qs), client_id: klient.id }), { cookie: tlf });
+  assert.doesNotMatch(egen.data || "", /laget av en annen Skjold-bruker/);
+});

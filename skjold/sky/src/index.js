@@ -3734,6 +3734,27 @@ async function oidc(req, env, url, ctx) {
   return feil(404, "finnes ikke");
 }
 
+/**
+ * Hvem står bak appen (OIDC-klienten), sett fra kontoen som logger inn? Avgjør om skjold.godkjenn kan gis.
+ *   "egen"   – kontoen registrerte appen selv (Tilkoblede apper)
+ *   "skjold" – tjenesteeieren (OWNER_EMAILS) registrerte den: Skjold Lab sine egne apper
+ *   "medlem" – innloggingsappen til en koblet server kontoen eier eller er medlem av
+ *   "fremmed" – alt annet (en app eller server en annen bruker har laget)
+ * Ren funksjon, så registeret kan bruke samme regel (app-sjekk).
+ */
+export function klientTillit(k, srv, epost, eiere) {
+  if (!k) return "fremmed";
+  const e = String(epost || "").toLowerCase();
+  if (String(k.eier || "").toLowerCase() === e) return "egen";
+  if ((eiere || []).includes(String(k.eier || "").toLowerCase())) return "skjold";
+  if (k.server && srv && srv.id === k.server && srv.client_id === k.id && medlemmer(srv).some((x) => x.epost === e)) return "medlem";
+  return "fremmed";
+}
+async function oidcKlientTillit(env, reg, k, epost) {
+  const srv = k && k.server ? (await (await intern(reg, "/cloud/server-hent", { id: k.server })).json()).server : null;
+  return klientTillit(k, srv, epost, eierListe(env));
+}
+
 async function oidcClaims(env, epost, sub, iss, scopes, klient) {
   const c = { sub };
   // Familiekonto og tilgang (skjold_rolle, barn, skjold_tilgang, skjold_tjenester): bare i id_token og userinfo
@@ -3771,7 +3792,7 @@ async function oidcAuthorize(req, env, url, iss, ctx) {
   if (rolle.sperret) return stille ? tilbake(redirect, { error: "access_denied", state: q.get("state") || "", iss }) : feilside("Skjold-kontoen er sperret. Kontakt Skjold Lab.", 403);
   const state = q.get("state") || "";
   if (q.get("response_type") !== "code") return tilbake(redirect, { error: "unsupported_response_type", state });
-  const scopes = [...new Set(String(q.get("scope") || "").split(/\s+/).filter((s) => OIDC_SCOPES.includes(s)))];
+  let scopes = [...new Set(String(q.get("scope") || "").split(/\s+/).filter((s) => OIDC_SCOPES.includes(s)))];
   if (!scopes.includes("openid")) return tilbake(redirect, { error: "invalid_scope", error_description: "openid mangler", state });
   const challenge = q.get("code_challenge") || "";
   if (q.get("code_challenge_method") !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(challenge)) return tilbake(redirect, { error: "invalid_request", error_description: "PKCE (S256) kreves", state });
@@ -3783,6 +3804,11 @@ async function oidcAuthorize(req, env, url, iss, ctx) {
     return medOkt(html(innSide({ tittel: "Bekreft at det er deg", merke: "LOGG INN MED SKJOLD", neste: herfra, auto: passkeyHint, epostLenke: "",
       tekst: `Kontoen din har totrinnsbekreftelse. Bekreft innloggingen først, så fortsetter du til «${esc(k.navn)}». <a style="color:#f0c46a" href="/konto/?neste=${esc(encodeURIComponent(herfra))}">Andre måter</a>` })));
   }
+  // skjold.godkjenn («Er det deg?» og koble servere) er nesten like mye som kontoen selv. Bare apper kontoen registrerte,
+  // Skjold Lab sine egne, og innloggingen til servere kontoen eier eller er medlem av, kan få det. Andre apper logger inn
+  // som vanlig, men uten scopet (ingen refresh_token, /oauth/app svarer insufficient_scope).
+  const tillit = await oidcKlientTillit(env, reg, k, epost);
+  if (tillit === "fremmed" && scopes.includes(OIDC_GODKJENN)) scopes = scopes.filter((s) => s !== OIDC_GODKJENN);
   const nonce = q.get("nonce") || "", csrf = await oktSign(env, "oidc|" + epost + "|" + klientId + "|" + okt.sid);
   const prompt = String(q.get("prompt") || "");
   // Samtykket må dekke alle scopes appen ber om (f.eks. skjold.godkjenn kommer i tillegg til et eldre samtykke).
@@ -3814,6 +3840,7 @@ async function oidcAuthorize(req, env, url, iss, ctx) {
       const info = await (await intern(kontoStub(env, epost), "/konto/info", { epost })).json();
       return medOkt(html(side("Logg inn med Skjold", `<span class="m">LOGG INN MED SKJOLD</span><h1>«${esc(k.navn)}» vil logge deg inn</h1>
 <p>Som <b style="color:#f2f2ee">${esc(info.navn || epost)}</b> (${esc(epost)}). Appen får:</p><ul>${scopes.includes("profile") ? "<li>navnet og profilbildet ditt</li>" : ""}${scopes.includes("email") ? "<li>e-postadressen din</li>" : ""}<li>en fast id for kontoen din</li>${scopes.includes(OIDC_GODKJENN) ? "<li>å godkjenne innlogginger på dine andre enheter («Er det deg?») og koble til servere med kode</li>" : ""}</ul>
+${tillit === "fremmed" ? `<div class="feil" role="note">ⓘ <span>Appen er laget av en annen Skjold-bruker, ikke av Skjold Lab. Fortsett bare hvis du kjenner ${esc(vert)}.</span></div>` : ""}
 <small>Du sendes tilbake til ${esc(vert)}. Appen får ikke tilgang til hjemmene eller enhetene dine.</small>
 <form method="post" action="/oauth/authorize" class="r">${skjult}<input type="hidden" name="csrf" value="${esc(csrf)}"><button name="svar" value="nei">Avbryt</button><button class="g" name="svar" value="ja">Fortsett</button></form>`)));
     }
@@ -3923,7 +3950,7 @@ async function oidcApp(req, env, url, iss) {
   if (!String(c.scope || "").split(" ").includes(OIDC_GODKJENN)) return new Response(JSON.stringify({ error: "insufficient_scope", error_description: "krever " + OIDC_GODKJENN }), { status: 403, headers: { "content-type": "application/json", "www-authenticate": `Bearer error="insufficient_scope", scope="${OIDC_GODKJENN}"` } });
   if (!c.fid) return ugyldig("access_token mangler innlogging (fid)");
   const skriv = m === "POST";
-  const s = await (await intern(reg, "/oidc/app-sjekk", { fid: c.fid, klient: c.client_id, nokkel: (skriv ? "as|" : "al|") + c.fid, maks: skriv ? OIDC_APP_SVAR_PER_TIME : OIDC_APP_LES_PER_TIME })).json();
+  const s = await (await intern(reg, "/oidc/app-sjekk", { fid: c.fid, klient: c.client_id, nokkel: (skriv ? "as|" : "al|") + c.fid, maks: skriv ? OIDC_APP_SVAR_PER_TIME : OIDC_APP_LES_PER_TIME, eiere: eierListe(env) })).json();
   if (s.grense) return svar({ error: "slow_down", error_description: "for mange forespørsler – vent litt" }, 429);
   if (!s.ok) return ugyldig("innloggingen er trukket tilbake");
   const epost = s.fam.epost, rolle = await kontoRolle(env, epost);
@@ -4381,11 +4408,14 @@ async function oidcRegister(st, sti, b) {
     if (!fam || fam.klient !== b.klient || naa - fam.sist > OIDC_RT_SEK) return json({ ok: false });
     const sam = await st.get("oidc-samtykke:" + fam.epost + "|" + fam.klient);
     if (!sam || !(sam.scopes || []).includes(OIDC_GODKJENN)) return json({ ok: false });
+    // Samme regel som ved innlogging (klientTillit): en app en annen bruker har laget, kan ikke godkjenne eller koble,
+    // heller ikke med et samtykke fra før regelen kom.
+    const kl = await st.get("oc:" + fam.klient), srvK = kl && kl.server ? await st.get("sv:" + kl.server) : null;
+    if (klientTillit(kl, srvK, fam.epost, b.eiere) === "fremmed") return json({ ok: false });
     const rk = "rl:" + b.nokkel + "|" + Math.floor(naa / 3600), n = ((await st.get(rk)) || 0) + 1;
     await st.put(rk, n);
     if (n > b.maks) return json({ ok: false, grense: true });
-    const k = await st.get("oc:" + fam.klient);
-    return json({ ok: true, fam: { fid: fam.fid, epost: fam.epost, klient: fam.klient, sid: fam.sid }, klientNavn: k ? k.navn : "" });
+    return json({ ok: true, fam: { fid: fam.fid, epost: fam.epost, klient: fam.klient, sid: fam.sid }, klientNavn: kl ? kl.navn : "" });
   }
   if (sti === "/oidc/samtykker") {
     const ut = [];
