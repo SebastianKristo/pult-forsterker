@@ -503,7 +503,7 @@ const hoved = {
         if (som) return medOkt(json({ epost: som.epost, valhalla: true, eier: true, tofa: false, tofaOk: true, vedlikehold: vh.aktiv ? vh : null, kunngjoring: kg, som: { admin: epost, utloper: som.utloper } }));
         return medOkt(json({ epost, valhalla: rolle.valhalla && okt.bekreftet, eier: rolle.eier, tofa: rolle.tofa, tofaOk: okt.bekreftet, vedlikehold: vh.aktiv ? vh : null, kunngjoring: kg }));
       }
-      const BEKREFT = ["/api/hjem/konto/2fa/bekreft", "/api/hjem/konto/passkey/login-start", "/api/hjem/konto/passkey/login", "/api/hjem/konto/godkjenn/start", "/api/hjem/konto/godkjenn/status"];
+      const BEKREFT = ["/api/hjem/konto/2fa/bekreft", "/api/hjem/konto/passkey/login-start", "/api/hjem/konto/passkey/login", "/api/hjem/konto/godkjenn/start", "/api/hjem/konto/godkjenn/status", "/api/hjem/konto/bekreft/passord"];
       if (BEKREFT.includes(p)) return medOkt(await bekreftApi(req, env, epost, url, okt));
       if (!okt.bekreftet) return medOkt(json({ error: "2fa", tofa: true, melding: "Bekreft at det er deg" }, 401));
       if (p.startsWith("/api/stack/") || p.startsWith("/api/hjem/stack/")) {   // Stack per bolig
@@ -603,6 +603,10 @@ async function oktSign(env, tekst) { return tilB64(await crypto.subtle.sign("HMA
 // Økter utløper ikke av seg selv: cookien fornyes (glidende) så lenge enheten brukes. Totrinnsbekreftelse kreves bare
 // når en ny enhet logger inn, eller etter «logg ut». 400 dager er det lengste nettleserne godtar for en cookie.
 const OKT_DAGER = 400;
+const OKT_UBRUKT_DAGER = 90;   // en økt som ikke er brukt på 90 dager, slettes (glidende utløp)
+const FERSK_SEK = 600;         // viktige endringer (passord, totrinn, passkeys, koblingsnøkler …) krever bekreftelse de siste 10 minuttene
+/** FERSK_SEK kan settes kortere (testene) eller lengre, men høyst en time. */
+const ferskSek = (env) => { const n = Number(env.FERSK_SEK); return n > 0 ? Math.min(Math.floor(n), 3600) : FERSK_SEK; };
 async function oktCookie(env, epost, sid) {
   const exp = Math.floor(Date.now() / 1000) + OKT_DAGER * 86400;
   return `skjold_okt=${sid}.${exp}.${await oktSign(env, epost + "|" + sid + "|" + exp)}; Path=/; Max-Age=${OKT_DAGER * 86400}; HttpOnly; Secure; SameSite=None`;
@@ -624,9 +628,9 @@ async function hentOkt(req, env, epost, rolle, ctx) {
       const n = epost + "|" + sid, hit = OKT_CACHE.get(n);
       // mer enn 30 dager siden cookien ble laget: forny den, så økten aldri går ut mens den er i bruk
       const forny = Number(exp) - Date.now() / 1000 < (OKT_DAGER - 30) * 86400 ? await oktCookie(env, epost, sid) : undefined;
-      if (hit && Date.now() - hit.t < 60000) return { sid, bekreftet: hit.bekreftet || !rolle.tofa, cookie: forny };
+      if (hit && Date.now() - hit.t < 60000) return { sid, bekreftet: hit.bekreftet || !rolle.tofa, fersk: hit.fersk || 0, cookie: forny };
       const r = await (await intern(kontoStub(env, epost), "/okt/sjekk", { sid })).json();
-      if (r.finnes) { OKT_CACHE.set(n, { t: Date.now(), bekreftet: r.bekreftet }); return { sid, bekreftet: r.bekreftet || !rolle.tofa, cookie: forny }; }
+      if (r.finnes) { OKT_CACHE.set(n, { t: Date.now(), bekreftet: r.bekreftet, fersk: r.fersk }); return { sid, bekreftet: r.bekreftet || !rolle.tofa, fersk: r.fersk || 0, cookie: forny }; }
     }
   }
   const e = enhetsnavn(req);
@@ -635,7 +639,7 @@ async function hentOkt(req, env, epost, rolle, ctx) {
   // Skjold Post: «Ny innlogging» – ikke for den aller første økten (da er kontoen ny), og bare når varselet er på
   if (!forste && varsel) bakgrunn(ctx, varsleInnlogging(req, env, epost, e, rolle.tofa));
   const cookieV = await oktCookie(env, epost, sid);
-  return { sid, bekreftet: !rolle.tofa, cookie: cookieV, ny: true };
+  return { sid, bekreftet: !rolle.tofa, fersk: Math.floor(Date.now() / 1000), cookie: cookieV, ny: true };
 }
 async function oktBekreftet(env, epost, okt, metode) {
   await intern(kontoStub(env, epost), "/okt/bekreft", { sid: okt.sid, metode });
@@ -699,7 +703,7 @@ async function idBruker(req, env) {
   if (hit && Date.now() - hit.t < 60000) return epost;
   const r = await (await intern(kontoStub(env, epost), "/okt/sjekk", { sid })).json();
   if (!r.finnes) return null;
-  OKT_CACHE.set(n, { t: Date.now(), bekreftet: r.bekreftet });
+  OKT_CACHE.set(n, { t: Date.now(), bekreftet: r.bekreftet, fersk: r.fersk });
   return epost;
 }
 /** Bare stier på Cloud selv (ingen åpen videresending): /konto/, /oauth/authorize?…, /koble … */
@@ -885,7 +889,7 @@ const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.feil||'Innlogg
 /** Bekreftelse av en ny økt: kode (TOTP/reserve), passkey/sikkerhetsnøkkel, eller godkjenning fra en innlogget enhet. */
 async function bekreftApi(req, env, epost, url, okt) {
   const k = kontoStub(env, epost), p = url.pathname.slice("/api/hjem/konto".length), b = req.method === "POST" ? await lesJson(req) : {};
-  if (p === "/2fa/bekreft" || p === "/passkey/login") {
+  if (p === "/2fa/bekreft" || p === "/passkey/login" || p === "/bekreft/passord") {
     // Vern mot gjetting per IP og per konto (i tillegg til låsen på 8 feil koder i Konto-objektet)
     const laast = await vernSjekk(env, req, { konto: epost });
     if (laast) return laast;
@@ -894,6 +898,19 @@ async function bekreftApi(req, env, epost, url, okt) {
     const r = await intern(k, "/konto/2fa/sjekk", { kode: b.kode });
     if (!r.ok) { await logg(env, "bekreft_feil", epost, { ...kilde(req), tekst: "feil kode" }); await vernFeil(env, req, "2fa/bekreft", epost); return r; }
     await oktBekreftet(env, epost, okt, "kode");
+    return json({ ok: true });
+  }
+  // Ny bekreftelse med passord før en viktig endring. Bare for kontoer uten totrinn: med totrinn må det være passkey eller kode.
+  if (p === "/bekreft/passord") {
+    if (req.method !== "POST") return feil(405, "bruk POST");
+    if (!okt.bekreftet) return feil(403, "bekreft innloggingen først");
+    if ((await kontoRolle(env, epost)).tofa) return feil(400, "kontoen har totrinnsbekreftelse – bekreft med passkey eller kode");
+    const r = await (await intern(k, "/konto/passord/sjekk", { passord: String(b.passord || "").slice(0, 200) })).json();
+    if (r.laast) return feil(429, "For mange feil forsøk. Prøv igjen om 15 minutter, eller bruk passkey.");
+    if (!r.ok) { await logg(env, "bekreft_feil", epost, { ...kilde(req), tekst: "feil passord" }); await vernFeil(env, req, "bekreft/passord", epost); return feil(401, "Feil passord."); }
+    await intern(k, "/okt/fersk", { sid: okt.sid });
+    OKT_CACHE.delete(epost + "|" + okt.sid);
+    await logg(env, "bekreftet", epost, { tekst: "passord" });
     return json({ ok: true });
   }
   if (p === "/passkey/login-start") return intern(k, "/konto/passkey/login-start", pkRamme(env, url));
@@ -918,11 +935,44 @@ async function bekreftApi(req, env, epost, url, okt) {
   return feil(404, "finnes ikke");
 }
 
+/** Endringer som krever fersk bekreftelse: passord, totrinn, passkeys, koblingsnøkler, egne apper (hemmelighet og
+ * adresser), servertilgang og sletting av kontoen. */
+function folsomEndring(del, m) {
+  if (m === "GET") return false;
+  return (del === "/passord" && (m === "POST" || m === "DELETE"))
+    || (/^\/2fa\/(start|aktiver)$/.test(del) && m === "POST")   // av og nye-koder krever en gyldig kode i seg selv
+    || ((del === "/passkey/start" || del === "/passkey/registrer") && m === "POST") || (/^\/passkey\/[^/]+$/.test(del) && m === "DELETE")
+    || (del === "/autokobling" && m === "POST")
+    || (del === "/apper" && m === "POST") || (/^\/apper\/skjold_[a-z0-9]+\/ny-hemmelighet$/.test(del) && m === "POST") || (/^\/apper\/skjold_[a-z0-9]+$/.test(del) && m === "PATCH")
+    || (/^\/servere\/srv_[a-z0-9]+\/tilgang$/.test(del) && m === "PUT")
+    || (del === "/" && m === "DELETE");
+}
+/** Er økten bekreftet (eller laget) de siste FERSK_SEK sekundene? */
+async function ferskNok(env, epost, okt) {
+  if (!okt || !okt.sid) return false;
+  const naa = Math.floor(Date.now() / 1000);
+  if (okt.fersk && naa - okt.fersk <= ferskSek(env)) return true;
+  const r = await (await intern(kontoStub(env, epost), "/okt/sjekk", { sid: okt.sid })).json();   // cachen kan være opptil ett minutt gammel
+  return !!r.finnes && naa - (r.fersk || 0) <= ferskSek(env);
+}
+/** Hvordan kontoen kan bekrefte på nytt. Med totrinn: passkey eller kode. Ellers: passord eller passkey. Tom: ingenting å spørre om. */
+async function bekreftMetoder(env, epost) {
+  const k = kontoStub(env, epost);
+  const [info, pi] = await Promise.all([intern(k, "/konto/info", { epost }).then((r) => r.json()), intern(k, "/konto/passord/info", {}).then((r) => r.json())]);
+  const t = info.tofa || {}, harNokkel = (t.passkeys || []).length > 0;
+  if (t.aktiv) return [...(harNokkel ? ["passkey"] : []), ...(t.kodeapp || t.reservekoderIgjen ? ["kode"] : [])];
+  return [...(pi.harPassord ? ["passord"] : []), ...(harNokkel ? ["passkey"] : [])];
+}
 async function kontoApi(req, env, epost, url, okt) {
   const del = url.pathname.slice("/api/hjem/konto".length) || "/";
   const k = kontoStub(env, epost), m = req.method, reg = registerStub(env);
   const b = m === "GET" || m === "DELETE" ? {} : await lesJson(req);
   const tofaFlagg = async (svar) => { await intern(reg, "/bruker-sett", { epost, tofa: !!svar.tofaAktiv }); ROLLE_CACHE.delete(epost); };
+  // Viktige endringer krever at økten er bekreftet de siste 10 minuttene (passkey, kode eller passord på nytt).
+  if (folsomEndring(del, m) && !(await ferskNok(env, epost, okt))) {
+    const metoder = await bekreftMetoder(env, epost);
+    if (metoder.length) return json({ error: "bekreft_igjen", melding: "Bekreft at det er deg før du endrer dette.", metoder, gyldig_sek: ferskSek(env) }, 403);
+  }
   if (del === "/" && m === "GET") {
     const info = await (await intern(k, "/konto/info", { epost })).json();
     const { steder } = await (await intern(k, "/liste")).json();
@@ -2321,7 +2371,7 @@ Konto.prototype.okt = async function (sti, b) {
     if (!hadde) await st.put("hadde_okt", true);
     const varsel = ((await st.get("profil")) || {}).varselInnlogging !== false;
     const sid = tilfeldig(16, "abcdefghijklmnopqrstuvwxyz0123456789");
-    okter[sid] = { navn: String(b.navn || "").slice(0, 60), sted: String(b.sted || "").slice(0, 60), opprettet: naa, sist: naa, bekreftet: !!b.bekreftet, metode: b.bekreftet ? "" : null };
+    okter[sid] = { navn: String(b.navn || "").slice(0, 60), sted: String(b.sted || "").slice(0, 60), opprettet: naa, sist: naa, fersk: naa, bekreftet: !!b.bekreftet, metode: b.bekreftet ? "" : null };
     // aldri gjenbrukte økter (f.eks. klienter uten cookies) forsvinner først, så de eldste
     const ids = Object.keys(okter).sort((x, y) => ((okter[y].sist > okter[y].opprettet) - (okter[x].sist > okter[x].opprettet)) || okter[x].sist - okter[y].sist);
     while (ids.length > 30) delete okter[ids.shift()];   // høyst 30 økter: de eldste forsvinner
@@ -2331,10 +2381,14 @@ Konto.prototype.okt = async function (sti, b) {
   if (sti === "/sjekk") {
     const o = okter[b.sid];
     if (!o) return json({ finnes: false });
+    // Glidende utløp: en økt som ikke er brukt på OKT_UBRUKT_DAGER, slettes (cookien virker til OKT_DAGER bare når den brukes)
+    if (naa - o.sist > OKT_UBRUKT_DAGER * 86400) { delete okter[b.sid]; await lagre(); return json({ finnes: false, utlopt: true }); }
     if (naa - o.sist > 300) { o.sist = naa; await lagre(); }
-    return json({ finnes: true, bekreftet: !!o.bekreftet });
+    return json({ finnes: true, bekreftet: !!o.bekreftet, fersk: o.fersk || o.opprettet || 0 });
   }
-  if (sti === "/bekreft") { if (okter[b.sid]) { okter[b.sid].bekreftet = true; okter[b.sid].metode = String(b.metode || ""); await lagre(); } return json({ ok: true }); }
+  // Bekreftet (passkey eller kode): økten er også fersk, så viktige endringer kan gjøres de neste FERSK_SEK sekundene
+  if (sti === "/bekreft") { if (okter[b.sid]) { okter[b.sid].bekreftet = true; okter[b.sid].metode = String(b.metode || ""); okter[b.sid].fersk = naa; await lagre(); } return json({ ok: true }); }
+  if (sti === "/fersk") { if (okter[b.sid]) { okter[b.sid].fersk = naa; await lagre(); } return json({ ok: !!okter[b.sid] }); }
   if (sti === "/liste") return json(Object.entries(okter).map(([sid, o]) => ({ sid, ...o })).sort((a, b) => b.sist - a.sist));
   if (sti === "/slett") { delete okter[b.sid]; await lagre(); return json({ ok: true }); }
   if (sti === "/slett-alle") { await st.delete("okter"); return json({ ok: true }); }

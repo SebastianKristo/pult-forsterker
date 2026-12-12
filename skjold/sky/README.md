@@ -50,9 +50,23 @@ ikke nås direkte. Kontrakten (API og meldingsformat) står i [`docs/SKJOLD_HJEM
 - **Kontosiden** (`/konto`, egen Vite-side `skjold/app/konto.html` → `src/konto/`): oversikt, personlig info (navn),
   sikkerhet, hjem og deling, data og personvern (Skjold Cloud, slett konto). `?velkommen=1` viser velkomststegene
   (navn → lag hjem → koble enhet → totrinnsbekreftelse), som appen og web-UI-et åpner fra oppsettet og Hjem-kortet.
-- **Økter:** hver nettleser/telefon får cookien `skjold_okt` (`sid.utløp.HMAC`, HttpOnly, Secure) som fornyes så lenge enheten brukes – den går ikke ut av seg selv, så totrinn kreves bare ved ny innlogging. Øktene
-  ligger i Konto-DO-en (navn som «Chrome på Mac», sted, sist aktiv, bekreftet/metode, høyst 30).
+- **Økter:** hver nettleser/telefon får cookien `skjold_okt` (`sid.utløp.HMAC`, HttpOnly, Secure) som fornyes så lenge enheten brukes, så totrinn kreves bare ved ny innlogging. En økt som ikke er brukt på 90 dager, slettes (glidende utløp). Øktene
+  ligger i Konto-DO-en (navn som «Chrome på Mac», sted, sist aktiv, bekreftet/metode, sist bekreftet, høyst 30).
   `GET /api/hjem/konto/okter`, `DELETE …/okter/<sid>` (logg ut én enhet), `POST …/logg-ut-overalt`.
+- **Ny bekreftelse for viktige endringer:** endringene under krever at økten er laget eller bekreftet de siste 10 minuttene:
+  - passord og brukernavn (`POST`/`DELETE /passord`),
+  - kodeapp på (`2fa/start`, `2fa/aktiver`),
+  - passkeys (`passkey/start`, `passkey/registrer`, `DELETE passkey/<id>`),
+  - nye koblingsnøkler (`POST /autokobling`),
+  - egne apper (`POST /apper`, `PATCH /apper/<id>`, `POST /apper/<id>/ny-hemmelighet`),
+  - servertilgang (`PUT /servere/<id>/tilgang`),
+  - sletting av kontoen.
+
+  Ellers svarer de 403 `{error: "bekreft_igjen", metoder}`. Med totrinn bekrefter brukeren med passkey eller kode
+  (`passkey/login-start` + `passkey/login`, eller `2fa/bekreft`). Uten totrinn bekrefter brukeren med passord
+  (`POST /api/hjem/konto/bekreft/passord {passord}`) eller passkey. En konto uten noe av dette slipper.
+  `2fa/av` og `2fa/nye-koder` krever en gyldig kode i seg selv. Konto-siden viser «Bekreft at det er deg» og prøver
+  igjen.
 - **Totrinnsbekreftelse** er på når kontoen har en kodeapp eller minst én passkey/sikkerhetsnøkkel. Da må nye økter
   bekreftes, ellers svarer `/api/hjem` og `/api/valhalla` 401 `{"error":"2fa"}`. Tre måter:
   - **Kode (TOTP):** `…/2fa/start` → nøkkel og `otpauth://` (QR), `…/2fa/aktiver {kode}` → 10 reservekoder (SHA-256),

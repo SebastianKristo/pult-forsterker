@@ -5,8 +5,8 @@ import { Fragment, render } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { qrMatrix } from '../lib/qr';
 import './konto.css';
-import { kall, S, melding, visMelding } from './felles';
-import { Aktivitet, Avatar, BildeKutt, GodkjennHer, GodkjennVarsel, Okter, PasskeyRad, harWebauthn, loggInnMedNokkel, registrerNokkel, type Nokkel } from './nye';
+import { kall, S, melding, nyBekreftelse, visMelding } from './felles';
+import { Aktivitet, Avatar, BildeKutt, GodkjennHer, GodkjennVarsel, Okter, PasskeyRad, harWebauthn, loggInnMedNokkel, nyBekreftelseDialog, registrerNokkel, type Nokkel } from './nye';
 import { Felt, IK, Ik, Kort, Logo as Flis, Pille, Prikkmeny, Rad, Sidehode, Status, Statuser, Statuskort, Tabell, Td, Tr, spor } from './ui';
 import { KunngjoringBanner, VedlikeholdBanner, type Kunngjoring, type Vedlikehold } from '../lib/vedlikehold';
 import { Apper, CloudDashbord } from './cloud';
@@ -18,6 +18,9 @@ import { FamilieKort, FamilieSide, hentFamilie, type Familie } from './familie';
 import { MineTjenester } from './tjenester';
 import { VarslerSide } from './varsler';
 import { StatusSide } from './status';
+
+// Viktige endringer (passord, totrinn, passkeys …) ber om ny bekreftelse når økten ikke er bekreftet de siste ti minuttene.
+nyBekreftelse.spor = nyBekreftelseDialog;
 
 interface Meg { epost: string; valhalla: boolean; eier: boolean; tofa: boolean; tofaOk: boolean; vedlikehold?: Vedlikehold | null; kunngjoring?: Kunngjoring | null; som?: { admin: string; utloper: number } }
 interface Sted { id: string; navn: string; rolle: 'eier' | 'medlem'; enheter: number; online: number; medlemmer?: string[]; egen?: boolean; familie?: boolean }

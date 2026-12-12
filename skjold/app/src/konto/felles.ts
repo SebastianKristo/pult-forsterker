@@ -1,9 +1,14 @@
 // Felles for konto-siden: API-kall, stiler og meldinger. Komponentene (Kort, Rad, Pille …) ligger i ui.tsx.
-export async function kall<T>(metode: string, sti: string, kropp?: unknown): Promise<T> {
+/** Ny bekreftelse før viktige endringer (403 bekreft_igjen). main.tsx setter dialogen; uten den feiler kallet som før. */
+export interface NyBekreftelse { metoder: string[]; melding?: string }
+export const nyBekreftelse: { spor: (d: NyBekreftelse) => Promise<boolean> } = { spor: async () => false };
+export async function kall<T>(metode: string, sti: string, kropp?: unknown, igjen = true): Promise<T> {
   const r = await fetch(sti, { method: metode, credentials: 'include', headers: kropp ? { 'content-type': 'application/json' } : {}, body: kropp ? JSON.stringify(kropp) : undefined });
   const ct = r.headers.get('content-type') || '';
   if (!ct.includes('json')) throw new Error('Logg inn på Skjold-hjem');
   const j = await r.json();
+  // Viktig endring og økten er ikke bekreftet nylig: bekreft (passkey, kode eller passord), og prøv én gang til
+  if (r.status === 403 && j.error === 'bekreft_igjen' && igjen && await nyBekreftelse.spor({ metoder: j.metoder || [], melding: j.melding })) return kall<T>(metode, sti, kropp, false);
   if (!r.ok) throw Object.assign(new Error(j.feil || j.melding || j.error || 'HTTP ' + r.status), { status: r.status, data: j });
   return j as T;
 }
