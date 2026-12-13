@@ -198,6 +198,7 @@ function Oversikt({ k, meg, steder, gaa, velgBilde, last }: { k: Konto; meg: Meg
     ['deling', 'Hjem', steder.length + ' hjem · ' + enheter + ' enheter', IK.hjem],
     ['familie', 'Familie', 'Del alle hjemmene automatisk', IK.familie],
     ['cloud', 'Skjold Cloud', 'Alle tjenestene dine på ett sted', IK.sky],
+    ['admin', 'Administrasjon', 'Servere, personer og tilgang', IK.server],
     ['apper', 'Tilkoblede apper', '«Logg inn med Skjold»', IK.apper],
     ['google', 'Google Kalender', 'Koble én gang, bruk i alle tjenestene', IK.kalender],
     ['data', 'Data og personvern', 'Eksport og sletting', IK.data],
@@ -267,15 +268,16 @@ function App() {
   if (vh?.aktiv && !k) return <div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:20px"><Logo k={1.3} /><div style="max-width:560px;width:100%"><VedlikeholdBanner v={vh} /></div></div>;
   if (!meg || !k) return <div style="min-height:100vh;display:flex;align-items:center;justify-content:center"><Logo k={1.3} /></div>;
   // Skjold Cloud: egen side med fliser (konto, hjem, apper, tjenester, administrasjon)
-  if (side === 'cloud') return (<>
-    <CloudDashbord konto={k} steder={steder} familie={familie} utenHjem={egen?.enheter ?? 0} admin={meg.valhalla} tilKonto={(s) => setSide(s)} />
+  // «Administrasjon» (side=admin) er innstillingsvisningen i samme side: servere, personer og tilgang, boliger og nøkler.
+  if (side === 'cloud' || side === 'admin') return (<>
+    <CloudDashbord konto={k} steder={steder} familie={familie} utenHjem={egen?.enheter ?? 0} admin={meg.valhalla} tilKonto={(s) => setSide(s)} start={side === 'admin'} />
     <GodkjennVarsel /><Melding t={msg} /></>);
   const fornavn = (k.navn || k.epost.split('@')[0] || '').split(' ')[0];
   // Venstremenyen i grupper. Tom gruppe-tittel gir bare en skillelinje.
   const MENY: [string, [string, string, string][]][] = [
     ['Konto', [['hjem', 'Oversikt', 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z'], ['info', 'Personlig info', IK.person], ['sikkerhet', 'Sikkerhet', IK.skjold]]],
     ['Deling', [['personer', 'Personer', IK.personer], ['familie', 'Familie', IK.familie], ['deling', 'Hjem', IK.hjem]]],
-    ['Tjenester', [['tjenester', 'Mine tjenester', IK.server], ['status', 'Status', 'M3 12h4l3-8 4 16 3-8h4'], ['varsler', 'Varsler', IK.bjelle], ['cloud', 'Skjold Cloud', IK.sky], ['apper', 'Tilkoblede apper', IK.apper], ['google', 'Google Kalender', IK.kalender]]],
+    ['Tjenester', [['tjenester', 'Mine tjenester', IK.server], ['status', 'Status', 'M3 12h4l3-8 4 16 3-8h4'], ['varsler', 'Varsler', IK.bjelle], ['cloud', 'Skjold Cloud', IK.sky], ['admin', 'Administrasjon', 'M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0M14 4v4M8 10v4M16 16v4'], ['apper', 'Tilkoblede apper', IK.apper], ['google', 'Google Kalender', IK.kalender]]],
     ['', [['data', 'Data og personvern', IK.data], ...(meg.eier && !meg.som ? [['post', 'Send e-post', IK.post] as [string, string, string]] : [])]],
   ];
   const aktiv = side === 'inviter' ? 'personer' : side;
