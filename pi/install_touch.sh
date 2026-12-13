@@ -40,7 +40,8 @@ udevadm control --reload-rules && udevadm trigger -s input || true
 
 cat > /usr/local/bin/skjold-touch-ui <<S
 #!/bin/sh
-# venter til daemonen svarer, så Chromium ikke viser feilside
+# venter til daemonen svarer, så Chromium ikke viser feilside (tjenesten har allerede ventet mens oppstartsskjermen viste)
+# --force-dark-mode: mørkt vindu før siden er tegnet (touch.html viser selv logoen på svart), ingen hvit blink
 # --use-fake-ui-for-media-stream: intercom får bruke mikrofonen uten spørsmål (kiosken har ingen dialogruter)
 for i in \$(seq 60); do curl -fs -o /dev/null http://127.0.0.1:8765/api/status && break; sleep 1; done
 rm -f /home/$USR/.cache/skjold-touch/Singleton*   # profillåsen har vertsnavnet: nytt navn/krasj → Chromium avslutter straks
@@ -50,7 +51,7 @@ exec "$CHR" --kiosk --app="$URL" \\
   --force-device-scale-factor=1 --touch-events=enabled --disable-pinch --overscroll-history-navigation=0 \\
   --disable-features=TouchpadOverscrollHistoryNavigation,Translate,HardwareMediaKeyHandling \\
   --disable-translate --lang=nb-NO \\
-  --noerrdialogs --disable-infobars --no-first-run --disable-session-crashed-bubble \\
+  --force-dark-mode --noerrdialogs --disable-infobars --no-first-run --disable-session-crashed-bubble \\
   --check-for-update-interval=31536000 --password-store=basic --autoplay-policy=no-user-gesture-required \\
   --use-fake-ui-for-media-stream \\
   --user-data-dir=/home/$USR/.cache/skjold-touch
@@ -68,9 +69,13 @@ UHOME="$(getent passwd "$USR" | cut -d: -f6)"
 cat > /etc/systemd/system/skjold-touch.service <<S
 [Unit]
 Description=Skjold Touch skjerm (cage kiosk)
-After=systemd-user-sessions.service seatd.service ki-amp.service plymouth-quit.service plymouth-quit-wait.service
+After=systemd-user-sessions.service seatd.service ki-amp.service plymouth-quit.service
 Wants=ki-amp.service
-Conflicts=getty@tty1.service
+# Oppstartsskjermen avsluttes av kiosken selv (--retain-splash), ikke av plymouth-quit.service, så det ikke blir svart
+# mellom logoen og nettleseren. Ikke After=plymouth-quit-wait.service: den venter på at oppstartsskjermen er borte.
+Conflicts=getty@tty1.service plymouth-quit.service
+# ved omstart og avslutning: kiosken stopper før oppstartsskjermen («Starter på nytt …», «Slår av …») tar skjermen
+Before=plymouth-reboot.service plymouth-poweroff.service plymouth-halt.service
 
 [Service]
 User=$USR
@@ -86,6 +91,8 @@ Environment=XCURSOR_SIZE=1
 Environment=WLR_NO_HARDWARE_CURSORS=1
 RuntimeDirectory=skjold-touch
 ExecStartPre=+/bin/sh -c 'mkdir -p /run/user/\$(id -u $USR) && chown $USR /run/user/\$(id -u $USR) && chmod 700 /run/user/\$(id -u $USR)'
+# vent på daemonen mens oppstartsskjermen fortsatt vises, så slipp skjermen; siste bilde står til nettleseren tegner
+ExecStartPre=-/usr/bin/timeout 60 /bin/sh -c 'until curl -fs -o /dev/null http://127.0.0.1:8765/api/status; do sleep 1; done'
 ExecStartPre=-+/bin/sh -c 'command -v plymouth >/dev/null && plymouth quit --retain-splash || true'
 # -d: ingen dekorasjoner, -s: tillat VT-bytte
 ExecStart=/usr/bin/cage -d -s -- /usr/local/bin/skjold-touch-ui

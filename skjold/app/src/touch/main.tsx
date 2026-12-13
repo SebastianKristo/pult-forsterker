@@ -494,26 +494,27 @@ effect(() => {
 });
 
 let bootT: number[] = [], started = false;
-function runBoot(): void {
+/** Oppstartsflaten (Boot). Første gang (fra kiosken) står logoen ferdig tegnet, som siste bilde fra Plymouth, og tones ut så
+ *  snart daemonen svarer. «Start på nytt» i Oppsett (og kommandoen «boot») tegner logoen inn på nytt. */
+function runBoot(forst?: unknown): void {
+  const fraPlymouth = forst === true;   // onClick sender et klikk-objekt: bare runBoot(true) er første gang
   bootT.forEach(clearTimeout); idle.value = false;
   const set = (p: Partial<typeof boot.value>) => { boot.value = { ...boot.value, ...p }; };
-  set({ on: true, step: 0, op: 1 });
-  const seq: [number, Partial<typeof boot.value>][] = [[250, { step: 1 }], [500, { step: 2 }], [750, { step: 3 }], [1000, { step: 4 }], [1250, { step: 5 }], [1700, { step: 6 }], [2300, { step: 7 }], [2900, { step: 8 }]];
-  bootT = seq.map(([ms, p]) => window.setTimeout(() => set(p), ms));
-  // «Klar» først når daemonen svarer (minst 3,5 s), så tones flaten ut
+  set({ on: true, step: fraPlymouth ? 9 : 0, op: 1 });
+  // tones ut når daemonen svarer (høyst 20 s), så appen kommer fram under
   const t0 = Date.now();
   const ready = () => {
-    if (!online.value && Date.now() - t0 < 20000) { bootT.push(window.setTimeout(ready, 250)); return; }
-    set({ step: 9 });
-    bootT.push(window.setTimeout(() => set({ op: 0 }), 400), window.setTimeout(() => {
+    if (!online.value && Date.now() - t0 < 20000) { bootT.push(window.setTimeout(ready, 150)); return; }
+    set({ step: 9, op: 0 });
+    bootT.push(window.setTimeout(() => {
       set({ on: false }); lastAct = Date.now();
       if (!started) { started = true; const st = START[settings.value.tStart ?? 0] ?? 'now'; if (st === 'standby') goIdle(); else scr.value = st; }   // startsiden fra Innstillinger
-    }, 1000));
+    }, 650));
   };
-  bootT.push(window.setTimeout(ready, 3500));
+  bootT.push(window.setTimeout(ready, fraPlymouth ? 250 : 3300));
   lastAct = Date.now() + 4500;
 }
-runBoot();
+runBoot(true);
 
 // ---------- hjelpere ----------
 // Reservefarger når det ikke finnes cover (samme 135°-gradienter som designfilen)
@@ -2422,21 +2423,15 @@ function Standby({ clock, dateTxt }: { clock: string; dateTxt: string }) {
 }
 
 function Boot() {
-  const b = boot.value, bs = b.step, BH = [30, 46, 58, 46, 30];   // samme forhold som logoen (22/33/42/33/22)
-  const names = peers.value.map((p) => p.navn).slice(0, 3).join(', ');
-  const msgs = ['', '', '', '', '', '', 'Starter lydmotoren …', 'Kobler til Skjold-nettverket …', names ? 'Finner rom: ' + names + ' …' : 'Finner rom …', 'Klar'];
-  const txt = bs >= 6 ? 1 : 0;
+  // Samme logo, glød og plassering som Plymouth-temaet; stilen står i touch.html (.sk-opp), så den virker før appen er lastet
+  const b = boot.value, navn = status.value?.name ?? '';
   return (
-    <div style={`position:absolute;inset:0;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;opacity:${b.op};transition:opacity .6s ease;z-index:30`}>
-      <div style="display:flex;align-items:flex-start;gap:7px;height:64px">
-        {BH.map((h, i) => <div key={i} style={`width:10px;height:${bs > i ? h : 4}px;border-radius:5px;background:${i === 2 ? '#d9a441' : '#f2f2ee'};opacity:${bs > i ? 1 : 0.15};transition:height .5s cubic-bezier(.2,.8,.2,1),opacity .4s ease`} />)}
-      </div>
-      <div style={`display:flex;flex-direction:column;align-items:center;gap:6px;opacity:${txt};transform:translateY(${txt ? 0 : 10}px);transition:opacity .6s ease,transform .6s ease`}>
-        <span style="font-size:34px;font-weight:700;letter-spacing:.16em;padding-left:.16em;color:#f2f2ee">SKJOLD</span>
-        <span style={`font-family:${MONO};font-size:12px;letter-spacing:.5em;color:#8b8b86;padding-left:.5em`}>TOUCH</span>
-      </div>
-      <div style={`width:180px;height:3px;border-radius:2px;background:#1c1c1e;overflow:hidden;opacity:${txt}`}><div style={`width:${Math.max(0, (bs - 5) / 4 * 100).toFixed(0)}%;height:100%;background:#f0c46a;transition:width .5s linear`} /></div>
-      <span style={`font-family:${MONO};font-size:10.5px;letter-spacing:.1em;color:#6b6b67;opacity:${txt}`}>{msgs[bs] || ''}</span>
+    <div class={`sk-opp${b.step < 9 ? ' vokser' : ''}`} style={`opacity:${b.op}`}>
+      <div class="glod" />
+      <div class="logo"><div class="halo" />{[0, 1, 2, 3, 4].map((i) => <i key={i} class={`s${i}`} />)}<i class="gull" /></div>
+      <div class="ord">SKJOLD</div>
+      <div class="navn" style={`opacity:${navn ? 1 : 0}`}>{navn}</div>
+      <div class="prikker"><i /><i /><i /></div>
     </div>
   );
 }
@@ -2636,3 +2631,5 @@ function App() {
   voice: (state: string, text = '', reply = '') => void postAt('', '/api/touch/voice', { state, text, reply })
 };
 render(<App />, document.getElementById('touch')!);
+// appen har tegnet sin egen oppstartsflate (Boot) over den i touch.html: bytt uten at noe synes
+document.getElementById('oppstart')?.remove();

@@ -138,7 +138,7 @@ fi
 # Kiosk-tjenestene (Touch) skal logge til journalen, ikke til skjermen, og ta over bildet fra oppstartsskjermen
 if [ -f /etc/systemd/system/skjold-touch.service ] && ! grep -q '^StandardOutput=journal' /etc/systemd/system/skjold-touch.service; then
   sudo sed -i -e 's/^StandardInput=tty$/StandardInput=tty\nStandardOutput=journal\nStandardError=journal/' \
-    -e 's/^After=systemd-user-sessions.service seatd.service ki-amp.service$/& plymouth-quit.service plymouth-quit-wait.service/' \
+    -e 's/^After=systemd-user-sessions.service seatd.service ki-amp.service$/& plymouth-quit.service/' \
     -e "s|^ExecStart=/usr/bin/cage|ExecStartPre=-+/bin/sh -c 'command -v plymouth >/dev/null \&\& plymouth quit --retain-splash \|\| true'\nExecStart=/usr/bin/cage|" \
     /etc/systemd/system/skjold-touch.service
   sudo systemctl daemon-reload
@@ -177,6 +177,10 @@ if grep -qs "^KI_AMP_PRODUCT=touch" /etc/ki-amp.env && [ -f /etc/systemd/system/
   if [ -f /usr/local/bin/skjold-touch-ui ] && ! grep -q -- --disable-translate /usr/local/bin/skjold-touch-ui; then
     sudo sed -i 's/  --noerrdialogs --disable-infobars/  --disable-translate --lang=nb-NO \\\n  --noerrdialogs --disable-infobars/' /usr/local/bin/skjold-touch-ui
     sudo systemctl restart skjold-touch || true
+  fi
+  # mørkt nettleservindu før touch.html er tegnet (ingen hvit blink etter oppstartsskjermen); gjelder fra neste start
+  if [ -f /usr/local/bin/skjold-touch-ui ] && ! grep -q -- --force-dark-mode /usr/local/bin/skjold-touch-ui; then
+    sudo sed -i 's/  --noerrdialogs --disable-infobars/  --force-dark-mode --noerrdialogs --disable-infobars/' /usr/local/bin/skjold-touch-ui
   fi
   if ! grep -q WLR_NO_HARDWARE_CURSORS /etc/systemd/system/skjold-touch.service; then
     sudo sed -i 's/^Environment=XCURSOR_SIZE=1$/Environment=XCURSOR_THEME=skjold-blank\nEnvironment=XCURSOR_SIZE=1\nEnvironment=WLR_NO_HARDWARE_CURSORS=1/' /etc/systemd/system/skjold-touch.service
