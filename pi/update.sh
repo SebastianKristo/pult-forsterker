@@ -152,6 +152,12 @@ if [ -f /etc/systemd/system/skjold-voice.service ] && ! grep -q 'timer-started-c
 elif [ -f /usr/local/bin/skjold-voice-event ]; then
   sudo install -m 755 "$SRC/skjold-voice-event" /usr/local/bin/skjold-voice-event
 fi
+# Skjold Touch: slå på Pi-ens 3,5 mm (var av), så «Lydutgang» kan velge den. Gjelder etter neste omstart.
+if grep -qs "^KI_AMP_PRODUCT=touch" /etc/ki-amp.env && [ -f /boot/firmware/config.txt ] && ! grep -qxF 'dtparam=audio=on' /boot/firmware/config.txt; then
+  sudo sed -i 's/^#dtparam=audio=on$/dtparam=audio=on/' /boot/firmware/config.txt
+  grep -qxF 'dtparam=audio=on' /boot/firmware/config.txt || echo 'dtparam=audio=on' | sudo tee -a /boot/firmware/config.txt >/dev/null
+  sudo touch /var/run/reboot-required 2>/dev/null || true
+fi
 # Skjold Touch: usynlig musepeker i kiosken (uten å kjøre install_touch.sh på nytt, som ville nullstilt rotasjonen)
 if grep -qs "^KI_AMP_PRODUCT=touch" /etc/ki-amp.env && [ -f /etc/systemd/system/skjold-touch.service ]; then
   TU="$(sed -n 's/^User=//p' /etc/systemd/system/skjold-touch.service | head -1)"; TH="$(getent passwd "$TU" | cut -d: -f6)"

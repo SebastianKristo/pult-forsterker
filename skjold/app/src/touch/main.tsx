@@ -1156,7 +1156,7 @@ function Setup() {
   const nMode = S.tNightMode || (S.tNight ? 1 : 0);
   const rows: [string, string, preact.ComponentChildren][] = [
     ['Rolle', 'Spiller med egen lydutgang, fjernkontroll for huset, eller begge', seg(TOUCH_ROLES, S.tRole ?? 0, (i) => { setSetting('tRole', i); if (i === 1) control(''); }, (o) => o.replace('Spiller og fjernkontroll', 'Begge').replace('Bare ', ''))],
-    ['Lydutgang', 'PCM5122 HIFI HAT', seg(TOUCH_OUT, S.tOut ?? 2, (i) => setSetting('tOut', i))],
+    ['Lydutgang', 'DAC-kortet eller Pi-ens 3,5 mm', seg(TOUCH_OUT, S.tOut ?? 2, (i) => setSetting('tOut', i))],
     ['Lysstyrke', 'Skjermen når den er i bruk', stepper((S.tBright ?? 100) + ' %', () => setSetting('tBright', Math.max(20, (S.tBright ?? 100) - 20)), () => setSetting('tBright', Math.min(100, (S.tBright ?? 100) + 20)))],
     ['Dimme skjermen', 'Etter siste trykk', seg(['30 s', '1 min', '5 min'], Math.max(0, (S.tStandby ?? 1) - 1), (i) => setSetting('tStandby', i + 1))],
     ...(lasVal.value ? [['Dørlås', lasVal.value.valgt === '-' ? 'Av – «Lås opp» vises ikke når det ringer på' : lasVal.value.bruker ? 'Vises når det ringer på' + (lasVal.value.valgt ? '' : ' (valgt automatisk)') : lasVal.value.error || ((lasVal.value.locks ?? []).length ? 'Velg låsen som skal låses opp fra Touch' : 'Fant ingen lås i Home Assistant'), stepper(lasNavn(), () => byttLas(-1), () => byttLas(1), 130)] as [string, string, preact.ComponentChildren]] : []),
