@@ -1,0 +1,84 @@
+#
+# Speil en utgivelse til samle-repoet SebastianKristo/skjold (overgangen, se docs/MIGRERING.md i skjold).
+#
+# Lager en utgivelse med samme tagg, navn, tekst, beta-merke og de samme filene i skjold. Enhetene, Flasher og appene
+# ser etter utgivelser der først, med pult-forsterker som reserve. Kildekoden enhetene installerer (git) hentes
+# fortsatt herfra: taggen i skjold er bare et merke for utgivelsen.
+#
+# Kalles av skjold-release.yml (skjold-v*), app-release.yml (app-v*) og flasher-release.yml (flasher-v*) når utgivelsen
+# her er laget. Kan også startes for hånd (Actions → «Speil utgivelse til skjold» → Run workflow) for en eldre tagg,
+# eller når du har lagt til filer i en utgivelse her (for eksempel et SD-kortbilde). Kjøres den på nytt, byttes filene ut.
+#
+# Krever hemmeligheten SKJOLD_REPO_TOKEN: et fine-grained token med «Contents: Read and write» på
+# SebastianKristo/skjold. Mangler den, hoppes speilingen over med en advarsel, og utgivelsen her feiler ikke.
+# Utgivelsen i skjold merkes aldri som «latest» (der er «latest» en annen utgivelse).
+#
+name: Speil utgivelse til skjold
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Taggen som skal speiles, f.eks. skjold-v0.1.331, app-v0.1.270 eller flasher-v1.2.0"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  speil:
+    name: Speil ${{ inputs.tag }} til skjold
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Last ned utgivelsen her og lag den samme i skjold
+        env:
+          TAG: ${{ inputs.tag }}
+          KILDE: ${{ github.repository }}
+          MAAL: SebastianKristo/skjold
+          KILDE_TOKEN: ${{ github.token }}
+          SKJOLD_REPO_TOKEN: ${{ secrets.SKJOLD_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ "$KILDE" = "$MAAL" ]; then   # flyten er flyttet til skjold (trinn 2): utgivelsen ligger der allerede
+            echo "Utgivelsen er laget i $MAAL – ingenting å speile"; exit 0
+          fi
+          if [ -z "$SKJOLD_REPO_TOKEN" ]; then
+            echo "::warning::SKJOLD_REPO_TOKEN mangler – $TAG ble ikke speilet til $MAAL. Legg inn et token med «Contents: Read and write» på $MAAL under Settings → Secrets and variables → Actions."
+            exit 0
+          fi
+          case "$TAG" in
+            skjold-v[0-9]*|app-v[0-9]*|flasher-v[0-9]*) ;;
+            *) echo "::error::$TAG er ikke en skjold-v*-, app-v*- eller flasher-v*-tagg"; exit 1 ;;
+          esac
+          # Utgivelsen her: navn, tekst og beta-merke, og alle filene
+          GH_TOKEN="$KILDE_TOKEN" gh api "repos/$KILDE/releases/tags/$TAG" > rel.json
+          NAVN=$(jq -r '.name // empty' rel.json); [ -n "$NAVN" ] || NAVN="$TAG"
+          jq -r '.body // ""' rel.json > notater.md
+          PRE=$(jq -r '.prerelease' rel.json)
+          mkdir -p filer
+          if [ "$(jq '.assets | length' rel.json)" -gt 0 ]; then
+            GH_TOKEN="$KILDE_TOKEN" gh release download "$TAG" -R "$KILDE" -D filer
+          fi
+          ls -la filer
+          export GH_TOKEN="$SKJOLD_REPO_TOKEN"
+          # Utgivelsen i skjold: lag den, eller oppdater den hvis den finnes (ny kjøring bytter ut filene)
+          if gh api "repos/$MAAL/releases/tags/$TAG" > /dev/null 2>&1; then
+            echo "$TAG finnes i $MAAL – oppdaterer tekst og filer"
+            ARGS=(--title "$NAVN" --notes-file notater.md --prerelease="$PRE")
+            gh release edit "$TAG" -R "$MAAL" "${ARGS[@]}"
+          else
+            ARGS=(--title "$NAVN" --notes-file notater.md --latest=false)
+            [ "$PRE" = true ] && ARGS+=(--prerelease)
+            gh release create "$TAG" -R "$MAAL" --target main "${ARGS[@]}"
+          fi
+          if [ -n "$(ls filer)" ]; then
+            gh release upload "$TAG" -R "$MAAL" --clobber filer/*
+          fi
+          echo "Speilet $TAG: https://github.com/$MAAL/releases/tag/$TAG ($(find filer -type f | wc -l) filer)"

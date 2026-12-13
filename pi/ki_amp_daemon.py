@@ -5365,7 +5365,12 @@ def start_update():
         tag = "" if _beta() else _latest_release()
     except Exception:
         tag = ""
-    target = (f"T={shlex.quote(tag)}; if git -c safe.directory='*' merge-base --is-ancestor \"$T\" HEAD 2>/dev/null; then echo \"== Har allerede $T\"; "
+    # Utgivelsen kan komme fra skjold-repoet (eller reserven pult-forsterker), men koden hentes med git fra kildetreets
+    # remote (pult-forsterker til overgangen er ferdig). Finnes ikke taggen der ennå, brukes den nyeste taggen som finnes.
+    target = (f"T={shlex.quote(tag)}; if ! git -c safe.directory='*' rev-parse -q --verify \"refs/tags/$T\" >/dev/null; then "
+              "N=$(git -c safe.directory='*' tag -l 'skjold-v*' --sort=-v:refname | head -n1); echo \"== $T finnes ikke i kildetreet – bruker ${N:-ingen}\"; T=\"$N\"; fi; "
+              "if [ -z \"$T\" ]; then echo '== Fant ingen utgivelse i kildetreet'; "
+              "elif git -c safe.directory='*' merge-base --is-ancestor \"$T\" HEAD 2>/dev/null; then echo \"== Har allerede $T\"; "
               f"else B=$(git -c safe.directory='*' rev-parse --abbrev-ref HEAD); [ \"$B\" = HEAD ] && B=main; git -c safe.directory='*' checkout -q -B \"$B\" \"$T\"; fi"
               if tag else "git -c safe.directory='*' pull --ff-only")
     # Oppdateringen kjører som root, mens kildetreet ofte eies av brukeren (git: «dubious ownership»). Godta det for
@@ -5849,7 +5854,7 @@ def fetch_lyrics(artist, title, duration=0):
         q["duration"] = int(round(duration))
     url = "https://lrclib.net/api/get?" + urllib.parse.urlencode(q)
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Skjold/2.0 (https://github.com/SebastianKristo/pult-forsterker)"})
+        req = urllib.request.Request(url, headers={"User-Agent": "Skjold/2.0 (https://github.com/SebastianKristo/skjold)"})
         with urllib.request.urlopen(req, timeout=8) as r:
             res = lyrics_from_lrclib(json.loads(r.read()))
     except urllib.error.HTTPError as e:
