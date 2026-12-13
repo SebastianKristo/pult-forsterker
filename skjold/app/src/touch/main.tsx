@@ -21,6 +21,9 @@ import { AlleInnstillinger } from './innstillinger';
 import { YubalBoks } from '../components/yubalboks';
 import { ybAktiv, ybAlle, ybLastNedAlbum, ybNed, ybNyttSok, ybTekst, yubalPa } from '../lib/yubal';
 import { PopulaertSeksjon } from '../components/populaert';
+import { MusikkBla, muTilbake, muVis } from '../components/musikkbla';
+import { MUSIKK_LOGO, muKoblet, muOmslag, muSok, somSang, spillMusikk } from '../lib/musikk';
+import { MusikkKnapper, MusikkKobleTil, musikkHint, muKobleOpen } from './musikk';
 const ybNorm = (t: string) => t.toLowerCase().replace(/\s*[([].*?[)\]]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 import { hjulMål, Keyboard, MONO, Sheet, Slider, TekstFelt, useLongPress, useTekst, Wheel } from './ui';
 
@@ -536,7 +539,7 @@ function artOf(s: Status | null, base = ''): string {
 }
 function srcName(s: Status | null): string {
   if (!s) return '';
-  if (s.radio_now?.genre === 'Navidrome') return 'NAVIDROME';
+  if (s.radio_now?.genre === 'Navidrome' || s.radio_now?.genre === 'Skjold Musikk') return s.radio_now.genre.toUpperCase();
   return String(s.source_label || INPUT_LABEL[s.input as InputId] || s.input || '').toUpperCase();
 }
 function npLine(s: Status | null): string {
@@ -550,7 +553,10 @@ const role = () => settings.value.tRole ?? 0;   // 0 begge, 1 bare spiller, 2 ba
 const IC: Record<Scr, string> = { smart: 'M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z', alarm: 'M12 21a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM12 9v4l2.5 2.5M5 3 2 6M19 3l3 3', now: 'M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM21 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z', home: 'M3 11l9-7 9 7M5 10v10h5v-6h4v6h5V10', lib: 'M4 4h4v16H4zM10 4h4v16h-4zM16 5l4 1-3 14-4-1z', rooms: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z', set: 'M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0M16 4v4M10 10v4M18 16v4' };
 type Src = [string, string, string, string, () => void];
 const recv = (id: InputId) => () => { void act(() => api.input(id), { input: id }); scr.value = 'now'; };
+/** Skjold Musikk-fanen i Bibliotek (egen indeks, så de andre fanene beholder sine). */
+const MU = 9;
 const SRC: Src[] = [
+  ['Skjold Musikk', 'Bibliotek og podkaster', '', '#d9a441', () => { lib.value = MU; scr.value = 'lib'; }],
   ['YouTube Music', 'Miks og spillelister', 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM10 8.5v7l6-3.5z', '#c4302b', () => { lib.value = 0; scr.value = 'lib'; }],
   ['Navidrome', 'Ditt bibliotek', 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z', '#1e5aa8', () => { lib.value = 1; scr.value = 'lib'; }],
   ['Radio', 'Norge og verden', 'M4 9h16v11H4zM8 9l9-5M8 14.5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 0 0-3 0M14 13h3M14 16h3', '#8a3b12', () => { lib.value = 2; scr.value = 'lib'; }],
@@ -897,10 +903,11 @@ function Home() {
           </button>); })}
       </div>}
       <span style={`font-family:${MONO};font-size:10.5px;letter-spacing:.14em;color:#8b8b86`}>KILDER</span>
-      <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));grid-auto-rows:minmax(0,1fr);gap:10px;flex:1;min-height:0">
+      <div style={`display:grid;grid-template-columns:repeat(${Math.ceil(SRC.length / 2)},minmax(0,1fr));grid-auto-rows:minmax(0,1fr);gap:10px;flex:1;min-height:0`}>
         {SRC.map(([n, sub, d, tile, pick]) => (
           <button key={n} onClick={pick} style="border-radius:14px;border:1px solid #242426;background:#141415;display:flex;flex-direction:column;align-items:flex-start;justify-content:space-between;gap:6px;padding:12px 13px 11px;box-sizing:border-box;text-align:left;min-width:0;min-height:0">
-            <div style={`width:34px;height:34px;flex-shrink:0;border-radius:10px;background:${tile};display:flex;align-items:center;justify-content:center;color:#f2f2ee`}><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d={d} /></svg></div>
+            {d ? <div style={`width:34px;height:34px;flex-shrink:0;border-radius:10px;background:${tile};display:flex;align-items:center;justify-content:center;color:#f2f2ee`}><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d={d} /></svg></div>
+              : <img src={MUSIKK_LOGO} alt="" width={34} height={34} style="flex-shrink:0;border-radius:10px" />}
             <span style="display:flex;flex-direction:column;gap:2px;min-width:0;width:100%"><span style="font-size:14px;font-weight:600;color:#f2f2ee;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{n}</span><span style="font-size:11px;line-height:1.3;color:#8b8b86;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{sub}</span></span>
           </button>
         ))}
@@ -978,7 +985,8 @@ function Library() {
   const [pf, setPf] = useState<PodShow[] | null>(null), [pn, setPn] = useState<PodEpisode[]>([]);
   const st = status.value;
   const TABS = ['YouTube Music', 'Navidrome', 'Radio', ...(sw.length ? ['SUB/WAVE'] : []), 'Podkaster'];
-  const tab = TABS[lib.value] ?? 'Radio';
+  const tab = lib.value === MU ? 'Skjold Musikk' : TABS[lib.value] ?? 'Radio';
+  const FANER: [string, number][] = [['Skjold Musikk', MU], ...TABS.map((n, i): [string, number] => [n, i])];
   useEffect(() => { if (tab !== 'Podkaster') return; api.podFavs().then((r) => setPf(r.items.slice().reverse())).catch(() => setPf([])); api.podNew().then((r) => setPn(r.items)).catch(() => setPn([])); }, [tab]);
   let kicker = '', items: Card[] = [];
   if (lib.value === 0) {
@@ -1003,11 +1011,12 @@ function Library() {
   return (
     <section class="inn" style="flex:1;display:flex;flex-direction:column;gap:12px;padding:14px 22px 0;min-height:0">
       <div style="display:flex;gap:8px;align-items:center">
-        {TABS.map((n, i) => { const on = lib.value === i; return <button key={n} onClick={() => { lib.value = i; }} style={`height:44px;padding:0 16px;border-radius:22px;border:1px solid ${on ? '#f2f2ee' : '#2e2e30'};background:${on ? '#f2f2ee' : '#161617'};color:${on ? '#0b0b0c' : '#f2f2ee'};font-size:13px;font-weight:600;white-space:nowrap`}>{n}</button>; })}
+        {FANER.map(([n, i]) => { const on = lib.value === i; return <button key={n} onClick={() => { if (on && i === MU) muTilbake(); lib.value = i; }} style={`height:44px;padding:0 16px;border-radius:22px;border:1px solid ${on ? '#f2f2ee' : '#2e2e30'};background:${on ? '#f2f2ee' : '#161617'};color:${on ? '#0b0b0c' : '#f2f2ee'};font-size:13px;font-weight:600;white-space:nowrap`}>{n}</button>; })}
         <div style="flex:1" />
-        <button onClick={() => { searchOpen.value = true; }} aria-label="Søk" style="height:44px;width:190px;border-radius:22px;border:1px solid #2e2e30;background:#141415;display:flex;align-items:center;gap:8px;padding:0 16px;box-sizing:border-box;color:#8b8b86;font-size:13px;text-align:left"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>Søk</button>
+        <button onClick={() => { searchOpen.value = true; }} aria-label="Søk" style="height:44px;width:auto;flex-shrink:0;border-radius:22px;border:1px solid #2e2e30;background:#141415;display:flex;align-items:center;gap:8px;padding:0 16px;box-sizing:border-box;color:#8b8b86;font-size:13px;text-align:left"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>Søk</button>
       </div>
-      {tab === 'Podkaster' && podTouch.value ? <PodEpisodes s={podTouch.value} /> : <>
+      {tab === 'Skjold Musikk' ? <MusikkBla sok={() => { searchOpen.value = true; }} spilt={() => { scr.value = 'now'; }} kobleTil={() => { muKobleOpen.value = true; }} />
+      : tab === 'Podkaster' && podTouch.value ? <PodEpisodes s={podTouch.value} /> : <>
       {!(lib.value === 1 && ndOk) && <span style={`font-family:${MONO};font-size:10.5px;letter-spacing:.14em;color:#8b8b86`}>{kicker}</span>}
       <div style="flex:1;min-height:0;overflow-y:auto;scrollbar-width:none;touch-action:pan-y;display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:16px 14px;align-content:start;padding-bottom:14px">
         {lib.value === 1 && ndOk && <>
@@ -1161,6 +1170,7 @@ function Setup() {
     ['Lysstyrke', 'Skjermen når den er i bruk', stepper((S.tBright ?? 100) + ' %', () => setSetting('tBright', Math.max(20, (S.tBright ?? 100) - 20)), () => setSetting('tBright', Math.min(100, (S.tBright ?? 100) + 20)))],
     ['Dimme skjermen', 'Etter siste trykk', seg(['30 s', '1 min', '5 min'], Math.max(0, (S.tStandby ?? 1) - 1), (i) => setSetting('tStandby', i + 1))],
     ...(lasVal.value ? [['Dørlås', lasVal.value.valgt === '-' ? 'Av – «Lås opp» vises ikke når det ringer på' : lasVal.value.bruker ? 'Vises når det ringer på' + (lasVal.value.valgt ? '' : ' (valgt automatisk)') : lasVal.value.error || ((lasVal.value.locks ?? []).length ? 'Velg låsen som skal låses opp fra Touch' : 'Fant ingen lås i Home Assistant'), stepper(lasNavn(), () => byttLas(-1), () => byttLas(1), 130)] as [string, string, preact.ComponentChildren]] : []),
+    ['Skjold Musikk', musikkHint(), <MusikkKnapper />],
     ['Wi-Fi', wifiNow.value ? 'Koblet til «' + wifiNow.value + '»' : 'Velg nett her, med mobilen (QR) eller over Bluetooth', one('Koble til nytt', () => { wifiOpen.value = true; })],
     ['Skjermsparer', 'Vises når skjermen hviler: ' + (TOUCH_IDLE[S.tIdle ?? 0] ?? '').toLowerCase(), <div style={SEGBOX}>
       <button onClick={() => { saverOpen.value = true; }} style="height:34px;padding:0 14px;border-radius:9px;border:none;background:#2a2a2c;color:#f2f2ee;font-size:12px;font-weight:600;white-space:nowrap">Velg</button>
@@ -1459,7 +1469,8 @@ function Search() {
   const [hits, setHits] = useState<Hit[] | null>(null), [err, setErr] = useState(''), [sendt, setSendt] = useState(''), [igjen, setIgjen] = useState(0);
   // Søkekilde: fanen du kom fra (SUB/WAVE har ikke søk, så da søkes det i YouTube Music). 3 = podkaster.
   const podIdx = 3 + (swT.value.length ? 1 : 0);
-  const [src, setSrc] = useState(sokHusk.fraSok && sokHusk.src >= 0 ? sokHusk.src : lib.value <= 2 ? lib.value : lib.value === podIdx ? 3 : 0);
+  // 4 = Skjold Musikk (fra Skjold Musikk-fanen, ellers først når Musikk er koblet til og YouTube Music ikke er valgt)
+  const [src, setSrc] = useState(sokHusk.fraSok && sokHusk.src >= 0 ? sokHusk.src : lib.value === MU ? 4 : lib.value <= 2 ? lib.value : lib.value === podIdx ? 3 : 0);
   useEffect(() => { sokHusk.fraSok = false; }, []);
   const seq = useRef(0);
   const go = (it: () => void) => () => { it(); searchOpen.value = false; scr.value = 'now'; };
@@ -1470,11 +1481,19 @@ function Search() {
     const id = window.setTimeout(async () => {
       try {
         let l: Hit[];
-        if (src === 3) { const r = await api.podSearch(t); l = r.shows.slice(0, 30).map((x, i) => ({ key: x.id, t: x.title, s: x.author || 'Podkast', art: artBg(x.title, x.image, i), play: () => { sokHusk.q = t; sokHusk.src = 3; podFraSok = true; podTouch.value = x; lib.value = podIdx; window.setTimeout(() => { scr.value = 'lib'; }, 0); } })); }
+        if (src === 4) {
+          // Skjold Musikk: artister og album åpnes i Skjold Musikk-fanen, sanger spilles (med resten av treffene som kø)
+          const r = await muSok(t), sl = r.sanger.map(somSang);
+          const tilFanen = () => { lib.value = MU; window.setTimeout(() => { scr.value = 'lib'; }, 0); };
+          l = [...r.artister.slice(0, 4).map((a) => ({ key: 'ar' + a.id, t: a.name, s: 'Artist', art: artBg(a.name, muOmslag(a.coverId, 120)), play: () => { muVis.value = { k: 'artist', id: a.id, navn: a.name, ...(a.coverId ? { cover: a.coverId } : {}), under: 'Artist' }; tilFanen(); } })),
+            ...r.album.slice(0, 6).map((a) => ({ key: 'al' + a.id, t: a.title, s: 'Album · ' + a.artist, art: artBg(a.title, muOmslag(a.coverId, 120)), play: () => { muVis.value = { k: 'album', id: a.id, navn: a.title, ...(a.coverId ? { cover: a.coverId } : {}), under: a.artist }; tilFanen(); } })),
+            ...r.sanger.slice(0, 30).map((x, i) => ({ key: x.id + i, t: x.title, s: [x.artist, x.album].filter(Boolean).join(' · '), art: artBg(x.title, muOmslag(x.coverId, 120)), play: () => { void spillMusikk(sl, i); } }))];
+        }
+        else if (src === 3) { const r = await api.podSearch(t); l = r.shows.slice(0, 30).map((x, i) => ({ key: x.id, t: x.title, s: x.author || 'Podkast', art: artBg(x.title, x.image, i), play: () => { sokHusk.q = t; sokHusk.src = 3; podFraSok = true; podTouch.value = x; lib.value = podIdx; window.setTimeout(() => { scr.value = 'lib'; }, 0); } })); }
         else if (src === 2) { const r = await api.radioSearch(t); l = [...(r.norway ?? []), ...(r.world ?? [])].slice(0, 30).map((st, i) => ({ key: st.url + i, t: st.name, s: st.genre || st.country || 'Radio', art: artBg(st.name, st.image, i), play: () => playStation(st) })); }
         else { const r = src === 0 ? await ytmSearch(t) : await ndSearch(t); l = r.slice(0, 30).map((x, i) => ({ key: x.id + i, t: x.title, s: [x.artist, x.album].filter(Boolean).join(' · '), art: artBg(x.title, ndCover(x.coverArt, 120)), play: () => playNd(r, i, src === 0 ? 'ytm' : 'nd') })); }
         if (n === seq.current) { setHits(l); setErr(''); }
-      } catch (e) { if (n === seq.current) { setHits([]); setErr(src === 0 ? await ytmWhy(e) : src === 1 && !ndConfigured() ? 'Navidrome er ikke koblet til. Logg inn i appen.' : 'Søket svarte ikke'); } }
+      } catch (e) { if (n === seq.current) { setHits([]); setErr(src === 0 ? await ytmWhy(e) : src === 1 && !ndConfigured() ? 'Navidrome er ikke koblet til. Logg inn i appen.' : src === 4 ? (muKoblet() ? (e instanceof Error ? e.message : 'Søket svarte ikke') : 'Skjold Musikk er ikke koblet til. Koble til under Innstillinger.') : 'Søket svarte ikke'); } }
       finally { if (n === seq.current) setBusy(false); }
     }, 500);
     return () => clearTimeout(id);
@@ -1484,17 +1503,19 @@ function Search() {
   const yb = yubalPa() && src === 1 && ndConfigured(), tom = hits !== null && !hits.length && !busy && q.trim().length >= 2;
   const ned = ybNed.value, nedHer = !!ned && ned.q === q.trim() && src === 1;
   useEffect(() => { if (nedHer && ned?.status === 'completed') { const t = [2500, 8000, 20000].map((ms) => window.setTimeout(() => setIgjen((x) => x + 1), ms)); return () => t.forEach(clearTimeout); } return undefined; }, [nedHer, ned?.status]);   // Navidrome skanner: søk igjen noen ganger
-  const NAMES = ['YouTube Music', 'Navidrome', 'Radio', 'Podkaster'];
+  const NAMES = ['YouTube Music', 'Navidrome', 'Radio', 'Podkaster', 'Skjold Musikk'];
+  const TOM = ['Søk i YouTube Music', 'Søk i Navidrome', 'Søk etter radiokanaler', 'Søk etter podkaster', 'Søk i Skjold Musikk'];
+  const REKKE = [4, 0, 1, 2, 3];   // Skjold Musikk først
   return (
     <div class="inn" style="position:absolute;inset:52px 0 0 0;z-index:6;background:#0b0b0c;display:flex;flex-direction:column">
       <div style="display:flex;align-items:center;gap:8px;padding:8px 10px 8px 6px;flex-shrink:0">
         <button onClick={() => { searchOpen.value = false; }} aria-label="Tilbake" style="width:44px;height:44px;border:none;background:none;color:#c9c9c4;display:flex;align-items:center;justify-content:center;padding:0;flex-shrink:0"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7" /></svg></button>
         <button class="flat" onClick={() => setKb(true)} aria-label="Søkefelt" style="flex:1;min-width:0;height:44px;border-radius:22px;border:1px solid #2e2e30;background:#141415;display:flex;align-items:center;gap:8px;padding:0 16px;text-align:left;font-size:15px">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#8b8b86" stroke-width="2" stroke-linecap="round" style="flex-shrink:0"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
-          {kb ? <TekstFelt t={qt} size={15} tom={['Søk i YouTube Music', 'Søk i Navidrome', 'Søk etter radiokanaler', 'Søk etter podkaster'][src] ?? 'Søk'} />
-            : <span style={`white-space:pre;overflow:hidden;text-overflow:ellipsis;color:${q ? '#f2f2ee' : '#6b6b67'}`}>{q || (['Søk i YouTube Music', 'Søk i Navidrome', 'Søk etter radiokanaler', 'Søk etter podkaster'][src] ?? 'Søk')}</span>}
+          {kb ? <TekstFelt t={qt} size={15} tom={TOM[src] ?? 'Søk'} />
+            : <span style={`white-space:pre;overflow:hidden;text-overflow:ellipsis;color:${q ? '#f2f2ee' : '#6b6b67'}`}>{q || (TOM[src] ?? 'Søk')}</span>}
         </button>
-        {NAMES.map((n, i) => <button key={n} onClick={() => setSrc(i)} style={`height:44px;padding:0 12px;border-radius:22px;border:1px solid ${src === i ? '#f2f2ee' : '#2e2e30'};background:${src === i ? '#f2f2ee' : '#161617'};color:${src === i ? '#0b0b0c' : '#c9c9c4'};font-size:12px;font-weight:600;white-space:nowrap;flex-shrink:0`}>{n.replace('YouTube Music', 'YouTube')}</button>)}
+        {REKKE.map((i) => { const n = NAMES[i]!; return <button key={n} onClick={() => setSrc(i)} style={`height:44px;padding:0 12px;border-radius:22px;border:1px solid ${src === i ? '#f2f2ee' : '#2e2e30'};background:${src === i ? '#f2f2ee' : '#161617'};color:${src === i ? '#0b0b0c' : '#c9c9c4'};font-size:12px;font-weight:600;white-space:nowrap;flex-shrink:0`}>{n.replace('YouTube Music', 'YouTube').replace('Skjold Musikk', 'Musikk')}</button>; })}
       </div>
       <div class="rull" onPointerDown={() => { if (hits?.length) setKb(false); }} style="flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:2px;padding:0 10px 8px;touch-action:pan-y">
         {hits === null && !busy && <span style="padding:14px 10px;font-size:13.5px;color:#6b6b67">Skriv minst to bokstaver.</span>}
@@ -2591,6 +2612,7 @@ function App() {
         {wakeOpen.value && cur === 'alarm' && <WakeMenu />}
         {timerOpen.value && cur === 'alarm' && <TimerSheet />}
         {searchOpen.value && cur === 'lib' && <Search />}
+        {muKobleOpen.value && <MusikkKobleTil />}
         {queueOpen.value && cur === 'now' && <QueueSheet />}
         {lyricsOpen.value && cur === 'now' && <LyricsSheet />}
         {!!artistSide.value && cur === 'now' && <ArtistSide />}

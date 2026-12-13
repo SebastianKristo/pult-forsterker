@@ -241,7 +241,7 @@ export const api = {
   /** Skjold Musikk (pi/skjold_musikk.py): status uten tokens. Finnes via Skjold Cloud eller innloggingen appen ga enheten. */
   musikk: () => req<MusikkStatus>('/api/musikk', undefined, undefined, 15000),
   musikkSett: (b: { url: string; token: string; fra?: string } | { glem: true } | { hei: true }) => post<MusikkStatus>('/api/musikk', b),
-  podPlay: (e: { id?: string; url: string; title?: string; show?: string; image?: string; duration?: number; pid?: string; restart?: boolean; player?: string }) => post<{ ok: boolean; resume: number }>('/api/pod/play', e),
+  podPlay: (e: { id?: string; url: string; title?: string; show?: string; image?: string; duration?: number; pid?: string; restart?: boolean; start?: number; player?: string }) => post<{ ok: boolean; resume: number }>('/api/pod/play', e),
   setHomekit: (b: { enabled?: boolean; reset?: boolean }) => post<HomeKitInfo>('/api/homekit', b),
   sky: () => req<SkyStatus>('/api/sky'),
   cloudStatus: () => req<{ enabled: boolean; sist_synk: number }>('/api/cloud'),
