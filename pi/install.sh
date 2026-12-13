@@ -60,8 +60,10 @@ if [ "$BOARD_SEL" = node ]; then
   sudo apt-get -y install --no-install-recommends python3-smbus2 i2c-tools >/dev/null || true
   LINES='enable_uart=0'
 elif [ "$TOUCH" = 1 ]; then
-  # Skjold Touch: PCM5122 (I²S + I²C), ingen innebygd lyd, ingen USB-gadget/SPI. Skjermen (DSI) finner Pi OS selv.
-  sudo sed -i 's/^dtparam=audio=on/#dtparam=audio=on/; s/^dtoverlay=hifiberry-dac$/#dtoverlay=hifiberry-dac/' "$CFG"
+  # Skjold Touch: PCM5122 (I²S + I²C) og Pi-ens 3,5 mm, ingen USB-gadget/SPI. Skjermen (DSI) finner Pi OS selv.
+  # Pi-ens 3,5 mm står på også: «Lydutgang» på Touch kan velge den, og Auto bruker den når DAC-kortet mangler
+  sudo sed -i 's/^#dtparam=audio=on/dtparam=audio=on/; s/^dtoverlay=hifiberry-dac$/#dtoverlay=hifiberry-dac/' "$CFG"
+  grep -qxF 'dtparam=audio=on' "$CFG" || echo 'dtparam=audio=on' | sudo tee -a "$CFG"
   sudo sed -i -E '/^dtparam=spi=on$/d; /^dtoverlay=spi0-1cs/d' "$CFG"
   grep -qE '^display_auto_detect=1' "$CFG" || echo 'display_auto_detect=1' | sudo tee -a "$CFG"
   grep -qE '^dtoverlay=vc4-kms-v3d' "$CFG" || echo 'dtoverlay=vc4-kms-v3d' | sudo tee -a "$CFG"

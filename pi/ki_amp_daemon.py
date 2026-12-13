@@ -911,11 +911,28 @@ def alsa_card_exists(dev, path="/proc/asound/cards"):
     return m.group(1) in ids
 
 
+def touch_output():
+    """Skjold Touch: «Lydutgang» (settings.tOut) 0 = DAC-kortet, 1 = Pi-ens 3,5 mm, 2 = Auto.
+    Auto bruker DAC-kortet når det finnes, ellers Pi-ens 3,5 mm (Touch uten DAC-kort, høyttaler i Pi-en)."""
+    try:
+        v = int((state.get("settings") or {}).get("tOut", 2))
+    except (TypeError, ValueError):
+        v = 2
+    jack = ("plughw:Headphones", "S16LE")
+    if v == 1:
+        return jack if alsa_card_exists(jack[0]) else None
+    if v == 2 and not alsa_card_exists(DSP_PLAYBACK) and alsa_card_exists(jack[0]):
+        return jack
+    return None
+
+
 def node_output():
     """(enhet, format) for valgt utgang på Node/Core, eller None = det installasjonen satte (KI_AMP_DSP_PLAYBACK).
     Bare når brukeren faktisk har valgt utgang i appen; USB uten lydkort tilkoblet faller tilbake til standard."""
     if BOARD != "node":
         return None
+    if os.environ.get("KI_AMP_PRODUCT", "").strip() == "touch":
+        return touch_output()
     cur = (state.get("settings") or {}).get("out")
     try:
         o = int(cur)
@@ -1517,7 +1534,7 @@ SETTINGS_DEF = {"out": 3, "bass": 0, "treb": 0, "bal": 0, "vstart": 0, "vmax": 0
                 "eq": {k: {"preset": p, "eq": e, "loud": k != "hp"} for k, p, e in (("air", 0, [0, 0, 0, 0, 0]), ("bt", 1, [5, 2, 0, 0, 1]), ("radio", 2, [-2, -1, 2, 3, 1]),
                                                                                      ("aux", 0, [0, 0, 0, 0, 0]), ("usb", 0, [0, 0, 0, 0, 0]), ("hp", 3, [2, 1, 0, -2, -3]))}}
 VMAX = [100, 90, 80, 70]; VSTART = [None, 20, 30, 40]; LANG_PROFILE = {0: "no", 1: "en"}
-SETTINGS_APPLIED = {"out", "eq", "dblPower", "nightLight", "hpOwn", "hpDev", "spkTrim", "led", "ledLevel", "ledMode", "name", "nameCustom", "voice", "lang", "vmax", "vstart", "nUsb1", "nUsb2", "wake", "bright", "dim", "off", "clock", "clockStyle"}   # bright/dim/off/clock*: Skjold OS   # resten lagres og vises, men styrer ingenting ennå
+SETTINGS_APPLIED = {"out", "tOut", "eq", "dblPower", "nightLight", "hpOwn", "hpDev", "spkTrim", "led", "ledLevel", "ledMode", "name", "nameCustom", "voice", "lang", "vmax", "vstart", "nUsb1", "nUsb2", "wake", "bright", "dim", "off", "clock", "clockStyle"}   # bright/dim/off/clock*: Skjold OS   # resten lagres og vises, men styrer ingenting ennå
 
 
 def settings():
@@ -1540,7 +1557,7 @@ def apply_settings(changed_keys=()):
     env_names = _usbsw_n + ["PC 1", "PC 2"][len(_usbsw_n):]   # KI_AMP_USBSW_NAMES er standard til brukeren setter navn i appen
     USBSW_NAMES = [str(s_["nUsb1"] if s_["nUsb1"] != SETTINGS_DEF["nUsb1"] else env_names[0])[:16],
                    str(s_["nUsb2"] if s_["nUsb2"] != SETTINGS_DEF["nUsb2"] else env_names[1])[:16]]
-    if "eq" in changed_keys or "out" in changed_keys or ("hpDev" in changed_keys and S1F and state.get("headphones")):
+    if "eq" in changed_keys or "out" in changed_keys or "tOut" in changed_keys or ("hpDev" in changed_keys and S1F and state.get("headphones")):
         dsp.update()   # out: ny lydutgang (Node/Core) · hpDev: hodetelefonene flyttet til den andre UCA202-en
     if "voice" in changed_keys: state["voice"] = bool(s_["voice"])
     if "lang" in changed_keys and LANG_PROFILE.get(int(s_["lang"]) if str(s_["lang"]).isdigit() else -1):
