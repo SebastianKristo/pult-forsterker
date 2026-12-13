@@ -34,6 +34,21 @@ KI_AMP_BOARD=touch bash pi/install.sh && sudo reboot
 - `pi/install_touch.sh` setter opp kiosken: cage + Chromium på `http://127.0.0.1:8765/touch.html`, med ekte touch
   via libinput og uten musepeker.
 
+## Oppstartsskjermen
+
+Fra strømmen kommer på viser skjermen Skjold-logoen i stedet for tekst fra Linux (`pi/install_splash.sh`, Plymouth):
+en gylden glød på svart, stolpene vokser ned én etter én og midtstolpen lyser gull sist. Under står «SKJOLD» og
+enhetsnavnet, og nederst puster tre prikker til kiosken er klar. Ved omstart og avslutning står det «Starter på nytt …»
+eller «Slår av …» under logoen.
+
+- Kiosken slipper oppstartsskjermen selv (`plymouth quit --retain-splash`) først når daemonen svarer, og `touch.html`
+  viser samme logo og glød fra første bilde og toner over til appen. Kjernen skriver til tty3, ikke til skjermen.
+- Bildene lages med `python3 pi/touch/lag_oppstart.py` (Sora og IBM Plex Mono fra `skjold/app`) og ligger i
+  `pi/touch/oppstart/`. Animasjonen er `pi/touch/skjold.script`. På enheten skaleres bildene til panelet og dreies
+  med `KI_SPLASH_ROTATE` (ellers `SKJOLD_UI_ROTATE`), og navnet tegnes (`pi/skjold_splash.py tema`).
+- `KI_SPLASH=0` i `/etc/ki-amp.env` (eller `KI_TOUCH_SPLASH=0` ved installasjon) gir Raspberry Pi sin vanlige oppstart.
+  `KI_SPLASH_NAVN=0` gir logoen uten navn.
+
 ## Sjekk på enheten
 
 Disse innstillingene er ikke gjettet. De ligger som valg i installasjonen:
@@ -208,7 +223,7 @@ Ferdig:
 Ikke prøvd på ekte maskinvare ennå (alt er testet mot en simulert Home Assistant på PC):
 - Bakgrunnslys på akkurat denne skjermen (`/sys/class/backlight`).
 - ReSpeaker Lite sine ALSA-navn, og at wyoming-satellite installerer rent på Pi OS.
-- Oppstartslogoen (Plymouth) sammen med kiosken.
+- Den animerte oppstartsskjermen (Plymouth) og overgangen til kiosken uten svart blink.
 
 Ikke laget ennå:
 - Scener (Flows) fra Homey.
