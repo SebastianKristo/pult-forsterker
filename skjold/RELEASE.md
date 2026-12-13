@@ -13,6 +13,14 @@ eller en Mac for å lage filene – bare for å *signere* dem (se del 4).
 Enhetsutgivelsen er alltid «latest» (nettsiden og web-UI leser den). App- og Flasher-utgivelsene markeres ikke som latest.
 De gamle web-app-filene (`skjold-app-<tag>.apk` / `-usignert.ipa`, Capacitor) bygges ikke lenger.
 
+**Speiling til samle-repoet (overgangen):** når utgivelsen er laget her, lager `speil-utgivelse.yml` den samme utgivelsen
+(samme tagg, navn, tekst, beta-merke og filer) i `SebastianKristo/skjold`. Der merkes den aldri som «latest». Enhetene
+(`pi/skjold_programs.py`, `pi/install_webapp.sh`), Flasher og appene ser etter utgivelser i skjold først og bruker
+pult-forsterker som reserve; høyeste versjon vinner. Koden enhetene oppdaterer seg med (git), kommer fortsatt herfra.
+Speilingen krever hemmeligheten `SKJOLD_REPO_TOKEN` (fine-grained token med «Contents: Read and write» på
+`SebastianKristo/skjold`); uten den hoppes den over med en advarsel. En eldre utgivelse, eller en du har lagt filer til
+for hånd, speiles med Actions → «Speil utgivelse til skjold» → Run workflow (taggen).
+
 ## 1. Lag en release
 
 1. Sørg for at `main` er pushet og grønn.

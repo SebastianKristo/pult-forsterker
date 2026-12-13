@@ -271,3 +271,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run nettside.yml --ref main -R "${{ github.repository }}"
+
+  # Samme utgivelse i samle-repoet SebastianKristo/skjold (krever SKJOLD_REPO_TOKEN; uten den hoppes det over)
+  speil:
+    name: Speil til skjold
+    needs: [release]
+    if: always() && needs.release.result == 'success'
+    uses: ./.github/workflows/speil-utgivelse.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets: inherit
