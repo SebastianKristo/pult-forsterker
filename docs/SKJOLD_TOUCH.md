@@ -105,6 +105,14 @@ Mister Touch nettet (eller er den ny), viser skjermen «Koble Touch til nettet»
 
 Wi-Fi kan også byttes senere under Oppsett → Wi-Fi → Koble til nytt.
 
+### Skjold Musikk
+
+Bibliotek → **Skjold Musikk** (også øverst under Kilder på Hjem): Hjem med forslag, spillelister, album, artister,
+likte sanger og podkaster, med omslag. Trykk på en sang for å spille fra den; «⋯» gir Spill neste og Legg i kø.
+Album og spillelister har Spill, Tilfeldig, Spill neste og Legg i kø. Søket (Musikk først) finner artister, album og
+sanger. Lyden spilles på denne enheten via Lyrion. Enheten finner Skjold Musikk selv (Skjold Cloud eller innloggingen
+fra Skjold-appen). Ellers: Oppsett → Skjold Musikk → Koble til (adresse, brukernavn og passord med skjermtastaturet).
+
 ### Smarthus
 
 Viser fliser fra Home Assistant: lys, brytere, porter, varme, sensorer og kamera, og opptil fire scener øverst.

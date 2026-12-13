@@ -8095,7 +8095,7 @@ SKY_PING_S = 20          # ping hvert 20. s (skyen kobler fra etter 45 s uten li
 SKY_STILLE_S = 60        # ingen melding fra skyen på så lenge ⇒ ny tilkobling
 SKY_MAX_BODY = 700_000   # Cloudflare tillater 1 MiB per WebSocket-melding; base64 gir +33 %
 # Svar med innlogginger (tokens) gis bare på hjemmenettet, aldri gjennom reléet
-SKY_BARE_LOKALT = {"/api/musikk/app", "/api/delt"}
+SKY_BARE_LOKALT = {"/api/musikk/app", "/api/delt", "/api/musikk/episode", "/api/musikk/logginn"}
 SKY_HOP = {"host", "connection", "content-length", "transfer-encoding", "keep-alive", "upgrade", "te", "trailer",
            "proxy-authorization", "proxy-connection"}
 
@@ -8614,6 +8614,107 @@ async def h_musikk_app(r):
     except _musikkmod.MusikkFeil as e:
         return web.json_response({"error": str(e)}, status=e.status if 400 <= e.status < 600 else 502)
     return web.json_response({**out, "enhet": effective_name()}, headers={"Cache-Control": "no-store"})
+
+
+# ---------- Skjold Musikk som musikktjeneste på skjermen (Skjold Touch og web-appen på enheten) ----------
+# Enheten er mellomledd: nettleseren spør her, enheten spør Musikk med innloggingen sin. Ingen tokens til nettleseren.
+def _musikk_feil(e):
+    st = getattr(e, "status", 502)
+    return web.json_response({"error": str(e)}, status=st if 400 <= st < 600 else 502)
+
+
+async def h_musikk_bib(r):
+    """GET /api/musikk/bib/<sti>?… → svaret fra Musikk (/api/<sti>): home, playlists, albums/<id>, artists/<id>, search,
+    favorites, podcasts, podcasts/feed|top|search."""
+    if musikk_link is None:
+        return web.json_response({"error": "skjold_musikk mangler"}, status=404)
+    sti = "/api/" + r.match_info.get("sti", "").strip("/")
+    try:
+        j = await asyncio.get_running_loop().run_in_executor(None, lambda: musikk_link.les(sti, r.query_string))
+    except _musikkmod.MusikkFeil as e:
+        return _musikk_feil(e)
+    return web.json_response(j, headers={"Cache-Control": "no-store"})
+
+
+async def h_musikk_omslag(r):
+    """GET /api/musikk/omslag?id=<cover-id eller bildeadresse>&s=300 → bildet (via Musikk, med innloggingen her)."""
+    if musikk_link is None:
+        return web.Response(status=404)
+    try:
+        s = int(r.query.get("s") or 300)
+    except ValueError:
+        s = 300
+    try:
+        typ, data = await asyncio.get_running_loop().run_in_executor(None, lambda: musikk_link.bilde(r.query.get("id", ""), s))
+    except _musikkmod.MusikkFeil as e:
+        return web.Response(status=e.status if 400 <= e.status < 600 else 502)
+    return web.Response(body=data, content_type=typ.split(";")[0], headers={"Cache-Control": "private, max-age=86400"})
+
+
+async def h_musikk_lyd(r):
+    """POST /api/musikk/lyd {tracks:[{id,title,artist}]} → {items:[{id, url, title, bilde?}]}: lydadressene Lyrion
+    spiller (lydtoken, bare lyd) og omslaget som full adresse til denne enheten (for «Spilles nå» i alle klientene)."""
+    if musikk_link is None:
+        return web.json_response({"error": "skjold_musikk mangler"}, status=404)
+    try:
+        b = await r.json()
+    except Exception:
+        b = {}
+    spor = (b or {}).get("tracks") if isinstance(b, dict) else None
+    if not isinstance(spor, list):
+        return web.json_response({"error": "forventer tracks"}, status=400)
+    try:
+        items = await asyncio.get_running_loop().run_in_executor(None, lambda: musikk_link.lyd(spor))
+    except _musikkmod.MusikkFeil as e:
+        return _musikk_feil(e)
+    try:
+        egen = f"http://{_local_ip()}:{PORT}"
+    except Exception:
+        egen = ""
+    cover = {str(t.get("id")): str(t.get("coverId") or "") for t in spor if isinstance(t, dict)}
+    for it in items:
+        c = cover.get(it["id"], "")
+        if c and egen:
+            it["bilde"] = f"{egen}/api/musikk/omslag?id={urllib.parse.quote(c, safe='')}&s=600"
+    return web.json_response({"items": items}, headers={"Cache-Control": "no-store"})
+
+
+async def h_musikk_episode(r):
+    """POST /api/musikk/episode {url} → {url}: lydadressen til en podkastepisode fra Musikk. Bare på hjemmenettet."""
+    if musikk_link is None:
+        return web.json_response({"error": "skjold_musikk mangler"}, status=404)
+    try:
+        b = await r.json()
+    except Exception:
+        b = {}
+    try:
+        u = await asyncio.get_running_loop().run_in_executor(None, lambda: musikk_link.episode(str((b or {}).get("url") or "") if isinstance(b, dict) else ""))
+    except _musikkmod.MusikkFeil as e:
+        return _musikk_feil(e)
+    return web.json_response({"url": u}, headers={"Cache-Control": "no-store"})
+
+
+async def h_musikk_logginn(r):
+    """POST /api/musikk/logginn {url, bruker, passord, kode?} → status, eller {tofaktor: true}. «Koble til Skjold Musikk»
+    på skjermen. Passordet lagres ikke; enheten husker bare innloggingen Musikk gir (og deler den som før)."""
+    if musikk_link is None:
+        return web.json_response({"error": "skjold_musikk mangler"}, status=404)
+    try:
+        b = await r.json()
+    except Exception:
+        b = {}
+    if not isinstance(b, dict):
+        return web.json_response({"error": "forventer et objekt"}, status=400)
+    loop = asyncio.get_running_loop()
+    try:
+        ut = await loop.run_in_executor(None, lambda: musikk_link.logg_inn(str(b.get("url") or ""), str(b.get("bruker") or ""),
+                                                                           str(b.get("passord") or ""), str(b.get("kode") or "")))
+    except _musikkmod.MusikkFeil as e:
+        return _musikk_feil(e)
+    if ut.get("tofaktor"):
+        return web.json_response({"tofaktor": True})
+    await loop.run_in_executor(None, musikk_link.hei)
+    return web.json_response({"available": True, **musikk_link.status()})
 
 
 async def h_rom(_r):
@@ -11145,7 +11246,7 @@ def main():
                     web.put("/api/presets/order", h_presets_order), web.post("/api/presets/order", h_presets_order),
                     web.delete("/api/presets/{n}", h_preset_delete), web.post("/api/presets/{n}/play", h_preset_play),
                     web.get("/api/radio/search", h_radio_search), web.get("/api/radio/browse", h_radio_browse), web.post("/api/radio/play", h_radio_play), web.post("/api/lyrion/play", h_lyrion_play), web.post("/api/lms/rpc", h_lms_rpc), web.get("/api/lms/img", h_lms_img), web.post("/api/menu", h_menu), web.post("/api/auto_input", h_auto_input), web.post("/api/mix", h_mix), web.post("/api/usbsw", h_usbsw), web.post("/api/headphones", h_headphones), web.post("/api/level", h_level), web.post("/api/hp_automute", h_hp_automute), web.post("/api/speaker_relay", h_speaker_relay),
-                    web.get("/api/settings", h_settings_get), web.post("/api/settings", h_settings_post), web.get("/api/s1f/pins", h_s1f_pins), web.post("/api/s1f/pins", h_s1f_pins), web.post("/api/s1f/pins/reset", h_s1f_pins_reset), web.get("/api/delt", h_delt), web.post("/api/delt", h_delt), web.get("/api/musikk", h_musikk), web.post("/api/musikk", h_musikk), web.post("/api/musikk/app", h_musikk_app),
+                    web.get("/api/settings", h_settings_get), web.post("/api/settings", h_settings_post), web.get("/api/s1f/pins", h_s1f_pins), web.post("/api/s1f/pins", h_s1f_pins), web.post("/api/s1f/pins/reset", h_s1f_pins_reset), web.get("/api/delt", h_delt), web.post("/api/delt", h_delt), web.get("/api/musikk", h_musikk), web.post("/api/musikk", h_musikk), web.post("/api/musikk/app", h_musikk_app), web.get("/api/musikk/bib/{sti:.+}", h_musikk_bib), web.get("/api/musikk/omslag", h_musikk_omslag), web.post("/api/musikk/lyd", h_musikk_lyd), web.post("/api/musikk/episode", h_musikk_episode), web.post("/api/musikk/logginn", h_musikk_logginn),
                     web.post("/api/spotify", h_spotify), web.get("/api/spotify", h_spotify_get), web.get("/api/plex", h_plex_get), web.post("/api/reboot", h_reboot),
                     web.get("/api/wifi", h_wifi_get), web.post("/api/wifi", h_wifi_post), web.post("/api/test", h_test),
                     web.get("/api/sky", h_sky_get), web.get("/api/rom", h_rom), web.post("/api/sky", h_sky_post)])

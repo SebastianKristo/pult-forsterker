@@ -11,6 +11,10 @@ Det enheten bruker Musikk til:
     sted. Egen innlogging (podmeEmail/podmePass) brukes bare som reserve.
   * Musikk får vite om enheten og Lyrion-serveren (POST /api/skjold/enhet), så du slipper oppsett der også.
   * Skjold-appen henter adressen og en innlogging herfra (POST /api/musikk/app) i stedet for å be deg logge inn.
+  * Musikktjenesten på skjermen (Skjold Touch og web-appen på enheten): enheten er mellomledd for biblioteket
+    (bib), omslagene (bilde) og lydadressene til Lyrion (lyd), så nettleseren aldri ser et token.
+    Tjenestetokenet fra Cloud gjelder bare enhetsoppsettet, så enheten ber Musikk om en vanlig innlogging til
+    biblioteket (POST /api/skjold/enhet/innlogging) og holder den i minnet.
 
 Tokens logges aldri, står aldri i en adresse og sendes bare i Authorization-headeren.
 """
@@ -18,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -26,6 +31,12 @@ import urllib.request
 
 HEI_INTERVALL_S = 600
 ADRESSE_TTL_S = 600
+MAKS_BILDE = 8_000_000
+# Det skjermen kan lese fra Musikk via enheten (bare GET). Alt annet avvises.
+BIB_STIER = re.compile(r"^/api/(home|albums|playlists|playlists/[^/?#]+|albums/[^/?#]+|artists/[^/?#]+|search|favorites|"
+                       r"podcasts|podcasts/feed|podcasts/top|podcasts/search)$")
+# Bilder fra nettet som Musikk skalerer og husker (som i Skjold-appen).
+IMG_VERTER = re.compile(r"(mzstatic\.com|googleusercontent\.com|ggpht\.com|ytimg\.com)$", re.I)
 
 
 class MusikkFeil(RuntimeError):
@@ -68,13 +79,27 @@ def _http(metode, url, headers=None, body=None, timeout=8.0):
         return 0, {}
 
 
+def _http_raa(url, headers=None, timeout=10.0):
+    """(status, innholdstype, bytes) for bilder. Feil i nettet gir (0, "", b"")."""
+    req = urllib.request.Request(url, headers=headers or {}, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.headers.get("Content-Type", ""), r.read(MAKS_BILDE)
+    except urllib.error.HTTPError as e:
+        return e.code, "", b""
+    except Exception:
+        return 0, "", b""
+
+
 class Musikk:
-    def __init__(self, fil: str, sky=None, info=None, http=None, clock=time.time, endret=None):
+    def __init__(self, fil: str, sky=None, info=None, http=None, clock=time.time, endret=None, http_raa=None):
         """fil: musikk.json (adresse og token). sky() → {url, id, noekkel} eller {} (enheten er ikke i et hjem).
         info() → {navn, base, lyrion} om denne enheten. http(metode, url, headers, body) → (status, json) (tester).
         endret() kalles når adressen/innloggingen endres her (så den deles med de andre enhetene)."""
         self.fil, self.sky, self.info = fil, sky or (lambda: {}), info or (lambda: {})
         self.http, self.clock, self.endret = http or _http, clock, endret or (lambda: None)
+        self.http_raa = http_raa or _http_raa
+        self._bibtoken = ""                              # innlogging til biblioteket fra Cloud-tokenet (bare i minnet)
         self.lock = threading.RLock()
         self._lagret = self._les()
         self._sky: dict = {"t": 0.0, "servere": []}     # svaret fra Skjold Cloud (med tokens), mellomlagret til de går ut
@@ -113,7 +138,7 @@ class Musikk:
             d = {"url": normaliser((data or {}).get("url")), "token": str((data or {}).get("token") or ""), "fra": "deling"}
             self._lagret = d if d["url"] and d["token"] else {"url": "", "token": "", "fra": ""}
             self._skriv(self._lagret)
-            self.siste = {}
+            self.siste, self._bibtoken = {}, ""
 
     def sett(self, url: str, token: str, fra: str = "app"):
         """POST /api/musikk {url, token}: fra Skjold-appen eller web-UI-et. Tom adresse glemmer innloggingen."""
@@ -125,7 +150,7 @@ class Musikk:
         with self.lock:
             self._lagret = {"url": url, "token": token, "fra": fra} if url else {"url": "", "token": "", "fra": ""}
             self._skriv(self._lagret)
-            self.siste, self._podme = {}, {}
+            self.siste, self._podme, self._bibtoken = {}, {}, ""
         self.endret()
 
     # ---------- Skjold Cloud ----------
@@ -249,6 +274,131 @@ class Musikk:
         if not j.get("token"):
             raise MusikkFeil("Skjold Musikk ga ingen innlogging")
         return {"url": normaliser(j.get("url")) or k["offentlig"], "lan": k["url"], "token": str(j["token"]), "kilde": "skjold-cloud", "navn": k.get("navn") or ""}
+
+    # ---------- musikktjenesten på skjermen (biblioteket, omslag, lyd) ----------
+    def logg_inn(self, url: str, bruker: str, passord: str, kode: str = "") -> dict:
+        """«Koble til Skjold Musikk» på enheten: adresse og innlogging. Gir {tofaktor: True} når koden trengs."""
+        url = normaliser(url)
+        if not url or not url.lower().startswith(("http://", "https://")):
+            raise MusikkFeil("Skriv inn adressen til Skjold Musikk", 400)
+        if not passord:
+            raise MusikkFeil("Skriv inn passordet", 400)
+        body = {"password": passord, "device": "Skjold-enhet " + str((self.info() or {}).get("navn") or "")[:30]}
+        if str(bruker or "").strip():
+            body["username"] = str(bruker).strip()
+        if str(kode or "").strip():
+            body["code"] = str(kode).strip()
+        st, j = self.http("POST", url + "/api/auth/login", {}, body)
+        if st == 0:
+            raise MusikkFeil(f"Fikk ikke kontakt med {url}. Sjekk adressen og at Skjold Musikk kjører.")
+        if st >= 300:
+            raise MusikkFeil((j or {}).get("error") or f"Innloggingen feilet ({st})", 401 if st in (400, 401, 403) else 502)
+        if (j or {}).get("twoFactor"):
+            return {"tofaktor": True}
+        token = str((j or {}).get("token") or "")
+        if not token:
+            raise MusikkFeil("Skjold Musikk ga ingen innlogging tilbake")
+        self.sett(url, token, "enhet")
+        return {"tofaktor": False}
+
+    def _bib(self, tving=False) -> tuple:
+        """(adresse, Authorization) til biblioteket. Innloggingen du har gitt enheten, ellers en innlogging Musikk
+        lager for enheten via tjenestetokenet fra Cloud (huskes i minnet til Musikk avviser den)."""
+        k = self.kobling(tving=tving)
+        if not k:
+            raise MusikkFeil("Fant ikke Skjold Musikk", 404)
+        if k["kilde"] == "innlogging":
+            return k["url"], k["auth"]
+        with self.lock:
+            t = "" if tving else self._bibtoken
+        if not t:
+            navn = str((self.info() or {}).get("navn") or "")[:30]
+            j, _ = self.kall("POST", "/api/skjold/enhet/innlogging", {"navn": ("Skjold Touch " + navn).strip()})
+            t = str(j.get("token") or "")
+            if not t:
+                raise MusikkFeil("Skjold Musikk ga ingen innlogging")
+            with self.lock:
+                self._bibtoken = t
+        return k["url"], "Bearer " + t
+
+    def bib(self, metode: str, sti: str, body=None):
+        """Kall biblioteket i Musikk som brukeren (ikke enhetsoppsettet). 401: ny innlogging og ett forsøk til."""
+        for forsok in range(2):
+            url, auth = self._bib(tving=forsok > 0)
+            st, j = self.http(metode, url + sti, {"Authorization": auth}, body)
+            if st == 401 and forsok == 0:
+                with self.lock:
+                    self._bibtoken = ""
+                continue
+            if st == 0:
+                with self.lock:
+                    self._adresse.clear()
+                raise MusikkFeil("Fikk ikke kontakt med Skjold Musikk")
+            if st >= 300:
+                raise MusikkFeil((j or {}).get("error") or f"Skjold Musikk svarte {st}", st)
+            return j
+        raise MusikkFeil("Skjold Musikk godtok ikke innloggingen. Logg inn på nytt.", 401)
+
+    def les(self, sti: str, query: str = ""):
+        """GET /api/musikk/bib/<sti>: bare stiene i BIB_STIER."""
+        if not BIB_STIER.match(sti) or any(d in (".", "..") for d in sti.split("/")):
+            raise MusikkFeil("Ukjent side i Skjold Musikk", 404)
+        sti = "/".join(urllib.parse.quote(d, safe=":@!$&'()*+,;=-._~") for d in sti.split("/"))   # id-er med mellomrom o.l.
+        return self.bib("GET", sti + ("?" + query if query else ""))
+
+    def bilde(self, cover: str, storrelse: int = 300) -> tuple:
+        """(innholdstype, bytes) for et omslag fra Musikk (cover-id eller bilde fra nettet Musikk skalerer)."""
+        storrelse = max(64, min(1200, int(storrelse or 300)))
+        cover = str(cover or "")
+        if not cover or len(cover) > 2000:
+            raise MusikkFeil("Mangler omslag", 400)
+        if cover.lower().startswith(("http://", "https://")):
+            vert = urllib.parse.urlsplit(cover).hostname or ""
+            if not (cover.lower().startswith("https://") and IMG_VERTER.search(vert)):
+                raise MusikkFeil("Ukjent bildeadresse", 400)
+            sti = "/api/img?u=" + urllib.parse.quote(cover, safe="") + f"&s={storrelse}"
+        else:
+            sti = "/api/cover/" + urllib.parse.quote(cover, safe="") + f"?size={storrelse}"
+        for forsok in range(2):
+            url, auth = self._bib(tving=forsok > 0)
+            st, typ, data = self.http_raa(url + sti, {"Authorization": auth})
+            if st == 401 and forsok == 0:
+                with self.lock:
+                    self._bibtoken = ""
+                continue
+            if st != 200 or not data:
+                raise MusikkFeil("Fant ikke omslaget", 404 if st in (0, 404) else 502)
+            return (typ if typ.startswith("image/") else "image/jpeg"), data
+        raise MusikkFeil("Skjold Musikk godtok ikke innloggingen", 401)
+
+    def lyd(self, spor: list) -> list:
+        """Lydadresser Lyrion kan hente (lydtoken: bare lyd, aldri resten av kontoen), i samme rekkefølge.
+        Adressen enheten bruker til Musikk settes foran, så de virker på hjemmenettet."""
+        rene = []
+        for t in (spor or [])[:300]:
+            if isinstance(t, dict) and str(t.get("id") or "") and str(t.get("title") or ""):
+                rene.append({k: str(t[k])[:500] for k in ("id", "title", "artist", "url") if t.get(k)})
+        if not rene:
+            raise MusikkFeil("Ingen sanger", 400)
+        j = self.bib("POST", "/api/outputs/lydadresser", {"tracks": rene})
+        url, _ = self._bib()
+        ut = []
+        for t, it in zip(rene, (j or {}).get("items") or []):
+            sti = str((it or {}).get("path") or "")
+            ut.append({"id": t["id"], "url": url + sti if sti.startswith("/api/") else str((it or {}).get("url") or ""),
+                       "title": str((it or {}).get("title") or t["title"])})
+        return ut
+
+    def episode(self, lyd: str) -> str:
+        """Podkastlyd fra Musikk: adresser på nettet brukes som de er. Podme og NRK ligger på Musikk-serveren
+        (relativ adresse) og trenger innloggingen i adressen, som i Skjold-appen."""
+        lyd = str(lyd or "")
+        if lyd.lower().startswith(("http://", "https://")):
+            return lyd
+        if not lyd.startswith("/api/"):
+            raise MusikkFeil("Episoden mangler lydadresse", 400)
+        url, auth = self._bib()
+        return url + lyd + ("&" if "?" in lyd else "?") + "t=" + urllib.parse.quote(auth.split(" ", 1)[-1], safe="")
 
     def status(self) -> dict:
         """GET /api/musikk: uten tokens."""
