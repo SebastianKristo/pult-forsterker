@@ -34,7 +34,7 @@ strip:
   # fargerekkefølgen: RGB er riktig for denne stripen (GRB, BRG … bytter kanalene)
   rekkefolge: RGB
   # snu: true når volumsøylen går feil vei (første LED sitter i den andre enden av stripen)
-  snu: true
+  snu: false
 audio:
   # respeaker = ReSpeaker Lite på I²S (XU316 er klokkemaster). Overlayet ki-respeaker bygges av update.sh
   i2s: respeaker
