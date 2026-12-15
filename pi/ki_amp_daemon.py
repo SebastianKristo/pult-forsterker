@@ -242,10 +242,11 @@ if S1F:
                    ("KI_AMP_USBSW_SENSE_PC1", _usb.get("sense_pc1")), ("KI_AMP_XSMT_PIN", S1F_PINS.get("dac_xsmt") or "none")):
         if _v is not None and not os.environ.get(_k):
             os.environ[_k] = str(_v)
-    # relay_active_high i s1f_pins.yaml vinner over RELAY_ACTIVE_LOW=0 som installasjonen skriver i /etc/ki-amp.env
+    # relay_active_high i s1f_pins.yaml vinner over RELAY_ACTIVE_LOW i /etc/ki-amp.env (malen har RELAY_ACTIVE_LOW=1,
+    # og da ble reléet styrt som lavt-trigget: det klikket aldri med jumperen på H)
     if S1F_PINS.get("relay_active_high") is False:
         os.environ["RELAY_ACTIVE_LOW"] = "1"
-    elif "RELAY_ACTIVE_LOW" not in os.environ:
+    elif S1F_PINS.get("relay_active_high") is True or "RELAY_ACTIVE_LOW" not in os.environ:
         os.environ["RELAY_ACTIVE_LOW"] = "0"
     os.environ.setdefault("KI_AMP_PRODUCT", "s1")
     BOARD = "kit"   # lyd, strøm og relé som Skjold Kit
