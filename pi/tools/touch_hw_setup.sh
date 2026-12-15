@@ -74,7 +74,7 @@ if [ "$RESPEAKER" = 1 ]; then
   # CamillaDSP spiller til ReSpeaker (daemonen skriver CamillaDSP-oppsettet fra KI_AMP_DSP_PLAYBACK/FORMAT)
   if [ -f "$ENVF" ]; then
     $SUDO sed -i -e '/^KI_AMP_DSP_PLAYBACK=/d' -e '/^SKJOLD_MIC_DEV=/d' "$ENVF"
-    $SUDO grep -qE '^KI_AMP_DSP_FORMAT=S(32|24)LE$' "$ENVF" || { $SUDO sed -i '/^KI_AMP_DSP_FORMAT=/d' "$ENVF"; echo "KI_AMP_DSP_FORMAT=S32LE" | $SUDO tee -a "$ENVF" >/dev/null; }
+    $SUDO grep -qE '^KI_AMP_DSP_FORMAT=S24LE$' "$ENVF" || { $SUDO sed -i '/^KI_AMP_DSP_FORMAT=/d' "$ENVF"; echo "KI_AMP_DSP_FORMAT=S24LE" | $SUDO tee -a "$ENVF" >/dev/null; }
     printf 'KI_AMP_DSP_PLAYBACK=hw:respeaker\nSKJOLD_MIC_DEV=skjold_mic\n' | $SUDO tee -a "$ENVF" >/dev/null
   fi
   # /etc/asound.conf: kjeden går til ReSpeaker, og mikrofonen deles (dsnoop) mellom stemmeassistenten og daemonen
