@@ -259,3 +259,9 @@ def test_stripe_snu_speiler_rekkefolgen():
     assert [s.indeks(i) for i in range(6)] == [5, 4, 3, 2, 1, 0]
     s = skjold_stripe.Stripe({"strip": {"gpio": None, "antall": 6}}, dict, lambda: False, dict, log=lambda *a, **k: None)
     assert [s.indeks(i) for i in range(6)] == list(range(6))
+
+
+def test_skjul_url_fjerner_passord():
+    import ki_amp_daemon as d
+    assert d.skjul_url("http://bruker:hemmelig@192.168.1.20:7700/stream.mp3") == "http://***@192.168.1.20:7700/stream.mp3"
+    assert d.skjul_url("https://radio.eksempel.no/a") == "https://radio.eksempel.no/a"
