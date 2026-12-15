@@ -265,3 +265,12 @@ def test_skjul_url_fjerner_passord():
     import ki_amp_daemon as d
     assert d.skjul_url("http://bruker:hemmelig@192.168.1.20:7700/stream.mp3") == "http://***@192.168.1.20:7700/stream.mp3"
     assert d.skjul_url("https://radio.eksempel.no/a") == "https://radio.eksempel.no/a"
+
+
+def test_wake_args_begge_og_nabu_navn(tmp_path):
+    import skjold_touch as t
+    assert t.wake_args("ok_nabu+hey_jarvis", str(tmp_path)) == "--wake-word-name ok_nabu --wake-word-name hey_jarvis"
+    d = tmp_path / "wyoming_openwakeword"; d.mkdir()
+    (d / "handler.py").write_text("DEFAULT = 'okay_nabu'\n")
+    assert t.wake_args("ok_nabu", str(tmp_path)) == "--wake-word-name okay_nabu"
+    assert "ok_nabu+hey_jarvis" in t.WAKE_WORDS

@@ -81,14 +81,14 @@ if [ "$RESPEAKER" = 1 ]; then
   # /etc/asound.conf: kjeden går til ReSpeaker, og mikrofonen deles (dsnoop) mellom stemmeassistenten og daemonen
   { sed "s/sndrpihifiberry/respeaker/g" "$HER/asound.conf"
     cat <<'A'
-# Mikrofonen på ReSpeaker Lite (S24_LE, 48 kHz, 2 kanaler), delt mellom flere programmer. plug gjør om til det de ber om.
+# Mikrofonen på ReSpeaker Lite (S16_LE, 48 kHz, 2 like kanaler; vi tar venstre), delt mellom flere programmer. plug gjør om til det de ber om.
 pcm.skjold_mic_snoop {
   type dsnoop
   ipc_key 2048
   ipc_perm 0666
-  slave { pcm "hw:respeaker"; rate 48000; format S24_LE; channels 2 }
+  slave { pcm "hw:respeaker"; rate 48000; format S16_LE; channels 2 }
 }
-pcm.skjold_mic { type plug; slave.pcm "skjold_mic_snoop" }
+pcm.skjold_mic { type plug; slave.pcm "skjold_mic_snoop"; ttable.0.0 1 }
 A
   } | $SUDO tee /etc/asound.conf >/dev/null
   # stemmeassistenten (skjold-voice, wyoming-satellite): mikrofon fra ReSpeaker, svar gjennom miksen (CamillaDSP eier kortet)

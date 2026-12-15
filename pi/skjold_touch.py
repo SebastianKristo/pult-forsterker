@@ -26,7 +26,22 @@ DEFAULTS = {"tiles": [], "scenes": [], "lock_entity": "", "weather_entity": "", 
             "hub": "ha", "homey_url": "", "homey_token": "", "homey_devices": [],
             # Fotoskjermsparer (pi/skjold_foto.py): kilde, Unsplash-nøkkel (bare på enheten) og tema
             "foto_kilder": "dagens", "unsplash_key": "", "unsplash_tema": "nature"}
-WAKE_WORDS = ("ok_nabu", "hey_jarvis", "hey_mycroft")
+WAKE_WORDS = ("ok_nabu+hey_jarvis", "ok_nabu", "hey_jarvis", "hey_mycroft")   # «+» = lytt etter begge
+OWW_DIR = "/opt/skjold-voice/wyoming-openwakeword"
+
+
+def wake_args(wake: str, oww_dir: str = OWW_DIR) -> str:
+    """--wake-word-name-argumentene til wyoming-satellite for et valg i WAKE_WORDS. «Okay Nabu» heter okay_nabu i nye
+    utgaver av openWakeWord og ok_nabu i eldre; navnet må stemme, ellers hører satellitten aldri vekkeordet."""
+    def nevner_okay(f):
+        try:
+            return "okay_nabu" in open(f, encoding="utf-8", errors="ignore").read()
+        except OSError:
+            return False
+    nabu = "okay_nabu" if any(nevner_okay(f) for f in glob.glob(os.path.join(oww_dir, "wyoming_openwakeword", "**", "*.py"), recursive=True)) else "ok_nabu"
+    return " ".join("--wake-word-name " + (nabu if w == "ok_nabu" else w) for w in wake.split("+"))
+
+
 PAGES = ("now", "home", "smart", "alarm", "lib", "rooms", "set")
 SNOOZE_MIN = 9
 RING_MAX_S = 30 * 60          # ringer ingen ut etter en halvtime, gir alarmen seg selv
@@ -975,7 +990,7 @@ def voice_service(mic=None, wake=None, env="/etc/skjold-voice.env") -> dict:
         if wake not in WAKE_WORDS:
             raise ValueError("ukjent vekkeord")
         with open(env + ".tmp", "w") as f:
-            f.write("WAKE_WORD=" + wake + "\n")
+            f.write("WAKE_WORD=" + wake + "\n" + "WAKE_ARGS=" + wake_args(wake) + "\n")
         os.replace(env + ".tmp", env)
         _systemctl("restart", "skjold-wakeword.service")
         _systemctl("try-restart", "skjold-voice.service")

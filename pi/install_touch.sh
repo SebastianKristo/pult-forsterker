@@ -135,7 +135,13 @@ if [ "${KI_TOUCH_VOICE:-0}" = 1 ]; then
     || echo "Stemme: wyoming-satellite ble ikke installert."
   ( cd "$V/wyoming-openwakeword" && script/setup >/dev/null ) || echo "Stemme: openWakeWord ble ikke installert."
   install -m 755 "$HER/skjold-voice-event" /usr/local/bin/skjold-voice-event
-  [ -f /etc/skjold-voice.env ] || echo "WAKE_WORD=ok_nabu" > /etc/skjold-voice.env
+  # Vekkeord: «Okay Nabu» og «Hey Jarvis» (begge følger med openWakeWord). «Okay Nabu» heter okay_nabu i nye utgaver.
+  NABU=ok_nabu; grep -rqs okay_nabu "$V/wyoming-openwakeword/wyoming_openwakeword" && NABU=okay_nabu
+  if [ ! -f /etc/skjold-voice.env ] || ! grep -q '^WAKE_ARGS=' /etc/skjold-voice.env; then
+    W="$(grep -s '^WAKE_WORD=' /etc/skjold-voice.env | cut -d= -f2)"; W="${W:-ok_nabu+hey_jarvis}"
+    A=""; for w in ${W//+/ }; do [ "$w" = ok_nabu ] && w=$NABU; A="$A --wake-word-name $w"; done
+    printf 'WAKE_WORD=%s\nWAKE_ARGS=%s\n' "$W" "${A# }" > /etc/skjold-voice.env
+  fi
   MIC="${KI_TOUCH_MIC:-plughw:CARD=Lite,DEV=0}"; SPK="${KI_TOUCH_SPK:-plughw:CARD=Lite,DEV=0}"
   # ReSpeaker Lite på I²S (tools/touch_hw_setup.sh): delt mikrofon «skjold_mic», svar gjennom miksen (CamillaDSP eier kortet)
   if grep -qs '^pcm.skjold_mic ' /etc/asound.conf; then MIC="${KI_TOUCH_MIC:-skjold_mic}"; SPK="${KI_TOUCH_SPK:-default}"; fi
@@ -148,7 +154,8 @@ After=network-online.target
 [Service]
 EnvironmentFile=/etc/skjold-voice.env
 WorkingDirectory=$V/wyoming-openwakeword
-ExecStart=$V/wyoming-openwakeword/script/run --uri tcp://127.0.0.1:10400 --preload-model \${WAKE_WORD}
+# terskel 0,25 (standard 0,5): ReSpeaker Lite renser stemmen, og da treffer modellene lavere
+ExecStart=$V/wyoming-openwakeword/script/run --uri tcp://127.0.0.1:10400 --threshold 0.25
 Restart=always
 RestartSec=3
 
@@ -167,7 +174,7 @@ WorkingDirectory=$V/wyoming-satellite
 ExecStart=$V/wyoming-satellite/script/run --name "$NAVN" --uri tcp://0.0.0.0:10700 \\
   --mic-command "arecord -D $MIC -r 16000 -c 1 -f S16_LE -t raw" \\
   --snd-command "aplay -D $SPK -r 22050 -c 1 -f S16_LE -t raw" \\
-  --wake-uri tcp://127.0.0.1:10400 --wake-word-name \${WAKE_WORD} \\
+  --wake-uri tcp://127.0.0.1:10400 \$WAKE_ARGS \\
   --detection-command "/usr/local/bin/skjold-voice-event listen" \\
   --transcript-command "/usr/local/bin/skjold-voice-event think" \\
   --synthesize-command "/usr/local/bin/skjold-voice-event reply" \\
