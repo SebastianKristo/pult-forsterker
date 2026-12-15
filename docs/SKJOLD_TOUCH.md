@@ -43,6 +43,7 @@ stemmeassistenten til den. I `config.txt` (kommentarer på egen linje):
 dtparam=audio=off
 # Skjold Touch: LED-stripe og ReSpeaker Lite (pi/tools/touch_hw_setup.sh)
 dtparam=spi=on
+dtoverlay=spi0-0cs
 core_freq=500
 core_freq_min=500
 dtoverlay=ki-respeaker

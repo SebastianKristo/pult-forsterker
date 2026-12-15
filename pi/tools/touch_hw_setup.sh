@@ -36,7 +36,8 @@ if [ -f "$CFG" ] && { [ "$STRIPE" = 1 ] || [ "$RESPEAKER" = 1 ]; }; then
   if [ "$STRIPE" = 1 ]; then
     # stripen bruker SPI0 MOSI (GPIO 10). Fast kjerneklokke, ellers blir fargene feil når CPU-en skalerer
     $SUDO sed -i -E '/^core_freq=/{/^core_freq=500$/!d}; /^core_freq_min=/{/^core_freq_min=500$/!d}' "$CFG"
-    LINJER="$LINJER dtparam=spi=on core_freq=500 core_freq_min=500"
+    # spi0-0cs: SPI0 tar ikke GPIO 7 og 8 (CE1/CE0). Volumhjulet bruker dem, og stripen trenger bare MOSI.
+    LINJER="$LINJER dtparam=spi=on dtoverlay=spi0-0cs core_freq=500 core_freq_min=500"
   fi
   if [ "$RESPEAKER" = 1 ]; then
     # ett lydkort på I²S: DAC-kortets overlay (PCM5122) av når ReSpeaker sitter på pinnene
