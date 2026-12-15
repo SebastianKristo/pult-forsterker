@@ -25,7 +25,7 @@ def test_repo_fila_har_pinnene():
     cfg = thw.load_pins(REPO_FIL)
     assert cfg["power"] == {"knapp": 6, "led": 13, "led_aktiv_hoy": True}
     assert {k: cfg["encoder"][k] for k in ("a", "b", "sw", "invert")} == {"a": 8, "b": 25, "sw": 7, "invert": False}
-    assert cfg["strip"] == {"gpio": 10, "antall": 6, "lysstyrke": 128, "rekkefolge": "RGB"}
+    assert cfg["strip"] == {"gpio": 10, "antall": 6, "lysstyrke": 128, "rekkefolge": "RGB", "snu": True}
     assert cfg["audio"]["i2s"] == "respeaker"
     assert cfg["timing"]["hold_poweroff"] == 3.0
     assert thw.valider(cfg) == []
@@ -250,3 +250,12 @@ def test_update_sh_legger_ikke_inn_audio_on_med_stripe():
     assert '[ "$TOUCH_HW" != 1 ]' in blokk and "dtparam=audio=on" in blokk
     assert tekst.index("touch_hw_setup.sh\" ||") < tekst.index("TOUCH_HW=$(bash")
     assert 'touch_pins.yaml" /usr/local/share/ki-amp/touch_pins.yaml' in tekst
+
+
+
+def test_stripe_snu_speiler_rekkefolgen():
+    import skjold_stripe
+    s = skjold_stripe.Stripe({"strip": {"gpio": None, "antall": 6, "snu": True}}, dict, lambda: False, dict, log=lambda *a, **k: None)
+    assert [s.indeks(i) for i in range(6)] == [5, 4, 3, 2, 1, 0]
+    s = skjold_stripe.Stripe({"strip": {"gpio": None, "antall": 6}}, dict, lambda: False, dict, log=lambda *a, **k: None)
+    assert [s.indeks(i) for i in range(6)] == list(range(6))
