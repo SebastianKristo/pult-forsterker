@@ -25,7 +25,7 @@ def test_repo_fila_har_pinnene():
     cfg = thw.load_pins(REPO_FIL)
     assert cfg["power"] == {"knapp": 6, "led": 13, "led_aktiv_hoy": True}
     assert {k: cfg["encoder"][k] for k in ("a", "b", "sw", "invert")} == {"a": 8, "b": 25, "sw": 7, "invert": False}
-    assert cfg["strip"] == {"gpio": 10, "antall": 6, "lysstyrke": 128, "rekkefolge": "RGB", "snu": True}
+    assert cfg["strip"] == {"gpio": 10, "antall": 6, "lysstyrke": 128, "rekkefolge": "RGB", "snu": False}
     assert cfg["audio"]["i2s"] == "respeaker"
     assert cfg["timing"]["hold_poweroff"] == 3.0
     assert thw.valider(cfg) == []
