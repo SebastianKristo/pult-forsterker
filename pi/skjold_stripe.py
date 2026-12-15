@@ -94,6 +94,8 @@ class Stripe:
         self.n = int(s.get("antall") or 6)
         self.maks = max(0, min(255, int(s.get("lysstyrke") if s.get("lysstyrke") is not None else 128)))
         self.rekkefolge = str(s.get("rekkefolge") or "RGB").upper()
+        # snu: true = første LED er i motsatt ende (volumsøylen fyller fra den andre siden)
+        self.snu = bool(s.get("snu"))
         if sorted(self.rekkefolge) != ["B", "G", "R"]:
             self.rekkefolge = "RGB"
         self.get_state, self.get_playing, self.get_cfg, self.log = get_state, get_playing, get_cfg, log
@@ -117,6 +119,9 @@ class Stripe:
         except Exception as e:
             self.feil = str(e)
             log("LED-stripe: kunne ikke starte:", e, flush=True)
+
+    def indeks(self, i):
+        return self.n - 1 - i if self.snu else i
 
     def _farge(self, c):
         v = dict(zip("RGB", c))
@@ -149,7 +154,7 @@ class Stripe:
                 f = frame(t, self.n, self.get_cfg(), bool(st.get("power")), playing, vol, vol_until)
                 if f != sist:
                     for i, c in enumerate(f):
-                        self.strip.setPixelColor(i, self._farge(c))
+                        self.strip.setPixelColor(self.indeks(i), self._farge(c))
                     self.strip.show()
                     sist = f
                 rolig = not any(any(c) for c in f)
