@@ -217,7 +217,7 @@ def test_config_txt_med_stripe_og_respeaker(tmp_path):
     tekst, ut = _setup(tmp_path, "[all]\ndtparam=audio=on\ndtoverlay=hifiberry-dacplus-std\ndtparam=i2c_arm=on\n")
     linjer = tekst.splitlines()
     assert "dtparam=audio=on" not in linjer and "dtparam=audio=off" in linjer
-    for l in ("dtparam=spi=on", "core_freq=500", "core_freq_min=500", "dtoverlay=ki-respeaker"):
+    for l in ("dtparam=spi=on", "dtoverlay=spi0-0cs", "core_freq=500", "core_freq_min=500", "dtoverlay=ki-respeaker"):
         assert linjer.count(l) == 1, l
     assert "#dtoverlay=hifiberry-dacplus-std" in linjer and "dtoverlay=hifiberry-dacplus-std" not in linjer
     assert not any("#" in l and not l.startswith("#") for l in linjer)   # kommentarer på egen linje
