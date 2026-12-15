@@ -137,6 +137,8 @@ if [ "${KI_TOUCH_VOICE:-0}" = 1 ]; then
   install -m 755 "$HER/skjold-voice-event" /usr/local/bin/skjold-voice-event
   [ -f /etc/skjold-voice.env ] || echo "WAKE_WORD=ok_nabu" > /etc/skjold-voice.env
   MIC="${KI_TOUCH_MIC:-plughw:CARD=Lite,DEV=0}"; SPK="${KI_TOUCH_SPK:-plughw:CARD=Lite,DEV=0}"
+  # ReSpeaker Lite på I²S (tools/touch_hw_setup.sh): delt mikrofon «skjold_mic», svar gjennom miksen (CamillaDSP eier kortet)
+  if grep -qs '^pcm.skjold_mic ' /etc/asound.conf; then MIC="${KI_TOUCH_MIC:-skjold_mic}"; SPK="${KI_TOUCH_SPK:-default}"; fi
   NAVN="$(grep -s '^KI_AMP_NAME=' "$ENV" | cut -d= -f2- | tr -d '"')"; NAVN="${NAVN:-Skjold Touch}"
   cat > /etc/systemd/system/skjold-wakeword.service <<S
 [Unit]
