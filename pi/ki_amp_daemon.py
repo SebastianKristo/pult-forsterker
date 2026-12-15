@@ -34,6 +34,8 @@ API:
   GET/POST /api/settings  innstillingsmodellen til app/web (samme nøkler som skjold_settings.js); POST = delvis oppdatering
   GET/POST /api/s1f/pins  S1 rev F: GPIO-pinnene (pinne-editoren i web-UI-et); POST skriver /etc/skjold/s1f_pins.yaml og
                           starter ki-amp på nytt · POST /api/s1f/pins/reset sletter den (standardpinnene). Bare hjemmenettet.
+  GET/POST /api/stripe    Skjold Touch: LED-stripen {on, farge "#RRGGBB", lysstyrke 0–100, modus rolig|regnbue|av}.
+                          Lagres i innstillingene. POST bare fra hjemmenettet (pinner i pi/config/touch_pins.yaml).
   POST /api/speaker_relay {"on":bool} (høyttalerne av/på for seg; status har "speakers")
   POST /api/hp_automute {"on":bool} (demp høyttalerne når hodetelefoner er plugget i fronten; status har "headphones")
   POST /api/voice  {"on":bool} (talemeldinger av/på) | {"say":"bt_pairing"} (test)
@@ -9643,11 +9645,82 @@ touch = _tmod.Touch({"changed": lambda: changed(), "pause": lambda: transport("p
                      "playpause": lambda: transport("playpause")}, os.path.join(FEAT_DIR, "touch.json"))
 FEAT_ROUTES += _tmod.routes(touch)
 FEAT_ROUTES += [("GET", "/oppsett", h_oppsett), ("GET", "/api/oppsett", h_oppsett), ("POST", "/api/oppsett", h_oppsett)]
-if os.environ.get("KI_TOUCH_ENC", "").strip():
+# --- Skjold Touch: av/på-bryter med lys, volumhjul, LED-stripe og ReSpeaker Lite (pi/skjold_touch_hw.py) ---
+# Pinnene i /etc/skjold/touch_pins.yaml eller pi/config/touch_pins.yaml. Slås på med «aktiv: true» eller KI_AMP_TOUCH_GPIO=1.
+import skjold_touch_hw as _thw   # noqa: E402
+import skjold_stripe as _stripe  # noqa: E402
+TOUCH_PINS = {}
+_touch_hw = {"hw": None, "feil": ""}
+if os.environ.get("KI_AMP_PRODUCT", "").strip() == "touch":
+    try:
+        TOUCH_PINS = _thw.load_pins()
+    except FileNotFoundError:
+        pass
+    except Exception as _e:   # reserverte eller doble pinner: ingenting settes opp
+        _touch_hw["feil"] = str(_e)
+        print("Touch: pinnefila avvist –", _e, flush=True)
+TOUCH_HW = bool(TOUCH_PINS) and _thw.aktiv(TOUCH_PINS)
+
+if os.environ.get("KI_TOUCH_ENC", "").strip() and not (TOUCH_HW and (TOUCH_PINS.get("encoder") or {}).get("a") is not None):
     try:
         _touch_enc = _tmod.start_encoder(touch.ctx, os.environ["KI_TOUCH_ENC"], touch)
     except Exception as _e:
         print("Touch: volumhjulet er ikke tilgjengelig:", _e, flush=True)
+
+
+def stripe_cfg():
+    return _stripe.clean({}, (state.get("settings") or {}).get("stripe"))
+
+
+def _touch_playing():
+    try:
+        return bool(read_status().get("playing"))
+    except Exception:
+        return False
+
+
+def touch_hw_start():
+    """Starter bryteren, lyset, volumhjulet og LED-stripen på Touch (fra on_startup)."""
+    if not TOUCH_HW:
+        return
+    from types import SimpleNamespace as NS
+    api = NS(state=state, set_power=set_power, poweroff=lambda: system_reboot(True, "Av/på-bryteren holdt"),
+             led_scale=led_scale, encoder_ctx=touch.ctx, touch=touch, mute_toggle=lambda: set_mute(not state.get("mute")),
+             stripe_state=lambda: {"power": state.get("power"), "volume": eff_volume()}, stripe_playing=_touch_playing,
+             stripe_cfg=stripe_cfg)
+    print(_thw.oppsummering(TOUCH_PINS), flush=True)
+    if not HW:
+        print("Touch: kjører uten GPIO (gpiozero mangler)", flush=True); return
+    try:
+        _touch_hw["hw"] = _thw.TouchHardware(TOUCH_PINS, api)
+    except Exception as ex:
+        _touch_hw["feil"] = str(ex)
+        print("Touch: GPIO feilet:", ex, flush=True)
+
+
+async def h_stripe(r):
+    """GET /api/stripe → {on, farge, lysstyrke, modus, tilkoblet, antall, …}. POST {on?, farge?, lysstyrke? (0–100),
+    modus? ("rolig"|"regnbue"|"av")} lagrer i innstillingene. Bare fra hjemmenettet."""
+    if r.method == "POST":
+        if not _origin_ok(r):
+            return web.json_response({"error": "bare tillatt fra hjemmenettet"}, status=403)
+        try:
+            b = await r.json()
+        except Exception:
+            b = {}
+        try:
+            ny = _stripe.clean(b, (state.get("settings") or {}).get("stripe"))
+        except ValueError as e:
+            return web.json_response({"error": str(e)}, status=400)
+        state.setdefault("settings", {})["stripe"] = ny
+        changed()
+    hw = _touch_hw.get("hw")
+    st = hw.stripe.status() if hw and hw.stripe else {"tilkoblet": False, "antall": (TOUCH_PINS.get("strip") or {}).get("antall"),
+                                                       "gpio": (TOUCH_PINS.get("strip") or {}).get("gpio"), "feil": _touch_hw["feil"]}
+    return web.json_response({**stripe_cfg(), **st, "aktiv": TOUCH_HW})
+
+
+FEAT_ROUTES += [("GET", "/api/stripe", h_stripe), ("POST", "/api/stripe", h_stripe)]
 
 
 
@@ -11181,6 +11254,8 @@ async def on_startup(app):
     app["btn"] = setup_buttons()
     if S1F:
         s1f_start()
+    if TOUCH_HW:
+        touch_hw_start()
     app["pair"] = asyncio.create_task(pairing_task())
     app["menu"] = asyncio.create_task(menu_task())
     if os.environ.get("KI_AMP_SKY", "1") != "0":   # Skjold-hjem: sky-relé (gjør ingenting før enheten er koblet)

@@ -11,9 +11,55 @@ Programvaren er den samme som på S1 og Node (`pi/ki_amp_daemon.py`). Forskjelle
 | Datamaskin | Raspberry Pi 4 (Pi 3 virker, men er tregere) | Raspberry Pi OS Lite 64-bit |
 | Skjerm | Waveshare 7″ DSI, 800 × 480, kapasitiv berøring | Pi OS finner den selv (`display_auto_detect=1`) |
 | Lyd ut | Spotpear PCM5122 HiFi DAC HAT (I²S), RCA + 3,5 mm | `dtoverlay=hifiberry-dacplus-std` |
-| Mikrofon og høyttaler | ReSpeaker Lite (USB) | valgfritt: `KI_TOUCH_VOICE=1` |
-| Volumhjul | EC11 med trykk | valgfritt: `KI_TOUCH_ENC=A,B,SW` |
-| Av/på-knapp | GPIO-knapp | ikke satt opp ennå |
+| Mikrofon og høyttaler | ReSpeaker Lite (USB, eller på I²S i stedet for DAC-kortet, se under) | valgfritt: `KI_TOUCH_VOICE=1` |
+| Volumhjul | EC11 med trykk | `touch_pins.yaml` (se under) eller `KI_TOUCH_ENC=A,B,SW` |
+| Av/på-bryter med lys | trykknapp med LED-ring | `touch_pins.yaml` (se under) |
+| LED-stripe | WS2812B, 6 LED-er | `touch_pins.yaml` (se under) |
+
+## Bryter, volumhjul, LED-stripe og ReSpeaker Lite på GPIO
+
+Pinnene står i `pi/config/touch_pins.yaml`. Vil du endre dem, kopier fila til `/etc/skjold/touch_pins.yaml`
+(den vinner, og oppdateringer rører den ikke). Alt er av til du slår det på med `aktiv: true` i fila eller
+`KI_AMP_TOUCH_GPIO=1` i `/etc/ki-amp.env`. Da bruker Touch ReSpeaker Lite på I²S i stedet for DAC-kortet.
+
+| Del | GPIO (BCM) | Fysisk pinne | Detaljer |
+|---|---|---|---|
+| ReSpeaker Lite (XMOS XU316, I²S 48 kHz) | 18 BCLK, 19 LRCLK, 20 data inn (mikrofon), 21 data ut (lyd) | 12, 35, 38, 40 | XU316 er klokkemaster, Pi-en er slave. 5 V på pinne 2, GND på pinne 6. 3,5 mm ut går til forsterker/høyttaler |
+| Av/på-bryter | 6 | 31 | til GND, intern pull-up. Kort trykk = av/på, holdt i 3 s = slår av Pi-en trygt |
+| Lys i bryteren | 13 | 33 | aktiv høy, PWM. Fullt når Touch er på, svakt i standby, blinker når den slår seg av |
+| Volumhjul A / B | 8 / 25 | 24 / 22 | til GND, intern pull-up. `encoder.invert: true` snur retningen |
+| Volumhjul trykk | 7 | 26 | spill/pause (`encoder.trykk: mute` gir demp i stedet) |
+| LED-stripe WS2812B | 10 (SPI0 MOSI) | 19 | `strip.antall` (standard 6), `strip.lysstyrke` (maks 0–255), `strip.rekkefolge` (RGB) |
+
+GPIO 2/3 (I²C), 14/15 (UART) og 18–21 (I²S) avvises i pinnefila. Daemonen skriver pinnene i loggen ved oppstart
+(`journalctl -u ki-amp | grep Touch:`).
+
+`bash pi/update.sh` (og `install.sh`) kjører `pi/tools/touch_hw_setup.sh`. Den bygger overlayet `pi/ki-respeaker.dts` til
+`/boot/firmware/overlays/ki-respeaker.dtbo`, installerer `rpi_ws281x`, setter `KI_AMP_DSP_PLAYBACK=hw:respeaker`
+og `SKJOLD_MIC_DEV=skjold_mic`, lager en delt mikrofon (`skjold_mic`, dsnoop) i `/etc/asound.conf` og flytter
+stemmeassistenten til den. I `config.txt` (kommentarer på egen linje):
+
+```
+dtparam=audio=off
+# Skjold Touch: LED-stripe og ReSpeaker Lite (pi/tools/touch_hw_setup.sh)
+dtparam=spi=on
+core_freq=500
+core_freq_min=500
+dtoverlay=ki-respeaker
+```
+
+`dtparam=audio=on` (Pi-ens 3,5 mm) ødelegger signalet til stripen og legges ikke inn når stripe eller ReSpeaker er satt
+opp. DAC-kortets overlay (`dtoverlay=hifiberry-…`) kommenteres ut. Start på nytt etterpå.
+
+LED-stripen er av når Touch er av, lyser rolig i Skjold-gull mens den spiller og viser volumet som en søyle i 1,5 s når
+det endres. Styr den med `GET/POST /api/stripe`: `{"on": true, "farge": "#D9A441", "lysstyrke": 0–100, "modus": "rolig" | "regnbue" | "av"}`.
+
+Sjekk ReSpeaker etter omstart:
+
+```bash
+aplay -l                                   # kortet «respeaker»
+arecord -D skjold_mic -r 16000 -c 1 -f S16_LE -d 5 /tmp/mic.wav && aplay /tmp/mic.wav
+```
 
 ## Installere
 
