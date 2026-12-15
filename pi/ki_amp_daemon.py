@@ -4662,11 +4662,24 @@ async def h_stream(r):
     return out
 
 
+def skjul_url(u):
+    """Adressen uten brukernavn og passord, til loggen: http://bruker:passord@vert/x → http://***@vert/x."""
+    return re.sub(r"(://)[^/@\s]+@", r"\1***@", str(u or ""))
+
+
 def _diag_stream(url):
     """Feilsøking: kan Pi-en hente strømmen selv, og hva sier Lyrion etter et par sekunder?"""
+    # Brukernavn og passord i adressen (http://bruker:passord@vert/…) skal aldri i loggen. urllib takler dem heller
+    # ikke i adressen, så de sendes som Basic-innlogging.
+    pu = urllib.parse.urlsplit(url)
+    headers = {"Range": "bytes=0-4095", "User-Agent": "Skjold"}
+    if pu.username is not None:
+        cred = f"{urllib.parse.unquote(pu.username)}:{urllib.parse.unquote(pu.password or '')}"
+        headers["Authorization"] = "Basic " + base64.b64encode(cred.encode()).decode()
+        url = urllib.parse.urlunsplit(pu._replace(netloc=pu.netloc.rsplit("@", 1)[1]))
     base = url.split("?")[0]
     try:
-        req = urllib.request.Request(url, headers={"Range": "bytes=0-4095", "User-Agent": "Skjold"})
+        req = urllib.request.Request(url, headers=headers)
         with urllib.request.urlopen(req, timeout=6) as r:
             head = r.read(4096)
             print(f"  Strømtest {base}: HTTP {r.status}, {r.headers.get('Content-Type')}, {len(head)} byte, start={head[:4]!r}", flush=True)
@@ -4707,11 +4720,11 @@ def play_url(url, title="", image="", genre="", meta=None):
         raise ValueError("url må være http(s)")
     if not state["power"]:
         set_power(True)
-    print(f"Spiller strøm via Lyrion: {title or '?'} ({url.split('?')[0]})", flush=True)
+    print(f"Spiller strøm via Lyrion: {title or '?'} ({skjul_url(url.split('?')[0])})", flush=True)
     lyr_url = proxied_url(url) if "/rest/stream" in url else url
-    if lyr_url != url: print("  via Skjold:", lyr_url, flush=True)
+    if lyr_url != url: print("  via Skjold:", skjul_url(lyr_url.split("?")[0]), flush=True)
     r = lyr.rpc(["playlist", "play", lyr_url, title or ""])
-    print("  Lyrion svarte:", r, flush=True)
+    print("  Lyrion svarte:", skjul_url(r), flush=True)
     threading.Thread(target=_diag_stream, args=(url,), daemon=True).start()
     radio_tmp.clear(); radio_tmp.update(title=title or "", url=url, icon=image or "", genre=genre or "")
     lyr.info = {**lyr.info, "mode": "play", "station": title or "", "song": "", "artist": "", "url": url, "art": image or ""}
