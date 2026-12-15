@@ -1,6 +1,6 @@
 // Skjold Touch: ReSpeaker Lite (XMOS XU316, I2S-fastvare 48 kHz) på Pi-ens I2S. XU316 er I2S-master (bitclock og frame),
 // Pi-en er slave. Lyd ut på GPIO 21 (data ut fra Pi-en), mikrofon inn på GPIO 20, BCLK 18, LRCLK 19.
-// Lydkortet heter «respeaker»: avspilling hw:respeaker (S24_LE 48 kHz), opptak hw:respeaker (S24_LE 48 kHz, 2 kanaler).
+// Lydkortet heter «respeaker»: avspilling hw:respeaker (S16_LE 48 kHz), opptak hw:respeaker (S24_LE 48 kHz, 2 kanaler).
 // Bygg: dtc -@ -I dts -O dtb -o ki-respeaker.dtbo ki-respeaker.dts  ->  /boot/firmware/overlays/, config.txt: dtoverlay=ki-respeaker
 /dts-v1/;
 /plugin/;
