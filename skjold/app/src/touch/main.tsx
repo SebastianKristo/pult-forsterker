@@ -1195,7 +1195,7 @@ function Setup() {
     ['Test alarm', 'Viser hvordan vekkingen ser ut', one('Start alarm', () => void postAt('', '/api/alarm', { action: 'test' }))],
     ['Stemmeassistent', 'Home Assistant Assist med mikrofon på enheten', seg(['Av', 'På'], S.tVoice ? 1 : 0, (i) => { setSetting('tVoice', i === 1); void postAt('', '/api/touch/voice', { mic: i === 1 && S.tMic !== false }); })],
     ...(S.tVoice ? [
-      ['Vekkeord', 'Lyttes etter lokalt på enheten', seg(TOUCH_WAKE, S.tWake ?? 0, (i) => { setSetting('tWake', i); void postAt('', '/api/touch/voice', { wake: TOUCH_WAKE_ID[i] }); })],
+      ['Vekkeord', 'Lyttes etter lokalt på enheten', seg(TOUCH_WAKE, S.tWake ?? 3, (i) => { setSetting('tWake', i); void postAt('', '/api/touch/voice', { wake: TOUCH_WAKE_ID[i] }); })],
       ['Mikrofon', 'Demp for å slå av lytting helt', seg(['På', 'Demp'], S.tMic === false ? 1 : 0, (i) => { setSetting('tMic', i === 0); void postAt('', '/api/touch/voice', { mic: i === 0 }); })]
     ] as [string, string, preact.ComponentChildren][] : []),
     ['Vis standby nå', 'Eller vent ' + (TOUCH_STANDBY_S[S.tStandby ?? 1] ?? 30) + ' s uten å trykke', (

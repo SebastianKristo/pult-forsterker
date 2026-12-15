@@ -131,8 +131,9 @@ export const TOUCH_IDLE = ['Klokke', 'Cover', 'Skjerm av', 'Fjord', 'Fjord fulls
 export const TOUCH_START = ['Spiller nå', 'Hjem', 'Smarthus', 'Vekkeklokke', 'Bibliotek', 'Rom', 'Innstillinger', 'Standby'];
 export const TOUCH_BELL = ['Vis kamera', 'Bare varsel', 'Av'];
 export const TOUCH_NIGHT = ['Av', 'Tidsplan', 'Styrt av HA/Homey', 'På'];
-export const TOUCH_WAKE = ['Okay Nabu', 'Hey Jarvis', 'Hey Mycroft'];
-export const TOUCH_WAKE_ID = ['ok_nabu', 'hey_jarvis', 'hey_mycroft'];
+export const TOUCH_WAKE = ['Okay Nabu', 'Hey Jarvis', 'Hey Mycroft', 'Begge'];
+/** «Begge» = Okay Nabu og Hey Jarvis (standard på nye Touch-enheter). */
+export const TOUCH_WAKE_ID = ['ok_nabu', 'hey_jarvis', 'hey_mycroft', 'ok_nabu+hey_jarvis'];
 export const CATS: Category[] = [
   { id: 'eq', n: 'Equalizer', sub: 'Egen profil per inngang', items: [{ kind: 'eq', n: 'Equalizer' }] },
   { id: 'lyd', n: 'Lyd', sub: 'Tone, volum og nivå', items: [
