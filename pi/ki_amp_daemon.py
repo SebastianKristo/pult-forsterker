@@ -34,7 +34,7 @@ API:
   GET/POST /api/settings  innstillingsmodellen til app/web (samme nøkler som skjold_settings.js); POST = delvis oppdatering
   GET/POST /api/s1f/pins  S1 rev F: GPIO-pinnene (pinne-editoren i web-UI-et); POST skriver /etc/skjold/s1f_pins.yaml og
                           starter ki-amp på nytt · POST /api/s1f/pins/reset sletter den (standardpinnene). Bare hjemmenettet.
-  GET/POST /api/stripe    Skjold Touch: LED-stripen {on, farge "#RRGGBB", lysstyrke 0–100, modus rolig|regnbue|av}.
+  GET/POST /api/stripe    Skjold Touch: LED-stripen {on, farge "#RRGGBB", lysstyrke 0–100, modus (rolig|fast|regnbue|fargeskift|bolge|komet|gnister|av), fart 1–10, snu, hjul_snu}.
                           Lagres i innstillingene. POST bare fra hjemmenettet (pinner i pi/config/touch_pins.yaml).
   POST /api/speaker_relay {"on":bool} (høyttalerne av/på for seg; status har "speakers")
   POST /api/hp_automute {"on":bool} (demp høyttalerne når hodetelefoner er plugget i fronten; status har "headphones")
@@ -9713,7 +9713,7 @@ def touch_hw_start():
 
 async def h_stripe(r):
     """GET /api/stripe → {on, farge, lysstyrke, modus, tilkoblet, antall, …}. POST {on?, farge?, lysstyrke? (0–100),
-    modus? ("rolig"|"regnbue"|"av")} lagrer i innstillingene. Bare fra hjemmenettet."""
+    modus?, fart? (1–10), snu?, hjul_snu?} lagrer i innstillingene (se skjold_stripe.MODUSER). Bare fra hjemmenettet."""
     if r.method == "POST":
         if not _origin_ok(r):
             return web.json_response({"error": "bare tillatt fra hjemmenettet"}, status=403)

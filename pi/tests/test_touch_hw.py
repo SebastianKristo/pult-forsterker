@@ -24,8 +24,8 @@ def _skriv(tmp_path, navn, tekst):
 def test_repo_fila_har_pinnene():
     cfg = thw.load_pins(REPO_FIL)
     assert cfg["power"] == {"knapp": 6, "led": 13, "led_aktiv_hoy": True}
-    assert {k: cfg["encoder"][k] for k in ("a", "b", "sw", "invert")} == {"a": 8, "b": 25, "sw": 7, "invert": False}
-    assert cfg["strip"] == {"gpio": 10, "antall": 6, "lysstyrke": 128, "rekkefolge": "RGB", "snu": False}
+    assert {k: cfg["encoder"][k] for k in ("a", "b", "sw", "invert")} == {"a": 8, "b": 25, "sw": 7, "invert": True}
+    assert cfg["strip"] == {"gpio": 10, "antall": 6, "lysstyrke": 128, "rekkefolge": "RGB", "snu": True}
     assert cfg["audio"]["i2s"] == "respeaker"
     assert cfg["timing"]["hold_poweroff"] == 3.0
     assert thw.valider(cfg) == []
@@ -192,7 +192,7 @@ def test_volumsoylen_skalerer_til_antallet():
 
 def test_stripe_innstillinger():
     c = stripe.clean({"farge": "ff0000", "lysstyrke": 150, "modus": "regnbue", "ukjent": 1})
-    assert c == {"on": True, "farge": "#FF0000", "lysstyrke": 100, "modus": "regnbue"}
+    assert c == {"on": True, "farge": "#FF0000", "lysstyrke": 100, "modus": "regnbue", "fart": 5, "snu": False, "hjul_snu": False}
     for feil in ({"farge": "rød"}, {"modus": "disko"}):
         try:
             stripe.clean(feil)
@@ -259,6 +259,41 @@ def test_stripe_snu_speiler_rekkefolgen():
     assert [s.indeks(i) for i in range(6)] == [5, 4, 3, 2, 1, 0]
     s = skjold_stripe.Stripe({"strip": {"gpio": None, "antall": 6}}, dict, lambda: False, dict, log=lambda *a, **k: None)
     assert [s.indeks(i) for i in range(6)] == list(range(6))
+
+
+def test_stripe_snu_fra_appen_snur_pinnefila():
+    import skjold_stripe
+    s = skjold_stripe.Stripe({"strip": {"gpio": None, "antall": 6, "snu": True}}, dict, lambda: False, dict, log=lambda *a, **k: None)
+    assert [s.indeks(i, {"snu": True}) for i in range(6)] == list(range(6))
+    assert [s.indeks(i, {"snu": False}) for i in range(6)] == [5, 4, 3, 2, 1, 0]
+
+
+def test_stripe_effektene():
+    import skjold_stripe as st
+    for modus in st.MODUSER:
+        if modus == "av":
+            continue
+        f1 = st.frame(1.0, 6, {"modus": modus}, power=True, playing=True)
+        assert len(f1) == 6 and all(len(c) == 3 and all(0 <= x <= 255 for x in c) for c in f1), modus
+        assert any(any(c) for c in f1), modus
+    # bevegelige effekter endrer seg over tid, fast gjør det ikke
+    for modus in ("regnbue", "fargeskift", "bolge", "komet", "gnister"):
+        assert st.frame(0.0, 6, {"modus": modus}, True, True) != st.frame(1.3, 6, {"modus": modus}, True, True), modus
+    assert st.frame(0.0, 6, {"modus": "fast"}, True, True) == st.frame(3.0, 6, {"modus": "fast"}, True, True)
+    # farten: høyere fart flytter regnbuen lenger på samme tid
+    assert st.fartfaktor(10) > st.fartfaktor(5) == 1.0 > st.fartfaktor(1)
+    c = st.clean({"fart": 99, "snu": 1, "hjul_snu": True, "modus": "komet"})
+    assert (c["fart"], c["snu"], c["hjul_snu"], c["modus"]) == (10, True, True, "komet")
+
+
+def test_hjulet_kan_snus_fra_appen():
+    import skjold_touch_hw as hw
+    class Api:
+        def __init__(self, v): self.v = v
+        def stripe_cfg(self): return {"hjul_snu": self.v}
+    assert hw.hjul_snudd({"invert": True}, Api(False)) is True
+    assert hw.hjul_snudd({"invert": True}, Api(True)) is False
+    assert hw.hjul_snudd({"invert": False}, Api(True)) is True
 
 
 def test_skjul_url_fjerner_passord():
