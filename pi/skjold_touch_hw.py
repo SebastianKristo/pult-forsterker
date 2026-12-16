@@ -133,6 +133,15 @@ class Bryter:
 
 # ---------------------------------------------------------------- maskinvare (gpiozero)
 
+def hjul_snudd(enc, api):
+    """Volumhjulet snus i pinnefila (encoder.invert) og/eller i appen (stripe.hjul_snu). Begge snur hver for seg."""
+    try:
+        app = bool((api.stripe_cfg() or {}).get("hjul_snu"))
+    except Exception:
+        app = False
+    return (enc.get("invert") is True) != app
+
+
 class TouchHardware:
     """api: state, set_power, poweroff, led_scale(), encoder_ctx (dict for skjold_touch.start_encoder), touch,
     mute_toggle(), stripe_state(), stripe_playing(), stripe_cfg()."""
@@ -161,7 +170,7 @@ class TouchHardware:
             spec = ",".join(str(enc[k]) for k in ("a", "b", "sw") if enc.get(k) is not None)
             trykk = api.mute_toggle if str(enc.get("trykk") or "").lower() == "mute" else None
             r = self._lag(f"volumhjul (GPIO{spec})",
-                          lambda: skjold_touch.start_encoder(api.encoder_ctx, spec, api.touch, invert=enc.get("invert") is True, trykk=trykk))
+                          lambda: skjold_touch.start_encoder(api.encoder_ctx, spec, api.touch, invert=lambda: hjul_snudd(enc, api), trykk=trykk))
             if r:
                 self.objs.extend(o for o in r if o)
         if har_stripe(pins):

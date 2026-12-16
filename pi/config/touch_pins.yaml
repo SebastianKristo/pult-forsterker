@@ -20,8 +20,9 @@ encoder:
   b: 25
   # EC11 trykk (pinne 26)
   sw: 7
-  # true snur retningen (vri mot klokka = volum opp)
-  invert: false
+  # true snur retningen. Eieren meldte at hjulet gikk feil vei med false (16.12.2026).
+  # Kan også snus i appen: Innstillinger → Skjold Touch → LED-stripe og volumhjul.
+  invert: true
   # trykk på hjulet: playpause (spill/pause) eller mute (demp)
   trykk: playpause
 strip:
@@ -33,8 +34,9 @@ strip:
   lysstyrke: 128
   # fargerekkefølgen: RGB er riktig for denne stripen (GRB, BRG … bytter kanalene)
   rekkefolge: RGB
-  # snu: true når volumsøylen går feil vei (første LED sitter i den andre enden av stripen)
-  snu: false
+  # snu: true når volumsøylen går feil vei (første LED sitter i den andre enden av stripen).
+  # Kan også snus i appen: Innstillinger → Skjold Touch → LED-stripe og volumhjul.
+  snu: true
 audio:
   # respeaker = ReSpeaker Lite på I²S (XU316 er klokkemaster). Overlayet ki-respeaker bygges av update.sh
   i2s: respeaker

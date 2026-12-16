@@ -1001,16 +1001,20 @@ def voice_service(mic=None, wake=None, env="/etc/skjold-voice.env") -> dict:
 
 def start_encoder(ctx: dict, spec: str, touch=None, invert: bool = False, trykk=None):
     """Volumhjul (EC11). spec = «A,B» eller «A,B,SW» (BCM-pinner) fra KI_TOUCH_ENC eller touch_pins.yaml. Uten spec skjer
-    ingenting. invert snur retningen. trykk = egen handling for trykk (standard spill/pause).
+    ingenting. invert (bool eller funksjon) snur retningen. trykk = egen handling for trykk (standard spill/pause).
     Mens skjermtastaturet er oppe (touch.tekstmodus), flytter hjulet markøren i teksten og et trykk sletter ett tegn."""
     pins = [int(p) for p in spec.replace(" ", "").split(",") if p.isdigit()]
     if len(pins) < 2:
         return None
     from gpiozero import Button, RotaryEncoder
     enc = RotaryEncoder(pins[0], pins[1], max_steps=0)
-    retning = -1 if invert else 1
     def vri(d):
-        d *= retning
+        # invert kan være en funksjon, så appen kan snu hjulet uten omstart
+        try:
+            snu = invert() if callable(invert) else invert
+        except Exception:
+            snu = False
+        d *= -1 if snu else 1
         if touch and touch.hjul_steg(d):
             return
         ctx["volume_step"](2 * d)
