@@ -148,5 +148,30 @@ class Tema(unittest.TestCase):
             self.assertTrue(r > 180 and 120 < g < 190 and b < 110, (r, g, b))
 
 
+class SnuOppstart(unittest.TestCase):
+    """SKJOLD_UI_INVERTER=1: pi/tools/snu_splash.py snur bakgrunnen og bildene i temaet."""
+
+    def test_snur_bakgrunnen_i_scriptet(self):
+        import snu_splash
+        inn = "Window.SetBackgroundTopColor(0.043, 0.043, 0.047);\nWindow.SetBackgroundBottomColor(0.043, 0.043, 0.047);\n"
+        ut = snu_splash.snu_script(inn)
+        self.assertEqual(ut.count("(0.957, 0.957, 0.953)"), 2)
+        self.assertEqual(snu_splash.snu_script(ut), inn)
+
+    def test_snur_fargene_men_ikke_gjennomsiktigheten(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("mangler Pillow")
+        import snu_splash
+        with tempfile.TemporaryDirectory() as d:
+            Image.new("RGBA", (4, 4), (217, 164, 65, 128)).save(os.path.join(d, "stolpe-gull.png"))
+            with open(os.path.join(d, "skjold.script"), "w") as fh:
+                fh.write("Window.SetBackgroundTopColor(0.043, 0.043, 0.047);")
+            self.assertTrue(snu_splash.snu_tema(d))
+            self.assertEqual(Image.open(os.path.join(d, "stolpe-gull.png")).getpixel((1, 1)), (38, 91, 190, 128))
+            self.assertIn("0.957", open(os.path.join(d, "skjold.script")).read())
+
+
 if __name__ == "__main__":
     unittest.main()

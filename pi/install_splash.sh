@@ -55,6 +55,9 @@ fun nothing(a, b) { }
 Plymouth.SetMessageFunction(nothing);
 P
 fi
+# Skjermer som viser et negativt bilde (SKJOLD_UI_INVERTER=1, se pi/skjold_ui/README.md): snu oppstartsskjermen også
+INV="$(sed -n 's/^SKJOLD_UI_INVERTER=//p' /etc/ki-amp.env 2>/dev/null | tail -1 | tr -d '"' | tr '[:upper:]' '[:lower:]')"
+case "$INV" in 1|ja|true|on) python3 "$HER/tools/snu_splash.py" "$NY" || true ;; esac
 printf '[Plymouth Theme]\nName=Skjold\nDescription=Skjold\nModuleName=script\n\n[script]\nImageDir=%s\nScriptFile=%s/skjold.script\n' "$T" "$T" > "$NY/skjold.plymouth"
 if ! diff -rq "$NY" "$T" >/dev/null 2>&1; then
   rm -rf "$T" && mkdir -p "$T" && cp -a "$NY"/. "$T"/ && chmod -R a+rX "$T"
