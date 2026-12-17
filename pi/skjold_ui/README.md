@@ -42,7 +42,7 @@ Står bildet opp ned, bruk `SKJOLD_UI_ROTATE=270`. Panelet som melder `400x960` 
 
 `SKJOLD_UI_FIT=stretch` strekker bildet på tvers så det fyller panelets korte side (320 → 400) i stedet for svarte kanter.
 
-`SKJOLD_UI_INVERTER=1` snur fargene på hele bildet. Det er for et panel som viser negativt (svart blir hvitt og gull blir blått), for eksempel når polariseringsfilmen har løsnet etter et fall. Oppstartsbildet før skjermprogrammet starter, snus ikke.
+`SKJOLD_UI_INVERTER=1` snur fargene på hele bildet. Det er for et panel som viser negativt (svart blir hvitt og gull blir blått), for eksempel når polariseringsfilmen har løsnet etter et fall. Oppstartsskjermen (Plymouth) snus også: `pi/install_splash.sh` kjører `pi/tools/snu_splash.py` på temaet. Kjør `sudo bash pi/install_splash.sh` (eller oppdater) etter at du har endret valget; det gjelder fra neste omstart. Regnbuen og det første svarte bildet fra fastvaren kan ikke snus.
 Musepekeren skjules med et usynlig pekertema (`pi/tools/blank_cursor.py`, `XCURSOR_THEME=skjold-blank` i tjenesten, og kopiert til
 `~/.icons/default` fordi cage ikke alltid leser `XCURSOR_THEME`), `WLR_NO_HARDWARE_CURSORS=1`, og
 Chromium startes uten oversettelsestilbud.
