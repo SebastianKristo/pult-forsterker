@@ -3,6 +3,10 @@
 #   cd ~/pult-forsterker && git pull && bash pi/update.sh
 set -euo pipefail
 SRC="$(cd "$(dirname "$0")" && pwd)"
+# Bare ved enhetsoppdatering. Manuelle reparasjoner kan fortsatt bruke det gamle treet.
+if [ -n "${SKJOLD_CHANNEL:-}" ]; then
+  exec python3 "$SRC/flytt_til_skjold.py"
+fi
 sudo mkdir -p /usr/local/share/ki-amp && (cd "$SRC/.." && pwd) | sudo tee /usr/local/share/ki-amp/src >/dev/null   # kildetreet, for oppdatering fra appen
 
 # Raspberry Pi eller vanlig PC/Proxmox-LXC (pi/install_x86.sh): Pi-steg (I²C, USB-gadget, Blåtann) hoppes over på x86
